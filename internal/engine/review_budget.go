@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -211,6 +212,29 @@ func (s reviewSession) finalArgs(stdout []byte) ([]string, bool) {
 	return nil, false
 }
 
+func largeReview(x *Execution) bool {
+	return len(x.Paths) > 25 || len(x.Diff) > 60*1024
+}
+
+func failedReviewPartial(x *Execution, done reviewOutcome) reviewOutcome {
+	if !largeReview(x) {
+		return done
+	}
+	if usableReviewResult(done.Result) {
+		return done
+	}
+	uncovered := append([]UncoveredPath(nil), x.Uncovered...)
+	for _, path := range x.Paths {
+		uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "reviewer did not return a valid verdict"})
+	}
+	slices.SortFunc(uncovered, func(a, b UncoveredPath) int { return strings.Compare(a.Path, b.Path) })
+	done.Status = "partial-review"
+	done.Result = &Verdict{Head: x.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}
+	done.Answer.Reason = ""
+	done.Answer.Diagnostic = diagnosticExcerpt("reviewer did not return a valid verdict; all review paths are uncovered\n"+done.Answer.Diagnostic, false)
+	return done
+}
+
 func settleReviewBudget(done, previous reviewOutcome) reviewOutcome {
 	settled := done
 	best := done.Result
@@ -335,7 +359,13 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 		out, stderr := runner.NewBuffer(runner.StdoutLimit), runner.NewBuffer(runner.StderrLimit)
 		turn, stopTurn := context.WithCancel(turn)
 		defer stopTurn()
-		stdout := stallWatch(out, x.Config.Backend, stopTurn)
+		var filtered *reviewOutput
+		var stdout io.Writer = out
+		if s.backend == BackendPi {
+			filtered = newReviewOutput(stdout)
+			stdout = filtered
+		}
+		stdout = stallWatch(stdout, x.Config.Backend, stopTurn)
 		var calls *toolCallWatch
 		if budget > 0 && s.backend == BackendPi {
 			calls = &toolCallWatch{w: stdout, budget: budget, cancel: stopTurn}
@@ -343,9 +373,24 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 		}
 		started := time.Now()
 		code, err := runner.RunProcess(turn, tree, exe, argv, input, reviewerExecutionEnv(s.env, x.ID), stdout, stderr)
+		if filtered != nil {
+			filtered.Flush()
+		}
 		_ = appendTranscript(x.Run, fmt.Sprintf("reviewer %s | %s %s | exit=%d", x.ID, s.backend, x.Config.Model, code), out.Bytes(), stderr.Bytes()) // Transcript capture supplements the authoritative bounded execution record.
 		stopErr := executorStop(turn)
 		result := reviewFrom(x, code, out, stderr, err, stopErr)
+		if filtered != nil {
+			result.Log += fmt.Sprintf("; stdout streamed=%d retained=%d", filtered.rawBytes, filtered.keptBytes)
+			if result.Result == nil {
+				diagnostic := result.Answer.Diagnostic
+				diagnostic += fmt.Sprintf("\nprocess exit=%d", code)
+				if err != nil {
+					diagnostic += "; " + err.Error()
+				}
+				diagnostic += "\nlast stdout bytes:\n" + string(filtered.tail)
+				result.Answer.Diagnostic = diagnosticExcerpt(diagnostic, false)
+			}
+		}
 		if (errors.Is(stopErr, context.DeadlineExceeded) || calls != nil && calls.spent.Load()) && result.Result == nil {
 			if completed := reviewFrom(x, 0, out, stderr, nil, nil); completed.Result != nil {
 				result = completed
@@ -378,26 +423,29 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 	first, stdout := run(exploration, s.args, x.Input, x.ToolCallBudget, "review")
 	nearLimit := errors.Is(exploration.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	stopped := nearLimit || spent
-	if ctx.Err() == nil && first.Answer.Reason != "writer_tree_unknown" && (stopped || first.Answer.Reason == "invalid_output") {
+	if ctx.Err() == nil && first.Answer.Reason != "writer_tree_unknown" && (stopped || first.Answer.Reason == "invalid_output" || largeReview(x) && (first.Answer.Reason == "crash" || first.Answer.Reason == "detached_output" || first.Answer.Reason == "output_limit" || first.Answer.Reason == "context_overflow")) {
 		args, ok := s.finalArgs(stdout)
-		if ok {
-			data, inputErr := reviewFinalizationInput(x, first, stopped)
-			if inputErr != nil {
-				first.Status, first.Result = "inconclusive", nil
-				first.Log += "; finalization input invalid: " + inputErr.Error()
-				return first, confinement
-			}
-			final, _ := run(ctx, args, data, 0, "finalization")
-			final.Answer = finalReviewAnswer(first.Answer, final.Answer)
-			final.InputDigests = mergeInputDigests(first.InputDigests, final.InputDigests)
-			final.Log = first.Log + "; one finalization turn: " + final.Log
-			final.Finalization = true
-			if ctx.Err() != nil && parent.Err() == nil && budget < runner.ProcessTimeout(parent) {
-				final = settleReviewBudget(final, first)
-			}
-			return final, confinement
+		if !ok {
+			return failedReviewPartial(x, first), confinement
 		}
-		first.Log += "; finalization unavailable: backend did not report a resumable session"
+		data, inputErr := reviewFinalizationInput(x, first, stopped)
+		if inputErr != nil {
+			first.Status, first.Result = "inconclusive", nil
+			first.Log += "; finalization input invalid: " + inputErr.Error()
+			return failedReviewPartial(x, first), confinement
+		}
+		final, _ := run(ctx, args, data, 0, "finalization")
+		if final.Result == nil && (final.Answer.Reason == "invalid_output" || final.Answer.Reason == "crash" || final.Answer.Reason == "detached_output" || final.Answer.Reason == "output_limit" || final.Answer.Reason == "context_overflow") {
+			final = failedReviewPartial(x, final)
+		}
+		final.Answer = finalReviewAnswer(first.Answer, final.Answer)
+		final.InputDigests = mergeInputDigests(first.InputDigests, final.InputDigests)
+		final.Log = first.Log + "; one finalization turn: " + final.Log
+		final.Finalization = true
+		if ctx.Err() != nil && parent.Err() == nil && budget < runner.ProcessTimeout(parent) {
+			final = settleReviewBudget(final, first)
+		}
+		return final, confinement
 	}
 	if (ctx.Err() != nil || nearLimit) && parent.Err() == nil && budget < runner.ProcessTimeout(parent) {
 		first = settleReviewBudget(first, reviewOutcome{})

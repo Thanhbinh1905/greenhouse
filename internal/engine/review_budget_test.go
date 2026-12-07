@@ -70,6 +70,95 @@ assert 'Return your verdict now' in b['Controller']
 	}
 }
 
+func TestReviewFailedFinalizationSettlesPartial(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"invalid", "crash"} {
+		t.Run(mode, func(t *testing.T) {
+			bin, repo, home := fixture(t)
+			target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			for i := 0; i < 42; i++ {
+				writeFixtureFile(t, repo, fmt.Sprintf("large-%02d.txt", i), strings.Repeat(fmt.Sprintf("path %d content\n", i), 300))
+			}
+			commitReviewFixture(t, repo, "large change")
+			v := prepareReviewAdmission(t, bin, repo, home, target)
+			installFake(t, home, `if '--no-tools' in sys.argv:
+ if '`+mode+`' == 'crash':
+  print('reviewer crashed', file=sys.stderr)
+  sys.exit(7)
+ print('still not a verdict')
+ sys.exit(0)
+print(json.dumps({'type':'agent_settled','aborted':False}))
+sys.exit(0)
+`)
+			mutate(t, bin, repo, home, v, "review", "partial-recovery", nil)
+			review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
+			result, _ := review["result"].(map[string]any)
+			if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["uncovered"].([]any)) < 40 {
+				t.Fatalf("failed finalization must settle partial with uncovered paths: %v", review)
+			}
+		})
+	}
+}
+
+func TestLargeReviewOutputLimitSettlesPartial(t *testing.T) {
+	paths := make([]string, 42)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("large-%02d.go", i)
+	}
+	x := &Execution{Paths: paths, Diff: strings.Repeat("x", 150*1024), Rules: InputIdentity{Candidate: strings.Repeat("a", 40)}}
+	got := failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}})
+	if got.Status != "partial-review" || got.Result == nil || got.Result.Verdict != "partial" || len(got.Result.Uncovered) != len(paths) || got.Answer.Reason != "" {
+		t.Fatalf("large output-limit fallback: status=%s result=%+v answer=%+v", got.Status, got.Result, got.Answer)
+	}
+	x.Paths = paths[:1]
+	x.Diff = "small diff"
+	got = failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}})
+	if got.Status != "inconclusive" || got.Result != nil {
+		t.Fatalf("small review behavior changed: %+v", got)
+	}
+}
+
+func TestReviewToolOutputDoesNotExhaustVerdictCapture(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	for i := 0; i < 42; i++ {
+		content := fmt.Sprintf("path %d content\n", i)
+		if i == 0 {
+			content = strings.Repeat("a", 150*1024) + "\n"
+		}
+		writeFixtureFile(t, repo, fmt.Sprintf("large-%02d.txt", i), content)
+	}
+	commitReviewFixture(t, repo, "large change")
+	v := prepareReviewAdmission(t, bin, repo, home, target)
+	installFake(t, home, `
+if '--no-tools' not in sys.argv:
+ print(json.dumps({'type':'message_end','message':{'role':'toolResult','content':[{'type':'text','text':'x'*(5*1024*1024)}]}}))
+ verdict={'head':b['Head'],'verdict':'clean','coverage':b['Paths'],'findings':[]}
+ print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(verdict)}],'usage':{'input':10,'output':4,'totalTokens':14}}}))
+ print(json.dumps({'type':'agent_settled','aborted':False}))
+ sys.exit(0)
+`)
+	mutate(t, bin, repo, home, v, "review", "large-tool-output", nil)
+	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
+	result, _ := review["result"].(map[string]any)
+	if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["uncovered"].([]any)) != 1 {
+		t.Fatalf("tool output overflow prevented the valid partial verdict: status=%v reason=%v result=%v log=%v", review["status"], review["reason"], result, review["log"])
+	}
+	uncovered := result["uncovered"].([]any)
+	if len(result["coverage"].([]any)) != 41 || uncovered[0].(map[string]any)["path"] != "large-00.txt" {
+		t.Fatalf("review did not retain the usable verdict: %v", result)
+	}
+	log := review["log"].(string)
+	marker := strings.Index(log, "stdout streamed=")
+	if marker < 0 {
+		t.Fatalf("review log omits raw/retained output counts: %v", log)
+	}
+	var streamed, retained int64
+	if _, err := fmt.Sscanf(log[marker:], "stdout streamed=%d retained=%d", &streamed, &retained); err != nil || streamed <= runner.StdoutLimit || retained >= runner.StdoutLimit {
+		t.Fatalf("tool traffic should exceed raw cap while retained verdict stays bounded: streamed=%d retained=%d log=%s err=%v", streamed, retained, log, err)
+	}
+}
+
 func TestReviewFinalizationIsBounded(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
@@ -82,7 +171,7 @@ sys.exit(0)
 	mutate(t, bin, repo, home, v, "review", "bounded-recovery", nil)
 	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
 	if review["status"] != "inconclusive" || review["finalization"] != true {
-		t.Fatalf("bad final must fail after recovery: status=%v finalization=%v", review["status"], review["finalization"])
+		t.Fatalf("bad final must remain inconclusive for a small review: status=%v finalization=%v", review["status"], review["finalization"])
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "invocations"))
 	if strings.Count(string(calls), "invoked") != 2 {
