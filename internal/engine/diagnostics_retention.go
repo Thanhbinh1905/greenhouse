@@ -257,7 +257,7 @@ func addShardExecutions(ids map[string]bool, shards *ShardReview) {
 	}
 }
 
-func removeKnownFile(path string) error {
+func removeKnownFile(path string) (retErr error) {
 	if !safeDirectory(filepath.Dir(path)) {
 		return nil
 	}
@@ -276,11 +276,11 @@ func removeKnownFile(path string) error {
 		if openErr != nil {
 			return openErr
 		}
-		defer f.Close()
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		defer func() { retErr = errors.Join(retErr, f.Close()) }()
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			return errors.New("executor lease is held")
 		}
-		defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		defer func() { retErr = errors.Join(retErr, syscall.Flock(int(f.Fd()), syscall.LOCK_UN)) }()
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
@@ -333,9 +333,11 @@ func executorLeaseHeld(path string) bool {
 	if err != nil {
 		return true
 	}
-	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
 		return true
 	}
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN) != nil
+	unlockErr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	closeErr := f.Close()
+	return errors.Join(unlockErr, closeErr) != nil
 }
