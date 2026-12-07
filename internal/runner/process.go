@@ -3,7 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -299,7 +301,8 @@ func RunProcess(ctx context.Context, dir, exe string, args []string, input []byt
 	}
 	expires, _ := ctx.Deadline()
 	deadline := strconv.FormatInt(expires.Add(30*time.Second).Unix(), 10)
-	cmd := exec.CommandContext(ctx, self, append([]string{"_run-child", nextExecutor(ctx), deadline, exe}, args...)...)
+	recordPath := nextExecutor(ctx)
+	cmd := exec.CommandContext(ctx, self, append([]string{"_run-child", recordPath, deadline, exe}, args...)...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Cancel = func() error {
@@ -326,7 +329,7 @@ func RunProcess(ctx context.Context, dir, exe string, args []string, input []byt
 	}
 	if cmd.ProcessState != nil {
 		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return code, ErrWriterTreeUnknown
+			return code, fmt.Errorf("%w: process exited on signal %s", ErrWriterTreeUnknown, status.Signal())
 		}
 	}
 	if ctx.Err() != nil {
@@ -334,6 +337,14 @@ func RunProcess(ctx context.Context, dir, exe string, args []string, input []byt
 	}
 	if code == exitDetachedOutput && e != nil {
 		return code, ErrDetachedOutput
+	}
+	if recordPath != "-" {
+		if data, readErr := os.ReadFile(recordPath + ".json"); readErr == nil {
+			var record ExecutorRecord
+			if json.Unmarshal(data, &record) == nil && record.Signal != "" {
+				return code, fmt.Errorf("backend process terminated by %s: %w", record.Signal, e)
+			}
+		}
 	}
 	return code, e
 }

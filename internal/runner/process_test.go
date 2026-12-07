@@ -52,6 +52,21 @@ func TestRecordedProcess(t *testing.T) {
 	}
 }
 
+func TestRecordedProcessReportsChildSignal(t *testing.T) {
+	home := t.TempDir()
+	resolveHome := func() (string, error) { return home, nil }
+	ctx := runner.WithExecutor(context.Background(), "signal", resolveHome)
+	out, stderr := runner.NewBuffer(1024), runner.NewBuffer(1024)
+	code, err := runner.RunProcess(ctx, home, "/bin/sh", []string{"-c", "kill -TERM $$"}, nil, os.Environ(), out, stderr)
+	if code != 255 || err == nil || !strings.Contains(err.Error(), "15 (terminated)") {
+		t.Fatalf("signal process: code=%d err=%v", code, err)
+	}
+	observed := runner.ObserveExecutors("signal", resolveHome)
+	if len(observed) != 1 || observed[0].Record.Signal != "15 (terminated)" {
+		t.Fatalf("signal record: %+v", observed)
+	}
+}
+
 func TestConfiguredProcessTimeoutStopsExecutor(t *testing.T) {
 	home := t.TempDir()
 	resolveHome := func() (string, error) { return home, nil }
