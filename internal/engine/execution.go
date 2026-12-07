@@ -927,7 +927,7 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 		if usage.Diagnostic == "" {
 			usage.Diagnostic = "backend process failed without diagnostic output"
 			if len(out.Bytes()) > 0 {
-				usage.Diagnostic = diagnosticExcerpt("last reviewer output:\n"+string(out.Bytes()), out.Exceeded())
+				usage.Diagnostic = diagnosticExcerpt("last reviewer output:\n"+out.String(), out.Exceeded())
 			}
 		}
 		return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
@@ -1024,7 +1024,7 @@ func reviewerHeadMatches(head, candidate string) bool {
 		return false
 	}
 	for _, c := range head {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
