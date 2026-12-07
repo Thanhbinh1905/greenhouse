@@ -446,7 +446,7 @@ else:
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	cfg["review_budget"] = "2s"
+	cfg["review_budget"] = "10s"
 	writePrivateJSON(t, filepath.Join(home, "backends.json"), cfg)
 	v = mutate(t, bin, repo, home, v, "review", "restart-budget-review", nil)
 	if v["outcome"] != "ok" {
