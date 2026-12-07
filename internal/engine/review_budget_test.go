@@ -87,16 +87,59 @@ func TestReviewFailedFinalizationSettlesPartial(t *testing.T) {
   sys.exit(7)
  print('still not a verdict')
  sys.exit(0)
-print(json.dumps({'type':'agent_settled','aborted':False}))
+coverage=b['Paths'][:1]
+finding={'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':1,'end':1,'explanation':'A valid exploration finding','action':'Fix it','rule':'','head':b['Head']}
+verdict={'head':b['Head'],'verdict':'findings','coverage':coverage,'findings':[finding]}
+print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(verdict)}]}}),flush=True)
+print(json.dumps({'type':'agent_settled','aborted':False}),flush=True)
+for i in range(b['ToolCallBudget']): print(json.dumps({'type':'tool_execution_start','toolCallId':str(i),'toolName':'read','args':{'path':'large-00.txt'}}),flush=True)
+print(json.dumps({'type':'turn_end'}),flush=True)
 sys.exit(0)
 `)
 			mutate(t, bin, repo, home, v, "review", "partial-recovery", nil)
 			review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
 			result, _ := review["result"].(map[string]any)
-			if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["uncovered"].([]any)) < 40 {
-				t.Fatalf("failed finalization must settle partial with uncovered paths: %v", review)
+			if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["coverage"].([]any)) == 0 || len(result["findings"].([]any)) == 0 {
+				t.Fatalf("failed finalization must retain exploration coverage and findings: status=%v result=%v reason=%v finalization=%v log=%v", review["status"], result, review["reason"], review["finalization"], review["log"])
+			}
+			paths := make(map[string]string, 42)
+			for _, item := range result["coverage"].([]any) {
+				paths[item.(string)] = "covered"
+			}
+			for _, item := range result["uncovered"].([]any) {
+				path := item.(map[string]any)["path"].(string)
+				if paths[path] != "" {
+					t.Fatalf("path %s is both covered and uncovered: %v", path, result)
+				}
+				paths[path] = "uncovered"
+			}
+			for i := 0; i < 42; i++ {
+				path := fmt.Sprintf("large-%02d.txt", i)
+				if paths[path] == "" {
+					t.Fatalf("failed finalization lost changed path %s: %v", path, result)
+				}
 			}
 		})
+	}
+}
+
+func TestFailedFinalizationPreservesExplorationPartial(t *testing.T) {
+	paths := []string{"covered.txt", "already-uncovered.txt", "not-finalized.txt"}
+	x := &Execution{Paths: paths, Diff: strings.Repeat("x", 150*1024), Rules: InputIdentity{Candidate: strings.Repeat("a", 40)}}
+	finding := Finding{ID: "reported", File: "covered.txt", Explanation: "A valid finding", Action: "Fix it"}
+	previous := reviewOutcome{Status: "partial-review", Result: &Verdict{
+		Head: strings.Repeat("a", 40), Verdict: "partial", Coverage: []string{"covered.txt"},
+		Findings: []Finding{finding}, Uncovered: []UncoveredPath{{Path: "already-uncovered.txt", Reason: "budget"}},
+	}}
+	got := failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "invalid_output"}}, previous)
+	if got.Status != "partial-review" || got.Result == nil || got.Result.Verdict != "partial" {
+		t.Fatalf("failed finalization did not preserve usable partial result: %+v", got)
+	}
+	if len(got.Result.Coverage) != 1 || got.Result.Coverage[0] != "covered.txt" || len(got.Result.Findings) != 1 || got.Result.Findings[0].File != finding.File || got.Result.Findings[0].ID != finding.ID {
+		t.Fatalf("failed finalization discarded exploration coverage or findings: %+v", got.Result)
+	}
+	if len(got.Result.Uncovered) != 2 || got.Result.Uncovered[0].Path != "already-uncovered.txt" || got.Result.Uncovered[1].Path != "not-finalized.txt" {
+		t.Fatalf("failed finalization did not retain and extend uncovered paths: %+v", got.Result.Uncovered)
 	}
 }
 
@@ -106,13 +149,13 @@ func TestLargeReviewOutputLimitSettlesPartial(t *testing.T) {
 		paths[i] = fmt.Sprintf("large-%02d.go", i)
 	}
 	x := &Execution{Paths: paths, Diff: strings.Repeat("x", 150*1024), Rules: InputIdentity{Candidate: strings.Repeat("a", 40)}}
-	got := failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}})
+	got := failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}}, reviewOutcome{})
 	if got.Status != "partial-review" || got.Result == nil || got.Result.Verdict != "partial" || len(got.Result.Uncovered) != len(paths) || got.Answer.Reason != "" {
 		t.Fatalf("large output-limit fallback: status=%s result=%+v answer=%+v", got.Status, got.Result, got.Answer)
 	}
 	x.Paths = paths[:1]
 	x.Diff = "small diff"
-	got = failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}})
+	got = failedReviewPartial(x, reviewOutcome{Status: "inconclusive", Answer: agentAnswer{Reason: "output_limit"}}, reviewOutcome{})
 	if got.Status != "inconclusive" || got.Result != nil {
 		t.Fatalf("small review behavior changed: %+v", got)
 	}

@@ -216,22 +216,68 @@ func largeReview(x *Execution) bool {
 	return len(x.Paths) > 25 || len(x.Diff) > 60*1024
 }
 
-func failedReviewPartial(x *Execution, done reviewOutcome) reviewOutcome {
+func failedReviewPartial(x *Execution, done, previous reviewOutcome) reviewOutcome {
 	if !largeReview(x) {
 		return done
 	}
+	var retained *Verdict
 	if usableReviewResult(done.Result) {
-		return done
+		retained = cloneReviewVerdict(done.Result)
 	}
-	uncovered := append([]UncoveredPath(nil), x.Uncovered...)
+	if usableReviewResult(previous.Result) && moreCompleteReviewResult(previous.Result, retained) {
+		retained = cloneReviewVerdict(previous.Result)
+	}
+	if retained == nil {
+		retained = &Verdict{Head: x.Rules.Candidate, Coverage: []string{}, Findings: []Finding{}}
+	}
+	covered := make(map[string]bool, len(retained.Coverage))
+	for _, path := range retained.Coverage {
+		covered[path] = true
+	}
+	uncoveredByPath := make(map[string]UncoveredPath)
+	addUncovered := func(paths []UncoveredPath) {
+		for _, path := range paths {
+			if !covered[path.Path] {
+				if _, exists := uncoveredByPath[path.Path]; !exists {
+					uncoveredByPath[path.Path] = path
+				}
+			}
+		}
+	}
+	addUncovered(retained.Uncovered)
+	if done.Result != nil {
+		addUncovered(done.Result.Uncovered)
+	}
+	addUncovered(x.Uncovered)
 	for _, path := range x.Paths {
-		uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "reviewer did not return a valid verdict"})
+		if !covered[path] {
+			if _, exists := uncoveredByPath[path]; !exists {
+				uncoveredByPath[path] = UncoveredPath{Path: path, Reason: "reviewer did not return a valid verdict"}
+			}
+		}
 	}
-	slices.SortFunc(uncovered, func(a, b UncoveredPath) int { return strings.Compare(a.Path, b.Path) })
-	done.Status = "partial-review"
-	done.Result = &Verdict{Head: x.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}
+	retained.Uncovered = retained.Uncovered[:0]
+	for _, path := range uncoveredByPath {
+		retained.Uncovered = append(retained.Uncovered, path)
+	}
+	slices.SortFunc(retained.Uncovered, func(a, b UncoveredPath) int { return strings.Compare(a.Path, b.Path) })
+	if len(retained.Uncovered) > 0 || retained.Verdict == "partial" {
+		retained.Verdict = "partial"
+		done.Status = "partial-review"
+	} else {
+		switch retained.Verdict {
+		case "clean":
+			done.Status = "clean-review"
+		case "findings":
+			done.Status = "outstanding-findings"
+		default:
+			retained.Verdict = "partial"
+			done.Status = "partial-review"
+		}
+	}
+	done.Result = retained
 	done.Answer.Reason = ""
-	done.Answer.Diagnostic = diagnosticExcerpt("reviewer did not return a valid verdict; all review paths are uncovered\n"+done.Answer.Diagnostic, false)
+	done.Answer.Diagnostic = diagnosticExcerpt("reviewer did not return a valid verdict; retained usable coverage and findings and marked unfinished paths uncovered\n"+done.Answer.Diagnostic, false)
 	return done
 }
 
@@ -426,17 +472,18 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 	if ctx.Err() == nil && first.Answer.Reason != "writer_tree_unknown" && (stopped || first.Answer.Reason == "invalid_output" || largeReview(x) && (first.Answer.Reason == "crash" || first.Answer.Reason == "detached_output" || first.Answer.Reason == "output_limit" || first.Answer.Reason == "context_overflow")) {
 		args, ok := s.finalArgs(stdout)
 		if !ok {
-			return failedReviewPartial(x, first), confinement
+			return failedReviewPartial(x, first, reviewOutcome{}), confinement
 		}
 		data, inputErr := reviewFinalizationInput(x, first, stopped)
 		if inputErr != nil {
+			previous := first
 			first.Status, first.Result = "inconclusive", nil
 			first.Log += "; finalization input invalid: " + inputErr.Error()
-			return failedReviewPartial(x, first), confinement
+			return failedReviewPartial(x, first, previous), confinement
 		}
 		final, _ := run(ctx, args, data, 0, "finalization")
 		if final.Result == nil && (final.Answer.Reason == "invalid_output" || final.Answer.Reason == "crash" || final.Answer.Reason == "detached_output" || final.Answer.Reason == "output_limit" || final.Answer.Reason == "context_overflow") {
-			final = failedReviewPartial(x, final)
+			final = failedReviewPartial(x, final, first)
 		}
 		final.Answer = finalReviewAnswer(first.Answer, final.Answer)
 		final.InputDigests = mergeInputDigests(first.InputDigests, final.InputDigests)
