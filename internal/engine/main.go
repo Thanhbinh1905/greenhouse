@@ -73,6 +73,7 @@ type Event struct {
 }
 type Run struct {
 	StartedAt         string              `json:"started_at,omitempty"`
+	SettledAt         string              `json:"diagnostics_settled_at,omitempty"`
 	StageStartedAt    string              `json:"stage_started_at,omitempty"`
 	Intent            string              `json:"intent,omitempty"`
 	IntentSource      string              `json:"intent_source,omitempty"`
@@ -200,6 +201,7 @@ type Store struct {
 	Runs           map[string]*Run    `json:"runs"`
 	Slots          map[string]string  `json:"slots"`
 	RunIndex       map[string]bool    `json:"run_index,omitempty"`
+	Retention      retentionIndex     `json:"diagnostic_retention,omitempty"`
 	ReceiptIndex   map[string]string  `json:"receipt_index,omitempty"`
 	Receipts       map[string]Receipt `json:"receipts"`
 	Migrations     []Migration        `json:"migrations,omitempty"`
@@ -291,6 +293,7 @@ func persistWithWriter(h string, s *Store, write func(string, []byte) error) err
 }
 
 func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) error) ([]byte, error) {
+	rememberDiagnosticRetention(s)
 	garbage, err := compactHistory(h, s, write)
 	if err != nil {
 		return nil, err
@@ -1233,6 +1236,16 @@ func Daemon(h string) (retErr error) {
 	if err := commit(s); err != nil {
 		return err
 	}
+	requestDiagnosticsCleanup := func() {
+		go func() {
+			snapshot, err := load(h)
+			if err != nil {
+				return
+			}
+			_ = cleanupDiagnostics(h, snapshot, time.Now())
+		}()
+	}
+	requestDiagnosticsCleanup()
 	defer func() {
 		for _, cancel := range active {
 			cancel()
@@ -1466,6 +1479,8 @@ func Daemon(h string) (retErr error) {
 	defer wake.Stop()
 	orphanProbe := time.NewTicker(250 * time.Millisecond)
 	defer orphanProbe.Stop()
+	diagnosticsCleanup := time.NewTicker(24 * time.Hour)
+	defer diagnosticsCleanup.Stop()
 	subscribers := time.NewTimer(time.Hour)
 	defer subscribers.Stop()
 	events.recordStage = logStageResult
@@ -1492,6 +1507,9 @@ func Daemon(h string) (retErr error) {
 			continue
 		case c = <-pending:
 		case <-subscribers.C:
+			continue
+		case <-diagnosticsCleanup.C:
+			requestDiagnosticsCleanup()
 			continue
 		case <-probe:
 			if reconcileRecoveries(s) {
@@ -1588,6 +1606,8 @@ func Daemon(h string) (retErr error) {
 				if x.Status == "paused" {
 					refundRepair(r, x)
 					pauseRun(r, "selected-repair", "repair", "fixer", fixerAgent(x.Config), x.ID, x.Failure, time.Now())
+				} else if r.Pipeline == nil && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required" && r.Status != "unknown-outcome" && r.Status != "needs-decision" {
+					r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
 				}
 				r.Token = opaque()
 				if err := commit(s); err != nil {
@@ -1973,6 +1993,7 @@ func finishReview(r *Run, done reviewOutcome) {
 			r.Status = "outstanding-findings"
 		}
 	}
+	r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
 	r.Token = opaque()
 }
 

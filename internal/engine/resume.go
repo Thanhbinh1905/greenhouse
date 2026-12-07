@@ -227,6 +227,7 @@ func resumeRun(s *Store, r *Run, actor string) error {
 		r.Pause = p
 		return err
 	}
+	r.SettledAt = ""
 	r.Events = append(r.Events, Event{Kind: "resume", Actor: actor, Reason: p.Stage + " after backend " + p.Reason})
 	return nil
 }

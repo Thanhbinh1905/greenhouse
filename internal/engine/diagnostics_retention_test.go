@@ -1,0 +1,203 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestDaemonStartupAutomaticallyCleansExpiredDiagnostics(t *testing.T) {
+	bin, repo, home, prepared := prepareFixture(t)
+	admitted := mutate(t, bin, repo, home, prepared, "review", "retention-review", nil)
+	if admitted["outcome"] != "ok" {
+		t.Fatal(admitted)
+	}
+	settled := waitReview(t, bin, repo, home)
+	id := settled["run_id"].(string)
+	stopDaemonAndWait(t, home)
+	statePath := filepath.Join(home, "state.json")
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var store Store
+	if err := json.Unmarshal(data, &store); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	store.Runs[id].SettledAt = old
+	data, err = json.Marshal(&store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(home, "transcripts", id+".log"), filepath.Join(home, "logs", id, "review.log")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("expired diagnostic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`); got["outcome"] != "ok" {
+		t.Fatal(got)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, transcriptErr := os.Lstat(filepath.Join(home, "transcripts", id+".log"))
+		_, logErr := os.Lstat(filepath.Join(home, "logs", id, "review.log"))
+		if os.IsNotExist(transcriptErr) && os.IsNotExist(logErr) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, path := range []string{filepath.Join(home, "transcripts", id+".log"), filepath.Join(home, "logs", id, "review.log")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("startup retained expired artifact %s: %v", path, err)
+		}
+	}
+	stopDaemonAndWait(t, home)
+}
+
+func TestCleanupDiagnosticsRemovesOnlyExpiredSettledRunArtifacts(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	old := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	recent := now.Add(-29 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s := &Store{home: home, Runs: map[string]*Run{
+		"old":    {ID: "old", Status: "clean-review", SettledAt: old, Review: &Execution{ID: "execution-old", Status: "clean-review", StartedAt: now.Add(-32 * 24 * time.Hour)}},
+		"recent": {ID: "recent", Status: "clean-review", SettledAt: recent, Review: &Execution{ID: "execution-recent", Status: "clean-review", StartedAt: now.Add(-29 * 24 * time.Hour)}},
+		"active": {ID: "active", Status: "running", Review: &Execution{ID: "execution-active", Status: "running", StartedAt: now.Add(-40 * 24 * time.Hour)}},
+	}}
+	for _, run := range []string{"old", "recent", "active"} {
+		for _, path := range []string{
+			filepath.Join("logs", run, "review.log"),
+			filepath.Join("transcripts", run+".log"),
+			filepath.Join("executors", "execution-"+run+".0.json"),
+			filepath.Join("executors", "execution-"+run+".0.out"),
+			filepath.Join("executors", "execution-"+run+".0.err"),
+			filepath.Join("executors", "execution-"+run+".0.lease"),
+		} {
+			full := filepath.Join(home, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+				t.Fatal(err)
+			}
+			content := []byte("diagnostic")
+			if filepath.Ext(full) == ".json" {
+				content = []byte(`{"reaped":true}`)
+			}
+			if err := os.WriteFile(full, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unknown := filepath.Join(home, "logs", "old", "unknown.bin")
+	if err := os.WriteFile(unknown, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "transcripts", "old-link.log")
+	if err := os.Symlink(filepath.Join(home, "logs", "old", "unknown.bin"), link); err != nil {
+		t.Fatal(err)
+	}
+	activeLease := filepath.Join(home, "executors", "active-execution.0.lease")
+	if err := os.WriteFile(filepath.Join(home, "executors", "active-execution.0.json"), []byte(`{"reaped":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(activeLease, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := os.OpenFile(activeLease, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Flock(int(lease.Fd()), syscall.LOCK_UN); _ = lease.Close() })
+	s.Retention = retentionIndex{"old": {SettledAt: old, Executions: []string{"execution-old", "active-execution"}}, "recent": {SettledAt: recent, Executions: []string{"execution-recent"}}}
+	if err := cleanupDiagnostics(home, s, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"logs/old/review.log", "transcripts/old.log", "executors/execution-old.0.json", "executors/execution-old.0.out", "executors/execution-old.0.err", "executors/execution-old.0.lease"} {
+		if _, err := os.Lstat(filepath.Join(home, path)); !os.IsNotExist(err) {
+			t.Errorf("expired artifact %s remains: %v", path, err)
+		}
+	}
+	for _, path := range []string{"logs/recent/review.log", "transcripts/recent.log", "logs/active/review.log", "transcripts/active.log", "logs/old/unknown.bin", "transcripts/old-link.log", "executors/active-execution.0.json", "executors/active-execution.0.lease"} {
+		if _, err := os.Lstat(filepath.Join(home, path)); err != nil {
+			t.Errorf("preserved artifact %s missing: %v", path, err)
+		}
+	}
+	if err := cleanupDiagnostics(home, s, now); err != nil {
+		t.Fatalf("repeated cleanup: %v", err)
+	}
+}
+
+func TestDiagnosticRetentionIndexSurvivesRestartAndRunPruning(t *testing.T) {
+	home := t.TempDir()
+	store, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	store.Runs["retained-run"] = &Run{ID: "retained-run", Input: "input", Token: "token", Candidate: "head", Status: "complete", Configs: []Snapshot{{ID: "config"}}, SettledAt: settled, Pipeline: &Pipeline{Status: "complete", Stages: []StageResult{{Name: "review", Status: "passed", FinishedAt: settled}}}}
+	if err := persist(home, store); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, ok := restarted.Retention["retained-run"]
+	if !ok || record.SettledAt != settled {
+		t.Fatalf("retention evidence did not survive restart: %+v", record)
+	}
+	delete(restarted.Runs, "retained-run")
+	if err := cleanupDiagnostics(home, restarted, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCleanupDiagnosticsSurvivesHistoryPruning(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	settled := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s := &Store{Runs: map[string]*Run{}, Retention: retentionIndex{"pruned-run": {SettledAt: settled, Executions: []string{"pruned-execution"}}}}
+	for _, path := range []string{"transcripts/pruned-run.log", "logs/pruned-run/review.log"} {
+		full := filepath.Join(home, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("expired"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanupDiagnostics(home, s, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"transcripts/pruned-run.log", "logs/pruned-run/review.log"} {
+		if _, err := os.Lstat(filepath.Join(home, path)); !os.IsNotExist(err) {
+			t.Errorf("pruned run artifact %s remains: %v", path, err)
+		}
+	}
+}
+
+func TestCleanupDiagnosticsPreservesAmbiguousAndRecoveryDependentArtifacts(t *testing.T) {
+	now := time.Now().UTC()
+	ambiguous := &Run{Status: "clean-review", Review: &Execution{Status: "clean-review"}}
+	if diagnosticsExpired(ambiguous, now) {
+		t.Fatal("legacy review without settlement evidence must be retained")
+	}
+	legacy := &Run{Status: "clean-review", Review: &Execution{Status: "clean-review", StartedAt: now.Add(-31 * 24 * time.Hour), Usage: TokenUsage{WallMS: 1000}}}
+	if !diagnosticsExpired(legacy, now) {
+		t.Fatal("old settled legacy review should be eligible from its recorded wall duration")
+	}
+	if diagnosticsExpired(&Run{Status: "recovery-required", Review: &Execution{Status: "clean-review", StartedAt: now.Add(-90 * 24 * time.Hour)}}, now) {
+		t.Fatal("recovery-dependent review must be retained")
+	}
+}
