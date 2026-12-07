@@ -104,7 +104,7 @@ var hostOwned = map[string]string{
 	"migrate":          "saved configuration",
 }
 
-var hostActions = []string{"attach", "inspect", "apply", "resolve-rules", "prepare", "review", "accept-head", "cancel", "resume", "rerun", "recover", "new"}
+var hostActions = []string{"attach", "inspect", "apply", "resolve-rules", "prepare", "review", "validate", "accept-head", "cancel", "resume", "rerun", "recover", "new"}
 
 func validHost(h *Host) bool {
 	if h == nil || !ValidText(h.Name) || !ValidText(h.ID) || len(h.Name) > 128 || len(h.ID) > 256 || len(h.Metadata) > 16 {
