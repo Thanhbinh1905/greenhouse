@@ -17,7 +17,7 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
-const defaultReviewBudget = 3 * time.Minute
+const defaultReviewBudget = 30 * time.Minute
 
 func reviewBudgetForExecution(value string) time.Duration {
 	if budget, err := time.ParseDuration(value); err == nil && budget > 0 {
