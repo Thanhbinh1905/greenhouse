@@ -224,10 +224,10 @@ A backend can still overflow its context while it explores. When pi exits non-ze
 
 ## Per-review budget and finalization
 
-Greenhouse enforces a wall-time budget for each reviewer attempt, including its finalization turn. The default is `3m`. Set `review_budget` in the private per-user `backends.json` to a positive Go duration at most `1h`:
+Greenhouse enforces a wall-time budget for each reviewer attempt, including its finalization turn. The default is `30m`. Set `review_budget` in the private per-user `backends.json` to a positive Go duration at most `1h`:
 
 ```json
-{"version": 2, "review_budget": "3m", "review_passes": 1, "review_shards": false}
+{"version": 2, "review_budget": "30m", "review_passes": 1, "review_shards": false}
 ```
 
 Set `review_passes` in the same private `backends.json` to run 1-3 independent first passes concurrently; the default is 1, which preserves the existing single-pass behavior. Each pass uses the same input and its own review budget. Greenhouse unions path coverage and findings, collapsing findings in the same file whose line ranges overlap, and sends the merged blocking findings through the existing confirmation step. More passes increase reviewer cost and may increase provider load and latency; parallel execution limits wall-time growth when the backend allows concurrent calls.
@@ -252,7 +252,7 @@ AXI `inspect` includes these execution fields:
 
 The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend; an interrupted request may not report usage. Cache accounting retains backend semantics. Unknown usage remains zero.
 
-Reviews saved before budgets were introduced remain loadable without rewriting their evidence. When `review_budget` is absent, durable validation also accepts the exact historical reviewer prompt arguments. Other arguments and evidence digests remain validated. A resumed attempt without a stored budget uses the default `3m`.
+Reviews saved before budgets were introduced remain loadable without rewriting their evidence. When `review_budget` is absent, durable validation also accepts the exact historical reviewer prompt arguments. Other arguments and evidence digests remain validated. A resumed attempt without a stored budget uses the default `30m`.
 
 ## Responses to earlier findings
 

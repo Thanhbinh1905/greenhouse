@@ -181,8 +181,13 @@ with open(root+'/executor-deadline','w') as f: f.write(args[3].decode())`)
 		t.Fatal(v)
 	}
 	v = waitReview(t, bin, repo, home)
-	if runOf(t, v)["status"] != "outstanding-findings" {
+	run := runOf(t, v)
+	if run["status"] != "outstanding-findings" {
 		t.Fatal(v)
+	}
+	review := run["review"].(map[string]any)
+	if got := reviewBudgetForExecution(review["review_budget"].(string)); got != 30*time.Minute {
+		t.Fatalf("default review budget = %s, want %s", got, 30*time.Minute)
 	}
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(home), "executor-deadline"))
 	if err != nil {
