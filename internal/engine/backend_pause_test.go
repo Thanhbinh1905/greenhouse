@@ -155,7 +155,6 @@ func TestPipelineRepairPauseRestoresCandidateAndResumes(t *testing.T) {
 }
 
 func TestFailedAndPausedAttemptsKeepReportedUsage(t *testing.T) {
-	t.Parallel()
 	bin, repo, home, root, v := onePassWith(t, "claude", "claude-haiku-5-5")
 	if err := os.WriteFile(filepath.Join(root, "bad-verdict-claude"), []byte("1"), 0600); err != nil {
 		t.Fatal(err)
