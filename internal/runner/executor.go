@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ type ExecutorRecord struct {
 	Reaped      bool   `json:"reaped"`
 	Stdout      int64  `json:"stdout_bytes"`
 	Stderr      int64  `json:"stderr_bytes"`
+	Signal      string `json:"signal,omitempty"`
 }
 
 const (
@@ -247,12 +249,16 @@ func runChild(args []string) (result int) {
 	}
 	reaped := reapChildTree()
 	code := 0
+	signalName := ""
 	var exitErr *exec.ExitError
 	switch {
 	case errors.Is(childErr, exec.ErrWaitDelay):
 		code = exitDetachedOutput
 	case errors.As(childErr, &exitErr):
 		code = exitErr.ExitCode()
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			signalName = fmt.Sprintf("%d (%s)", int(status.Signal()), status.Signal())
+		}
 	case childErr != nil:
 		code = 127
 	}
@@ -263,7 +269,7 @@ func runChild(args []string) (result int) {
 		if err := errors.Join(out.file.Sync(), errOut.file.Sync()); err != nil {
 			return 254
 		}
-		data, _ := json.Marshal(ExecutorRecord{InputDigest: BytesDigest(input), Exit: code, Stopped: stopped, StopReason: stopReason, Reaped: reaped, Stdout: out.total, Stderr: errOut.total})
+		data, _ := json.Marshal(ExecutorRecord{InputDigest: BytesDigest(input), Exit: code, Stopped: stopped, StopReason: stopReason, Reaped: reaped, Stdout: out.total, Stderr: errOut.total, Signal: signalName})
 		if writeFileDurably(record+".json", data) != nil {
 			return 254
 		}
