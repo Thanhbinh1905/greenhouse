@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const transcriptLimit = 4 << 20
@@ -19,6 +20,8 @@ type TranscriptView struct {
 	Limit   int         `json:"limit"`
 	Content string      `json:"content"`
 }
+
+var transcriptLock sync.Mutex
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{16,}`),
@@ -63,6 +66,8 @@ func appendTranscript(run, header string, stdout, stderr []byte) (retErr error) 
 	if run == "" {
 		return nil
 	}
+	transcriptLock.Lock()
+	defer transcriptLock.Unlock()
 	if err := os.MkdirAll(filepath.Join(h, "transcripts"), 0700); err != nil {
 		return err
 	}
@@ -98,7 +103,9 @@ func readTranscript(run string) (*TranscriptView, error) {
 		return nil, err
 	}
 	view := &TranscriptView{Path: transcriptName(run), Limit: transcriptLimit}
+	transcriptLock.Lock()
 	b, err := os.ReadFile(filepath.Join(h, view.Path))
+	transcriptLock.Unlock()
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}

@@ -52,6 +52,7 @@ type StageResult struct {
 	Candidate  string             `json:"candidate,omitempty"`
 	Reason     string             `json:"reason,omitempty"`
 	Commands   []CheckResult      `json:"commands,omitempty"`
+	Executions []string           `json:"executions,omitempty"`
 	Runs       int                `json:"runs"`
 	Repairs    int                `json:"repairs"`
 }
@@ -486,6 +487,7 @@ func admitPipeline(s *Store, r *Run) error {
 		return errors.New("trusted pipeline plan or command changed since preparation; prepare again")
 	}
 	p.Status, p.Failed, p.Reason = "running", "", ""
+	r.SettledAt = ""
 	r.Status = "running"
 	setRunStage(r, "pipeline")
 	r.Events = append(r.Events, Event{Kind: "pipeline", Actor: "client", Reason: "start or continue full pipeline"})
@@ -684,6 +686,7 @@ func advancePipeline(s *Store, r *Run) *Step {
 			p.Outcome = "accepted-risk"
 		}
 	}
+	r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
 	r.Token = opaque()
 	event := Event{Kind: readyStatus, Actor: "daemon", Reason: "all configured stages passed for candidate " + r.Candidate}
 	if readyStatus == "ci-ready" {
@@ -842,6 +845,7 @@ func completeStep(r *Run, o stepOutcome) error {
 	step := *p.Active
 	p.Active = nil
 	st := p.stage(step.Stage)
+	st.Executions = append(st.Executions, step.ID)
 	defer func() {
 		if st.StartedAt != "" && st.Status != "running" && st.Status != "paused" && st.FinishedAt == "" {
 			st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
@@ -1043,6 +1047,9 @@ func completeStep(r *Run, o stepOutcome) error {
 			st.Status = "cancelled"
 		}
 		p.Status, r.Status = "cancelled", "cancelled"
+	}
+	if p.Active == nil && (p.Status != "running" && r.Status != "running") && r.Status != "needs-decision" && r.Status != "recovery-required" && r.Status != "paused" {
+		r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	r.Token = opaque()
 	return nil

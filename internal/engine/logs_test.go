@@ -12,6 +12,18 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
+func TestExpiredDiagnosticReadersReturnEmptyOutput(t *testing.T) {
+	t.Setenv("GREENHOUSE_HOME", filepath.Join(t.TempDir(), "state"))
+	logs, err := readLogs("expired-run", Request{Step: "review", Full: true})
+	if err != nil || logs == nil || logs.Bytes != 0 || logs.Content != "" {
+		t.Fatalf("missing stage log: view=%+v err=%v", logs, err)
+	}
+	transcript, err := readTranscript("expired-run")
+	if err != nil || transcript == nil || transcript.Bytes != 0 || transcript.Content != "" {
+		t.Fatalf("missing transcript: view=%+v err=%v", transcript, err)
+	}
+}
+
 func TestAppendLogReportsOpenError(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "state")
 	t.Setenv("GREENHOUSE_HOME", home)
