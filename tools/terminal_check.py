@@ -34,7 +34,7 @@ env = dict(os.environ, TERM="dumb", HOME=str(root), GREENHOUSE_HOME=str(root / "
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
 native_bin = root / "native-bin"
 native_bin.mkdir()
-(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: target=json.load(f)['executable']\nexcept FileNotFoundError:\n target=None\nif target:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nv={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[f]}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'native','model':'default','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
+(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: target=json.load(f)['executable']\nexcept FileNotFoundError:\n target=None\nif target:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\ncount_path=os.path.join(state,'default-review-count')\ntry:\n with open(count_path) as f: count=int(f.read())\nexcept FileNotFoundError:\n count=0\nwith open(count_path,'w') as f: f.write(str(count+1))\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[] if count == 0 else [f]\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'native','model':'default','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
 (native_bin / "pi").chmod(0o700)
 env["PATH"] = f"{native_bin}:{env['PATH']}"
 state_dir = root / "state"
@@ -240,11 +240,13 @@ try:
     while time.monotonic() < deadline and axi()["run"]["status"] == "running":
         time.sleep(0.02)
     auto_run = axi()["run"]
-    assert auto_run["status"] == "outstanding-findings" and auto_run["review_used"] == 1, auto_run
-    session(56, ["n", "new", "q"], "-new-run")
-    narrow = session(56, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "q"])
+    assert auto_run["status"] == "clean-review" and auto_run["review_used"] == 1, auto_run
+    narrow = session(56, ["n", "new", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "p", "", "Inspect committed sample", "", "l", "c", "v", "q"])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and axi()["run"]["status"] == "running":
+        time.sleep(0.02)
     state = axi()
-    assert state["run"]["review_used"] == 0
+    assert state["run"]["status"] == "outstanding-findings" and state["run"]["review_used"] == 1, state["run"]
     assert state["run"]["configs"][-1]["settings"]["mode"] == "ask"
     assert state["defaults"]["mode"] == "auto"
     assert state["run"]["configs"][-1]["settings"]["rules"] == ["unslop"]
