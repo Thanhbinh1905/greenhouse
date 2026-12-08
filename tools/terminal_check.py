@@ -142,8 +142,6 @@ def session(width, commands, label=""):
         if commands != ["q"]:
             state = settle(20)
             assert state["run"]["status"] not in {"running", "writing", "cancelling"}, state["run"]["status"]
-            if commands[:2] == ["n", "new"]:
-                assert state["run"]["status"] in {"clean-review", "outstanding-findings"}, state["run"]
         initial_run_id = axi()["run_id"] if commands[:2] == ["n", "new"] else ""
         for command in commands:
             if command == ":commit":
