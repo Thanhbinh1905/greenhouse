@@ -1931,7 +1931,7 @@ func finishReview(r *Run, done reviewOutcome) {
 	if err != nil || id != r.Submitted {
 		status = "stale"
 	}
-	if status == "cancelled" || status == "stale" {
+	if status == "cancelled" || status == "stale" || status == "inconclusive" {
 		done.Result = nil
 	}
 	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {

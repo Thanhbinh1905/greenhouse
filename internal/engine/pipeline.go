@@ -899,6 +899,9 @@ func completeStep(r *Run, o stepOutcome) error {
 		if x == nil || x.ID != o.Step {
 			return errors.New("review identity mismatch")
 		}
+		if o.Status == "inconclusive" {
+			o.Result = nil
+		}
 		x.Status, x.Log, x.Result = o.Status, o.Log, o.Result
 		recordReviewEvidence(x, o.Snapshot, o.Confinement)
 		retainReviewMetadata(x, reviewOutcome{Status: o.Status, Answer: o.Answer, Finalization: o.Finalization, InputDigests: o.InputDigests})
