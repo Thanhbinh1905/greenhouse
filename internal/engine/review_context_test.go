@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,8 +63,6 @@ func TestReviewPromptThatFitsTheContextWindow(t *testing.T) {
 	}
 }
 
-var contextReason = regexp.MustCompile(`^prompt exceeds model context \((\d+) tokens > (\d+)\)$`)
-
 func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
@@ -85,14 +81,8 @@ func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
 		t.Fatalf("exactly the oversized file must be uncovered: %v", result["uncovered"])
 	}
 	entry := uncovered[0].(map[string]any)
-	match := contextReason.FindStringSubmatch(fmt.Sprint(entry["reason"]))
-	if entry["path"] != "notes.txt" || match == nil {
-		t.Fatalf("uncovered reason must name the measured and allowed sizes: %v", entry)
-	}
-	measured, _ := strconv.Atoi(match[1])
-	allowed, _ := strconv.Atoi(match[2])
-	if allowed != 20000 || measured <= allowed {
-		t.Fatalf("a 40K window allows half for the prompt: measured=%d allowed=%d", measured, allowed)
+	if entry["path"] != "notes.txt" || entry["reason"] != "part_budget" {
+		t.Fatalf("oversized path must have the typed part budget reason: %v", entry)
 	}
 	c := readCapturedReview(t, home)
 	if _, ok := reviewFileLines(c, "notes.txt"); ok || strings.Contains(c.Input.Diff, "Line 500 of") || strings.Join(c.Input.Paths, ",") != "sample.txt" {
@@ -101,8 +91,8 @@ func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
 	if lines, ok := reviewFileLines(c, "sample.txt"); !ok || lines != "1: review me\n" {
 		t.Fatalf("the file that fits must still be reviewed: %v", c.Input.Files)
 	}
-	if estimate := (len(c.Raw) + 2) / 3; estimate > allowed {
-		t.Fatalf("the model was called with a prompt over the allowed size: %d tokens > %d", estimate, allowed)
+	if estimate := (len(c.Raw) + 2) / 3; estimate > 20_000 {
+		t.Fatalf("the model was called with a prompt over the allowed size: %d tokens > 20000", estimate)
 	}
 }
 

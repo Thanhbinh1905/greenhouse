@@ -141,14 +141,14 @@ type Execution struct {
 	FindingIdentity string `json:"finding_identity,omitempty"`
 	ReviewBudget    string `json:"review_budget,omitempty"`
 	ReviewPasses    int    `json:"review_passes,omitempty"`
-	ReviewShards    bool   `json:"review_shards,omitempty"`
 	ToolCallBudget  int    `json:"tool_call_budget,omitempty"`
 	Finalization    bool   `json:"finalization,omitempty"`
 
-	Shards         *ShardReview `json:"shards,omitempty"`
-	Parts          []ReviewPart `json:"parts,omitempty"`
-	Split          bool         `json:"split,omitempty"`
-	PartExecutions []*Execution `json:"part_executions,omitempty"`
+	Parts          []ReviewPart     `json:"parts,omitempty"`
+	Shards         *ShardReview     `json:"shards,omitempty"`
+	ChangeMap      []ChangeMapEntry `json:"change_map,omitempty"`
+	Split          bool             `json:"split,omitempty"`
+	PartExecutions []*Execution     `json:"part_executions,omitempty"`
 }
 
 func trustedReviewer() (ReviewerConfig, error) {
@@ -228,10 +228,10 @@ func reviewExecution(r *Run, snapshot *RuleSnapshot, full bool) (*Execution, err
 }
 
 func reviewExecutionPaths(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {
-	return reviewExecutionScoped(r, snapshot, full, selected, nil)
+	return reviewExecutionScoped(r, snapshot, full, selected)
 }
 
-func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected []string, shard *shardContext) (*Execution, error) {
+func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
 	cfg, e := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel)
 	if e != nil {
@@ -247,7 +247,19 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	diff, e := repository.ReadBounded(r.Submitted.Worktree, reviewDiffLimit, reviewDiffArgs(base, r.Candidate)...)
 	if e != nil {
 		if errors.Is(e, repository.ErrReadLimit) {
-			return nil, &reviewRefusal{"review_input_too_large", fmt.Sprintf("review diff exceeds %d bytes: %v", reviewDiffLimit, e)}
+			paths, err := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--no-relative", "--name-only", "-z", base, r.Candidate, "--")
+			if err != nil {
+				return nil, fmt.Errorf("cannot list paths in oversized review diff: %w", err)
+			}
+			var allPaths []string
+			var uncovered []UncoveredPath
+			for _, path := range strings.Split(string(paths), "\x00") {
+				if path != "" {
+					allPaths = append(allPaths, path)
+					uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "diff_bound"})
+				}
+			}
+			return &Execution{Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Rules: InputIdentity{Candidate: r.Candidate}, Paths: allPaths, AllPaths: slices.Clone(allPaths), Uncovered: uncovered, Split: true, Status: "running", Log: "diff exceeds the review hard limit", ReviewBase: base, ReviewBaseReason: baseReason, Run: r.ID}, nil
 		}
 		return nil, fmt.Errorf("cannot capture review diff: %w", e)
 	}
@@ -279,6 +291,9 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		return nil, errors.New("empty committed diff")
 	}
 	changeMap := buildChangeMap(string(diff))
+	if selected != nil && r.Review != nil && len(r.Review.ChangeMap) > 0 {
+		changeMap = r.Review.ChangeMap
+	}
 	allNames := slices.Clone(names)
 	if selected != nil {
 		if r.Review != nil && len(r.Review.AllPaths) > 0 {
@@ -442,9 +457,6 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		if len(uncovered) > 0 {
 			instructions += uncoveredContract
 		}
-		if shard != nil {
-			instructions += shard.contract()
-		}
 		changedHunks := changedRanges(string(diff))
 		coveredPaths := make(map[string]bool, len(covered))
 		for _, path := range covered {
@@ -492,6 +504,9 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		weights := make([]reviewPartPath, 0, len(names))
 		pathBytes := make(map[string]int, len(names))
 		for _, name := range names {
+			if isUncovered(name) {
+				continue
+			}
 			weight := 0
 			if reviewedDiff != "" {
 				rest, err := omitDiffHunks(r.Submitted.Worktree, base, r.Candidate, reviewedDiff, name, "")
@@ -510,12 +525,19 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		for _, weight := range pathBytes {
 			fixed -= weight
 		}
+		changeMapJSON, _ := json.Marshal(changeMap)
+		fixed += len(changeMapJSON) + len(`"ChangeMap":`)
 		budget := allowed*promptBytesPerToken - fixed
+		var packed [][]reviewPartPath
 		if budget <= 0 {
-			return nil, &reviewRefusal{"prompt_exceeds_context", fmt.Sprintf("prompt exceeds model context (%d tokens > %d) after fixed review input", measured, allowed)}
+			for _, path := range weights {
+				uncovered = append(uncovered, UncoveredPath{Path: path.Path, Reason: "part_budget"})
+			}
+		} else {
+			var partUncovered []UncoveredPath
+			packed, partUncovered = packReviewParts(weights, budget, maxReviewParts)
+			uncovered = append(uncovered, partUncovered...)
 		}
-		packed, partUncovered := packReviewParts(weights, budget, maxReviewParts)
-		uncovered = append(uncovered, partUncovered...)
 		for _, part := range packed {
 			partNames := make([]string, len(part))
 			for i, item := range part {
@@ -585,19 +607,29 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		passes = 1
 	}
 	partRecords := make([]ReviewPart, len(partPaths))
+	allChangedHunks := changedRanges(string(diff))
 	for i, paths := range partPaths {
-		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(paths), Status: "pending"}
+		hunks := make(map[string][][2]int, len(paths))
+		for _, path := range paths {
+			hunks[path] = slices.Clone(allChangedHunks[path])
+		}
+		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(paths), ChangedHunks: hunks, Status: "pending"}
 	}
-	x := &Execution{Parts: partRecords, Split: split, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
-	if selected == nil && measured > allowed && len(partPaths) > 1 {
+	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
+	if split && len(partPaths) > 0 {
 		for _, paths := range partPaths {
 			run := *r
-			run.Review = &Execution{AllPaths: slices.Clone(allNames)}
-			part, err := reviewExecutionScoped(&run, snapshot, full, paths, nil)
+			run.Review = &Execution{AllPaths: slices.Clone(allNames), ChangeMap: changeMap}
+			part, err := reviewExecutionScoped(&run, snapshot, full, paths)
 			if err != nil {
+				var refusal *reviewRefusal
+				if !errors.As(err, &refusal) {
+					return nil, err
+				}
 				for _, path := range paths {
 					x.Uncovered = append(x.Uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
 				}
+				x.PartExecutions = append(x.PartExecutions, nil)
 				continue
 			}
 			x.PartExecutions = append(x.PartExecutions, part)
@@ -844,10 +876,9 @@ type reviewOutcome struct {
 	Answer       agentAnswer
 	Snapshot     string
 	Confinement  *runner.Confinement
-	Shards       *ShardReview
 }
 
-func executeReview(ctx context.Context, x *Execution, source *shardSource) reviewOutcome {
+func executeReview(ctx context.Context, x *Execution) reviewOutcome {
 	if x.Split && len(x.PartExecutions) == 0 {
 		uncovered := append([]UncoveredPath(nil), x.Uncovered...)
 		for _, path := range x.Paths {
@@ -860,8 +891,30 @@ func executeReview(ctx context.Context, x *Execution, source *shardSource) revie
 	if len(x.PartExecutions) > 0 {
 		parts := make([]reviewOutcome, len(x.PartExecutions))
 		for i, part := range x.PartExecutions {
+			if part == nil {
+				uncovered := make([]UncoveredPath, 0, len(x.Parts[i].Paths))
+				for _, path := range x.Parts[i].Paths {
+					uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
+				}
+				parts[i] = reviewOutcome{Status: "partial-review", Result: &Verdict{Head: x.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}}
+				x.Parts[i].Status, x.Parts[i].Verdict = "partial-review", "partial"
+				continue
+			}
 			x.Parts[i].Status = "running"
 			parts[i] = executeReviewPasses(ctx, part)
+			if parts[i].Result == nil && part.Result != nil {
+				preserved := *part.Result
+				preserved.Verdict = "partial"
+				parts[i].Result = &preserved
+				parts[i].Status = "partial-review"
+			}
+			if parts[i].Result == nil && parts[i].Status == "inconclusive" {
+				uncovered := make([]UncoveredPath, len(part.Paths))
+				for j, path := range part.Paths {
+					uncovered[j] = UncoveredPath{Path: path, Reason: "part_inconclusive"}
+				}
+				parts[i].Result = &Verdict{Head: part.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}
+			}
 			part.Status, part.Result = parts[i].Status, parts[i].Result
 			part.Usage, part.UsageBreakdown = parts[i].Answer.Usage, parts[i].Answer.UsageBreakdown
 			x.Parts[i].Status = parts[i].Status
@@ -1457,7 +1510,6 @@ func retainReviewMetadata(x *Execution, done reviewOutcome) {
 		}
 		x.UsageBreakdown = []UsageBreakdown{{Stage: stage, Backend: x.Config.Backend, Model: model, Usage: x.Usage}}
 	}
-	x.Shards = done.Shards
 	if x.Reason == "" && (done.Status == "inconclusive" || done.Status == "unconfigured") {
 		x.Reason = "execution_failed"
 		x.Diagnostic = diagnosticExcerpt(done.Log, false)

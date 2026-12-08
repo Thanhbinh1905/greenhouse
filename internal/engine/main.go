@@ -1235,7 +1235,6 @@ func Daemon(h string) (retErr error) {
 		answer                      agentAnswer
 		snapshot                    string
 		confinement                 *runner.Confinement
-		shards                      *ShardReview
 		inputDigests                map[string]string
 	}
 	type repairProgress struct {
@@ -1243,15 +1242,9 @@ func Daemon(h string) (retErr error) {
 		value   Repair
 		ack     chan bool
 	}
-	type shardProgress struct {
-		run, id string
-		value   *ShardReview
-		ack     chan bool
-	}
 	completed := make(chan completion, 16)
 	repairCompleted := make(chan completion)
 	repairProgresses := make(chan repairProgress)
-	shardProgresses := make(chan shardProgress)
 	connections := make(chan net.Conn)
 	pending := make(chan net.Conn, 64)
 	defer func() {
@@ -1314,22 +1307,6 @@ func Daemon(h string) (retErr error) {
 	}
 	events := newFeed(s)
 	defer events.close()
-	shardCheckpoint := func(runID, id string) func(*ShardReview) bool {
-		return func(value *ShardReview) bool {
-			ack := make(chan bool, 1)
-			select {
-			case shardProgresses <- shardProgress{run: runID, id: id, value: value, ack: ack}:
-			case <-stopped:
-				return false
-			}
-			select {
-			case ok := <-ack:
-				return ok
-			case <-stopped:
-				return false
-			}
-		}
-	}
 	checkpoint := func(runID, id string) func(*Repair) bool {
 		return func(value *Repair) bool {
 			ack := make(chan bool, 1)
@@ -1385,12 +1362,8 @@ func Daemon(h string) (retErr error) {
 			ctx = observeProcesses(ctx, r.ID, logStep, emit)
 			pc, target, candidate, source := *p, r.Target, r.Candidate, r.Submitted
 			var review Execution
-			var shards *shardSource
 			if r.Review != nil {
 				review = *r.Review
-				if step.Kind == "review" {
-					shards = nil
-				}
 				if step.Kind == "delivery" && step.Stage == "pr" && review.Result != nil {
 					pc.addReview(&review)
 				}
@@ -1426,11 +1399,8 @@ func Daemon(h string) (retErr error) {
 						emit(event)
 					}
 				case "review":
-					if shards != nil {
-						shards.progress = shardCheckpoint(o.Run, review.ID)
-					}
-					reviewed := executeReview(ctx, &review, shards)
-					o.Finalization, o.Shards, o.InputDigests = reviewed.Finalization, reviewed.Shards, reviewed.InputDigests
+					reviewed := executeReview(ctx, &review)
+					o.Finalization, o.InputDigests = reviewed.Finalization, reviewed.InputDigests
 					o.Status, o.Result, o.Log, o.Failure, o.Answer, o.Snapshot, o.Confinement = reviewed.Status, reviewed.Result, reviewed.Log, reviewed.Failure, reviewed.Answer, reviewed.Snapshot, reviewed.Confinement
 				case "repair":
 					executeRepair(ctx, &repair, source, checkpoint(o.Run, repair.ID))
@@ -1511,12 +1481,12 @@ func Daemon(h string) (retErr error) {
 			active[r.ID] = cancel
 			ctx = runner.WithProcessTimeout(ctx, executorTimeout(r.Configs[len(r.Configs)-1].Settings))
 			ctx = observeProcesses(ctx, r.ID, "review", emit)
-			runID, x, shards := r.ID, *r.Review, (*shardSource)(nil)
+			runID, x := r.ID, *r.Review
 			go func() {
-				reviewed := executeReview(ctx, &x, shards)
+				reviewed := executeReview(ctx, &x)
 				cancel()
 				select {
-				case completed <- completion{finalization: reviewed.Finalization, run: runID, execution: x.ID, status: reviewed.Status, log: reviewed.Log, result: reviewed.Result, failure: reviewed.Failure, answer: reviewed.Answer, snapshot: reviewed.Snapshot, confinement: reviewed.Confinement, shards: reviewed.Shards, inputDigests: reviewed.InputDigests}:
+				case completed <- completion{finalization: reviewed.Finalization, run: runID, execution: x.ID, status: reviewed.Status, log: reviewed.Log, result: reviewed.Result, failure: reviewed.Failure, answer: reviewed.Answer, snapshot: reviewed.Snapshot, confinement: reviewed.Confinement, inputDigests: reviewed.InputDigests}:
 				case <-stopped:
 				}
 			}()
@@ -1616,18 +1586,6 @@ func Daemon(h string) (retErr error) {
 			}
 			progress.ack <- ok
 			continue
-		case progress := <-shardProgresses:
-			r := s.Runs[progress.run]
-			ok := r != nil && r.Review != nil && r.Review.ID == progress.id && r.Status == "running"
-			if ok {
-				r.Review.Shards = progress.value
-				if err := commit(s); err != nil {
-					progress.ack <- false
-					return err
-				}
-			}
-			progress.ack <- ok
-			continue
 		case done := <-repairCompleted:
 			select {
 			case completed <- done:
@@ -1671,7 +1629,7 @@ func Daemon(h string) (retErr error) {
 			}
 			delete(active, r.ID)
 			recordReviewEvidence(r.Review, done.snapshot, done.confinement)
-			finishReview(r, reviewOutcome{Finalization: done.finalization, InputDigests: done.inputDigests, Status: done.status, Log: done.log, Result: done.result, Failure: done.failure, Answer: done.answer, Shards: done.shards})
+			finishReview(r, reviewOutcome{Finalization: done.finalization, InputDigests: done.inputDigests, Status: done.status, Log: done.log, Result: done.result, Failure: done.failure, Answer: done.answer})
 			if err := commit(s); err != nil {
 				return err
 			}
@@ -1934,7 +1892,7 @@ func finishReview(r *Run, done reviewOutcome) {
 	if err != nil || id != r.Submitted {
 		status = "stale"
 	}
-	if status == "inconclusive" || status == "cancelled" || status == "stale" {
+	if status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
 	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {

@@ -257,7 +257,7 @@ func (m *tuiModel) homeView(w, room int) []string {
 			steps = append(steps, fit("            Source: "+m.intentSource, w))
 		}
 	}
-	for _, line := range shardProgressLines(m.v.Run) {
+	for _, line := range reviewPartProgressLines(m.v.Run) {
 		steps = append(steps, fit("          "+line, w))
 	}
 	var progress []string

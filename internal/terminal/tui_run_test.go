@@ -148,57 +148,42 @@ func TestReviewStepFailsOnlyWhenAFindingBlocks(t *testing.T) {
 	}
 }
 
-func TestShardProgressTextShowsSettledCountAndBoundary(t *testing.T) {
-	shards := []engine.ReviewShard{
-		{Name: "Accounts", ShardResult: engine.ShardResult{Status: "clean-review", Result: &engine.Verdict{Verdict: "clean"}}},
-		{Name: "Billing", ShardResult: engine.ShardResult{Status: "running"}},
-		{Name: "Reports", ShardResult: engine.ShardResult{Status: "pending"}},
-	}
+func TestReviewPartProgressTextShowsSettledCount(t *testing.T) {
 	for _, tc := range []struct {
-		settled  int
 		statuses []string
+		want     []string
 	}{
-		{0, []string{"pending", "pending", "pending"}},
-		{1, []string{"clean-review", "running", "pending"}},
-		{3, []string{"clean-review", "outstanding-findings", "partial-review"}},
+		{[]string{"pending", "pending", "pending"}, []string{"Review (0/3)", "Part 1 · pending", "Part 2 · pending", "Part 3 · pending"}},
+		{[]string{"clean-review", "running", "pending"}, []string{"Review (1/3)", "Part 1 · clean", "Part 2 · running", "Part 3 · pending"}},
+		{[]string{"clean-review", "outstanding-findings", "partial-review"}, []string{"Review (3/3)", "Part 1 · clean", "Part 2 · findings", "Part 3 · partial"}},
 	} {
+		parts := make([]engine.ReviewPart, len(tc.statuses))
 		for i, status := range tc.statuses {
-			shards[i].Status = status
-			shards[i].Result = nil
+			parts[i] = engine.ReviewPart{Index: i + 1, Status: status}
 		}
-		r := &engine.Run{Review: &engine.Execution{Shards: &engine.ShardReview{Shards: shards,
-			Boundary: &engine.ShardResult{Status: "pending"}}}}
-		got := shardProgressLines(r)
-		want := fmt.Sprintf("Review (%d/3)", tc.settled)
-		if got[0] != want {
-			t.Fatalf("settled=%d: progress = %q, want %q", tc.settled, got[0], want)
+		got := reviewPartProgressLines(&engine.Run{Review: &engine.Execution{Parts: parts}})
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Fatalf("progress = %q, want %q", got, tc.want)
 		}
-	}
-	r := &engine.Run{Review: &engine.Execution{Shards: &engine.ShardReview{Shards: shards,
-		Boundary: &engine.ShardResult{Status: "pending"}}}}
-	got := shardProgressLines(r)
-	want := []string{"Review (3/3)", "Accounts · clean", "Billing · findings", "Reports · partial", "Boundary pass · pending"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("shard progress = %q, want %q", got, want)
 	}
 }
 
-func TestShardProgressRendersInTUIAndLineMode(t *testing.T) {
+func TestPartProgressRendersInTUIAndLineMode(t *testing.T) {
 	v := tuiState("running")
-	v.Run.Review = &engine.Execution{Shards: &engine.ShardReview{Shards: []engine.ReviewShard{
-		{Name: "Accounts", ShardResult: engine.ShardResult{Status: "clean-review", Result: &engine.Verdict{Verdict: "clean"}}},
-		{Name: "Billing", ShardResult: engine.ShardResult{Status: "running"}},
-		{Name: "Reports", ShardResult: engine.ShardResult{Status: "pending"}},
-	}, Boundary: &engine.ShardResult{Status: "pending"}}}
+	v.Run.Review = &engine.Execution{Parts: []engine.ReviewPart{
+		{Index: 1, Paths: []string{"a.go"}, Status: "clean-review", Verdict: "clean"},
+		{Index: 2, Paths: []string{"b.go"}, Status: "running"},
+		{Index: 3, Paths: []string{"c.go"}, Status: "pending"},
+	}}
 	line := statePage(v, "", false)
-	for _, want := range []string{"Review (1/3)", "Accounts · clean", "Billing · running", "Reports · pending", "Boundary pass · pending"} {
+	for _, want := range []string{"Review (1/3)", "Part 1 · clean", "Part 2 · running", "Part 3 · pending"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("line mode lacks %q:\n%s", want, line)
 		}
 	}
 	m := tuiModel{v: v, width: 80, height: 24, fresh: true, now: func() time.Time { return time.Now() }}
 	view := strings.Join(m.homeView(80, 24), "\n")
-	for _, want := range []string{"Review (1/3)", "Accounts · clean", "Boundary pass · pending"} {
+	for _, want := range []string{"Review (1/3)", "Part 1 · clean"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("TUI lacks %q:\n%s", want, view)
 		}

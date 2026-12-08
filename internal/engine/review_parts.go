@@ -13,10 +13,28 @@ type reviewPartPath struct {
 }
 
 type ReviewPart struct {
-	Index   int      `json:"index"`
-	Paths   []string `json:"paths"`
-	Status  string   `json:"status"`
-	Verdict string   `json:"verdict,omitempty"`
+	Index        int                 `json:"index"`
+	Paths        []string            `json:"paths"`
+	ChangedHunks map[string][][2]int `json:"changed_hunks,omitempty"`
+	Status       string              `json:"status"`
+	Verdict      string              `json:"verdict,omitempty"`
+}
+
+type reviewPartSelection struct {
+	Paths []string
+	Hunks map[string][][2]int
+}
+
+func splitHunkRanges(ranges [][2]int, maxLines int) [][][2]int {
+	var parts [][][2]int
+	for _, span := range ranges {
+		for start := span[0]; start <= span[1]; {
+			end := min(span[1], start+maxLines-1)
+			parts = append(parts, [][2]int{{start, end}})
+			start = end + 1
+		}
+	}
+	return parts
 }
 
 type ChangeMapEntry struct {
@@ -36,6 +54,14 @@ func buildChangeMap(diff string) []ChangeMapEntry {
 	for _, line := range strings.Split(diff, "\n") {
 		if strings.HasPrefix(line, "diff --git ") {
 			current, old = "", ""
+			if rest, ok := strings.CutPrefix(line, "diff --git a/"); ok {
+				if separator := strings.Index(rest, " b/"); separator >= 0 {
+					current = diffPath(rest[:separator])
+					if counts[current] == nil {
+						counts[current] = &ChangeMapEntry{Path: current}
+					}
+				}
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "--- ") {
@@ -46,6 +72,9 @@ func buildChangeMap(diff string) []ChangeMapEntry {
 			current = diffPath(strings.TrimPrefix(line, "+++ "))
 			if current == "/dev/null" {
 				current = old
+			}
+			if current != "" && counts[current] == nil {
+				counts[current] = &ChangeMapEntry{Path: current}
 			}
 			continue
 		}

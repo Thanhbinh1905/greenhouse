@@ -132,10 +132,15 @@ func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
 		}
 	}
 	writeFixtureFile(t, repo, "small.txt", "small change\n")
+	paths = append(paths, "small.txt")
 	commitReviewFixture(t, repo, "delete files including empty files")
 	diff := git(t, repo, reviewDiffArgs(target, "HEAD")...)
 	if len(diff) <= 1024*1024 {
 		t.Fatalf("fixture diff is %d bytes, want over 1 MiB", len(diff))
+	}
+	changeMap := buildChangeMap(diff)
+	if len(changeMap) != len(paths) {
+		t.Fatalf("ChangeMap has %d paths, want all %d changed paths", len(changeMap), len(paths))
 	}
 	bounded, _, err := boundedReviewDiff(repo, target, strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")), paths, nil, nil)
 	if err != nil {
@@ -146,8 +151,8 @@ func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
 			t.Fatalf("could not isolate omitted path %s: %v", path, err)
 		}
 	}
-	v := prepareReviewAdmission(t, bin, repo, home, target)
 	installFake(t, home, cleanFakeReview)
+	v := prepareReviewAdmission(t, bin, repo, home, target)
 	v = mutate(t, bin, repo, home, v, "review", "large-empty-file-deletion", nil)
 	if v["outcome"] != "ok" {
 		t.Fatalf("large deletion review refused: code=%v error=%v", v["error_code"], v["error"])
@@ -157,21 +162,29 @@ func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
 	if review["status"] != "partial-review" && review["status"] != "clean-review" {
 		t.Fatalf("review status = %v", review["status"])
 	}
-	covered := map[string]bool{}
 	result, _ := review["result"].(map[string]any)
+	accounted := map[string]bool{}
 	for _, path := range result["coverage"].([]any) {
-		covered[path.(string)] = true
+		accounted[path.(string)] = true
 	}
 	for _, item := range result["uncovered"].([]any) {
 		entry := item.(map[string]any)
 		if entry["reason"] == "" {
 			t.Fatalf("untyped uncovered path: %v", entry)
 		}
-		covered[entry["path"].(string)] = true
+		accounted[entry["path"].(string)] = true
 	}
 	for _, path := range paths {
-		if !covered[path] {
+		if !accounted[path] {
 			t.Fatalf("changed path %s is neither reviewed nor uncovered: %v", path, result)
 		}
+	}
+}
+
+func TestBuildChangeMapIncludesHeaderOnlyDeletedFile(t *testing.T) {
+	diff := "diff --git a/empty.txt b/empty.txt\nindex e69de29..0000000\n--- a/empty.txt\n+++ /dev/null\n"
+	entries := buildChangeMap(diff)
+	if len(entries) != 1 || entries[0].Path != "empty.txt" || len(entries[0].Hunks) != 0 || entries[0].Deletions != 0 {
+		t.Fatalf("header-only deletion ChangeMap = %+v", entries)
 	}
 }
