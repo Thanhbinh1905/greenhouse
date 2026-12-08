@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -284,11 +285,32 @@ func admitRepair(s *Store, r *Run, q Request) error {
 	return nil
 }
 func gitHazards(path string) error {
-	b, e := repository.Read(path, "config", "--get-regexp", `^(filter\.|core\.(hooksPath|fsmonitor)|commit\.gpgsign|core\.attributesfile)`)
+	b, e := repository.Read(path, "config", "--local", "--get-regexp", `^(core\.(hookspath|fsmonitor)|commit\.gpgsign|core\.attributesfile)`)
 	if e == nil && len(b) > 0 {
 		return errors.New("configured hooks, filters, signing, attributes or fsmonitor requirements unsupported")
 	}
-	hooks, e := repository.Read(path, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	files, e := repository.Read(path, "ls-files", "-z")
+	if e != nil {
+		return e
+	}
+	if len(files) > 0 {
+		cmd := exec.Command("git", "-C", path, "-c", "core.attributesfile=/dev/null", "check-attr", "--cached", "filter", "--stdin", "-z")
+		cmd.Env = append(repository.GitEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		cmd.Stdin = bytes.NewReader(files)
+		attrs, err := cmd.Output()
+		if err != nil {
+			return err
+		}
+		fields := bytes.Split(attrs, []byte{0})
+		for i := 1; i+1 < len(fields); i += 3 {
+			if string(fields[i]) == "filter" && string(fields[i+1]) != "unspecified" && string(fields[i+1]) != "unset" {
+				return errors.New("candidate attributes require configured filters unsupported")
+			}
+		}
+	}
+	hooksCmd := exec.Command("git", "-C", path, "-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+	hooksCmd.Env = append(repository.GitEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	hooks, e := hooksCmd.Output()
 	if e != nil {
 		return e
 	}
@@ -308,8 +330,34 @@ func gitHazards(path string) error {
 	return nil
 }
 func controllerGit(path string, args ...string) ([]byte, error) {
-	prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false"}
-	return repository.Read(path, append(prefix, args...)...)
+	prefix := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "core.attributesfile=/dev/null"}
+	filters, err := repository.Read(path, "config", "--local", "--name-only", "--get-regexp", `^filter\.`)
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return nil, err
+		}
+	}
+	for _, key := range strings.Fields(string(filters)) {
+		setting := key[strings.LastIndexByte(key, '.')+1:]
+		switch setting {
+		case "clean", "smudge", "process":
+			prefix = append(prefix, "-c", key+"=")
+		case "required":
+			prefix = append(prefix, "-c", key+"=false")
+		}
+	}
+	cmd := exec.Command("git", append(append([]string{"-C", path}, prefix...), args...)...)
+	cmd.Env = append(repository.GitEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out := runner.NewBuffer(1024 * 1024)
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return out.Bytes(), err
+	}
+	if out.Exceeded() {
+		return nil, errors.New("repair Git output exceeded 1 MiB")
+	}
+	return out.Bytes(), nil
 }
 func candidateSafe(x *Repair, head string) error {
 	id, e := repository.Resolve(x.Worktree)
@@ -353,7 +401,7 @@ func repairScope(x *Repair) (string, error) {
 	if e := candidateSafe(x, x.Base); e != nil {
 		return "", e
 	}
-	b, e := repository.Read(x.Worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	b, e := controllerGit(x.Worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if e != nil {
 		return "", e
 	}
@@ -396,7 +444,7 @@ func repairScope(x *Repair) (string, error) {
 			return "", e
 		}
 	}
-	diff, e := repository.Read(x.Worktree, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--")
+	diff, e := controllerGit(x.Worktree, "diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--")
 	if e != nil {
 		return "", e
 	}
@@ -654,7 +702,7 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 		fail("unknown-outcome", e)
 		return
 	}
-	staged, e := repository.Read(x.Worktree, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--")
+	staged, e := controllerGit(x.Worktree, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--")
 	if e != nil || string(staged) != diff {
 		fail("unknown-outcome", errors.New("staged diff differs from checked diff"))
 		return
@@ -669,7 +717,7 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 		return
 	}
 	x.Head = id.Head
-	parent, e := repository.Read(x.Worktree, "rev-parse", "HEAD^")
+	parent, e := controllerGit(x.Worktree, "rev-parse", "HEAD^")
 	if e != nil || strings.TrimSpace(string(parent)) != x.Base {
 		fail("unknown-outcome", errors.New("unexpected commit parent"))
 		return
@@ -718,7 +766,7 @@ func handback(r *Run, trusted string) (retErr error) {
 	sourceNow, sourceErr := repository.Resolve(r.Submitted.Worktree)
 	if sourceErr == nil && sourceNow.Repository == r.Submitted.Repository && sourceNow.Worktree == r.Submitted.Worktree && sourceNow.Branch == r.Submitted.Branch && sourceNow.Head == x.Head {
 		candidateNow, err := repository.Resolve(x.Worktree)
-		parent, parentErr := repository.Read(x.Worktree, "rev-parse", "HEAD^")
+		parent, parentErr := controllerGit(x.Worktree, "rev-parse", "HEAD^")
 		if err == nil && candidateNow.Head == x.Head && candidateNow.Branch == x.Ref && parentErr == nil && strings.TrimSpace(string(parent)) == x.Base {
 			x.Handback = "handed-back"
 			r.Candidate = x.Head
@@ -746,11 +794,11 @@ func handback(r *Run, trusted string) (retErr error) {
 	if e != nil || candidate.Head != x.Head || candidate.Branch != x.Ref {
 		return errors.New("candidate identity changed; preserve recovery evidence")
 	}
-	candidateStatus, e := repository.Read(x.Worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	candidateStatus, e := controllerGit(x.Worktree, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if e != nil || len(candidateStatus) != 0 {
 		return errors.New("candidate dirty state is ambiguous; preserve recovery evidence")
 	}
-	parent, e := repository.Read(x.Worktree, "rev-parse", "HEAD^")
+	parent, e := controllerGit(x.Worktree, "rev-parse", "HEAD^")
 	if e != nil || strings.TrimSpace(string(parent)) != x.Base {
 		return errors.New("candidate lineage changed")
 	}
@@ -770,6 +818,9 @@ func handback(r *Run, trusted string) (retErr error) {
 	latest, e := repository.Resolve(r.Submitted.Worktree)
 	if e != nil || latest != r.Submitted {
 		return errors.New("source moved before guarded handback; candidate preserved")
+	}
+	if e := gitHazards(x.Worktree); e != nil {
+		return e
 	}
 	if _, e = controllerGit(r.Submitted.Worktree, "merge", "--ff-only", x.Head); e != nil {
 		return errors.New("guarded handback outcome unknown or refused; candidate preserved")
