@@ -227,7 +227,7 @@ func reviewSubmodules(worktree, base, candidate string, names []string) ([]revie
 }
 
 const (
-	reviewBlobLimit   = 16 * 1024 * 1024
+	reviewBlobLimit   = 64 * 1024 * 1024
 	reviewFileLimit   = 64 * 1024
 	reviewFilesLimit  = 768 * 1024
 	reviewBundleLimit = 2 * 1024 * 1024

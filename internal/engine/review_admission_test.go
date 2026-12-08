@@ -845,3 +845,31 @@ sys.exit(0)
 		})
 	}
 }
+
+func TestCandidateFilesDoesNotRefuseAggregateAbove768KiB(t *testing.T) {
+	_, repo, _ := fixture(t)
+	var names []string
+	for i := 0; i < 20; i++ {
+		path := fmt.Sprintf("pkg%02d/file.go", i)
+		names = append(names, path)
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("package p\nvar Value = 1\n", 1500)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := commitReviewFixture(t, repo, "large aggregate")
+	diff := git(t, repo, "show", "--format=", head)
+	files, uncovered, err := candidateFiles(repo, head, names, diff, nil)
+	if err != nil || len(uncovered) != 0 || len(files) != len(names) {
+		t.Fatalf("candidateFiles returned files=%d uncovered=%v err=%v", len(files), uncovered, err)
+	}
+	total := 0
+	for _, file := range files {
+		total += len(file.Lines)
+	}
+	if total <= 768*1024 {
+		t.Fatalf("Files aggregate = %d bytes, want over 768 KiB", total)
+	}
+}

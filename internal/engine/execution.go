@@ -675,7 +675,6 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 	var uncovered []UncoveredPath
 	for _, windowsOnly := range []bool{false, true} {
 		files, uncovered = []reviewFile{}, nil
-		total := 0
 		for _, entry := range strings.Split(string(listing), "\x00") {
 			meta, path, ok := strings.Cut(entry, "\t")
 			fields := strings.Fields(meta)
@@ -714,18 +713,10 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 				continue
 			}
 			files = append(files, reviewFile{path, lines})
-			total += len(lines)
-			if total > reviewFilesLimit {
-				break
-			}
 		}
-		if total <= reviewFilesLimit {
-			return files, uncovered, nil
-		}
+		return files, uncovered, nil
 	}
-	err := inputTooLarge(len(diff), reviewFilesLimit+1, 0, 0, 0, files)
-	err.Message += "; aggregate Files exceeds 768 KiB; criteria, responses and total not yet measured"
-	return nil, nil, err
+	return files, uncovered, nil
 }
 
 func reviewerArgs(model string) []string {
