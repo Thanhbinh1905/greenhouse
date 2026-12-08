@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,7 +258,7 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		return nil, e
 	}
 	var names []string
-	for _, p := range strings.Split(string(paths), "\x00") {
+	for _, p := range nulSeparatedNames(paths) {
 		if p != "" {
 			names = append(names, p)
 		}
@@ -1059,9 +1058,7 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	}
 	var v Verdict
 	v.Uncovered = append([]UncoveredPath(nil), x.Uncovered...)
-	d := json.NewDecoder(strings.NewReader(text))
-	d.DisallowUnknownFields()
-	if d.Decode(&v) != nil || d.Decode(new(any)) != io.EOF {
+	if decodeStrict([]byte(text), &v) != nil {
 		return nil, errors.New("malformed verdict")
 	}
 	if !reviewerHeadMatches(v.Head, x.Rules.Candidate) || v.Coverage == nil || v.Findings == nil || (v.Verdict != "clean" && v.Verdict != "findings" && v.Verdict != "inconclusive") {

@@ -146,12 +146,8 @@ func configStatuses() []ConfigStatus {
 
 func legacyTarget(name string) any {
 	switch name {
-	case "reviewer.json":
-		return &ReviewerConfig{}
 	case "fixer.json":
 		return &FixerConfig{}
-	case "providers.json":
-		return &TrustedProviderConfig{}
 	case "backends.json":
 		return &BackendsConfig{}
 	}
