@@ -39,7 +39,7 @@ func openPTY(t *testing.T, cmd *exec.Cmd, cols, rows uint16) *ptyScreen {
 	}
 	slave, err := os.OpenFile("/dev/pts/"+itoa(number), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("no pty slave: %v", err)
 	}
 	size := unix.Winsize{Row: rows, Col: cols}
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &size); err != nil {

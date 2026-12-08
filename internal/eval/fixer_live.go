@@ -13,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
@@ -377,39 +376,22 @@ func runFixLive(o fixOptions) (*FixReport, error) {
 	checks := [][]string{{goBin, "vet", "./..."}, {goBin, "test", "-p", "1", "-parallel", "1", "./..."}}
 	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "reviewer_backend": "pi", "reviewer_model": o.Model, "fixer_backend": "pi", "fixer_model": o.Model}
 	r := &FixReport{Config: FixConfig{Label: o.Label, Started: time.Now().UTC(), Model: o.Model, Backend: "pi-json-v1", PiVersion: piVersion, BaseURL: o.BaseURL, GreenhouseVersion: version, GoVersion: runtime.Version(), CorpusVersion: c.Version, CorpusRevision: c.Revision, CorpusDigest: c.Digest, Parallel: o.Parallel, Settings: settings, Checks: checks, Price: o.Price, BarFixedRate: barFixedRate}}
-	records := make([]FixRecord, len(cases))
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < o.Parallel; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				k := cases[i]
-				records[i] = runFixCase(o, bin, shimBin, checks, settings, filepath.Join(work, fmt.Sprintf("f%02d", i)), k, filepath.Join(o.Out, "cases", k.ID))
-				s := records[i].Score
-				fmt.Fprintf(os.Stderr, "%s: %s response=%s accept=%d/%d regressions=%d scope=%d fixed=%t %dms\n", k.ID, records[i].Status, s.Response, s.AcceptPassed, s.AcceptTotal, len(s.Regressions), len(s.ScopeViolations), s.Fixed, records[i].LatencyMillis)
-			}
-		}()
-	}
-	for i := range cases {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
+	records := runParallel(o.Parallel, len(cases), func(i int) FixRecord {
+		k := cases[i]
+		rec := runFixCase(o, bin, shimBin, checks, settings, filepath.Join(work, fmt.Sprintf("f%02d", i)), k, filepath.Join(o.Out, "cases", k.ID))
+		s := rec.Score
+		fmt.Fprintf(os.Stderr, "%s: %s response=%s accept=%d/%d regressions=%d scope=%d fixed=%t %dms\n", k.ID, rec.Status, s.Response, s.AcceptPassed, s.AcceptTotal, len(s.Regressions), len(s.ScopeViolations), s.Fixed, rec.LatencyMillis)
+		return rec
+	})
 	r.Config.Finished = time.Now().UTC()
+	r.Config.Cases, r.CostUSD, r.LatencyMillis = aggregateRun(records, func(rec FixRecord) (string, float64, int64) {
+		return rec.ID, rec.Usage.CostUSD, rec.LatencyMillis
+	})
 	var scores []FixScore
 	for _, rec := range records {
-		r.Config.Cases = append(r.Config.Cases, rec.ID)
-		r.CostUSD += rec.Usage.CostUSD
-		r.LatencyMillis.Total += rec.LatencyMillis
-		r.LatencyMillis.Max = max(r.LatencyMillis.Max, rec.LatencyMillis)
 		if rec.Status != "eval-error" {
 			scores = append(scores, rec.Score)
 		}
-	}
-	if len(records) > 0 {
-		r.LatencyMillis.Mean = r.LatencyMillis.Total / int64(len(records))
 	}
 	r.Cases = records
 	r.Summary = SummarizeFix(scores)

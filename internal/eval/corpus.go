@@ -182,27 +182,41 @@ func strictDecode(b []byte, v any) error {
 	return nil
 }
 
-func LoadCorpus(root string) (*Corpus, error) {
+type corpusManifest struct {
+	Version  int      `json:"version"`
+	Revision int      `json:"revision"`
+	Cases    []string `json:"cases"`
+}
+
+func loadManifest(root string) (corpusManifest, error) {
 	b, err := os.ReadFile(filepath.Join(root, "corpus.json"))
 	if err != nil {
-		return nil, err
+		return corpusManifest{}, err
 	}
-	var manifest struct {
-		Version  int      `json:"version"`
-		Revision int      `json:"revision"`
-		Cases    []string `json:"cases"`
-	}
+	var manifest corpusManifest
 	if err := strictDecode(b, &manifest); err != nil {
-		return nil, fmt.Errorf("corpus.json: %w", err)
+		return corpusManifest{}, fmt.Errorf("corpus.json: %w", err)
 	}
 	if manifest.Version != 1 {
-		return nil, errors.New("corpus.json: unsupported version")
+		return corpusManifest{}, errors.New("corpus.json: unsupported version")
 	}
 	listed := map[string]bool{}
 	for _, id := range manifest.Cases {
 		if !expectedID.MatchString(id) || listed[id] {
-			return nil, fmt.Errorf("invalid or duplicate case ID %q", id)
+			return corpusManifest{}, fmt.Errorf("invalid or duplicate case ID %q", id)
 		}
+		listed[id] = true
+	}
+	return manifest, nil
+}
+
+func LoadCorpus(root string) (*Corpus, error) {
+	manifest, err := loadManifest(root)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(manifest.Cases))
+	for _, id := range manifest.Cases {
 		listed[id] = true
 	}
 	entries, err := os.ReadDir(root)
