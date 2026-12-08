@@ -34,7 +34,7 @@ env = dict(os.environ, TERM="dumb", HOME=str(root), GREENHOUSE_HOME=str(root / "
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
 native_bin = root / "native-bin"
 native_bin.mkdir()
-(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: target=json.load(f)['executable']\nexcept FileNotFoundError:\n target=None\nif target:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\ncount_path=os.path.join(state,'default-review-count')\ntry:\n with open(count_path) as f: count=int(f.read())\nexcept FileNotFoundError:\n count=0\nwith open(count_path,'w') as f: f.write(str(count+1))\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[] if count == 0 else [f]\nif '--model' in sys.argv:\n provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)\nelse:\n provider,model='native','default'\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
+(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: config=json.load(f)\n target,configured=config['executable'],config.get('model','')\nexcept FileNotFoundError:\n target,configured=None,''\nif target and '--model' in sys.argv and sys.argv[sys.argv.index('--model')+1] == configured:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\ncount_path=os.path.join(state,'default-review-count')\ntry:\n with open(count_path) as f: count=int(f.read())\nexcept FileNotFoundError:\n count=0\nwith open(count_path,'w') as f: f.write(str(count+1))\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[] if count == 0 else [f]\nif '--model' in sys.argv:\n requested=sys.argv[sys.argv.index('--model')+1]\n provider,model=requested.split('/',1) if '/' in requested else ('native',requested)\nelse:\n provider,model='native','default'\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
 (native_bin / "pi").chmod(0o700)
 env["PATH"] = f"{native_bin}:{env['PATH']}"
 state_dir = root / "state"
@@ -104,6 +104,15 @@ def axi():
     return json.loads(result.stdout)
 
 
+def settle(timeout=30):
+    deadline = time.monotonic() + timeout
+    state = axi()
+    while time.monotonic() < deadline and state["run"]["status"] in {"running", "writing", "cancelling"}:
+        time.sleep(0.05)
+        state = axi()
+    return state
+
+
 def session(width, commands, label=""):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, width, 0, 0))
@@ -131,12 +140,11 @@ def session(width, commands, label=""):
     try:
         until_prompt()
         if commands != ["q"]:
-            deadline = time.monotonic() + 20
-            state = axi()
-            while time.monotonic() < deadline and state["run"]["status"] in {"running", "writing", "cancelling"}:
-                time.sleep(0.05)
-                state = axi()
+            state = settle(20)
             assert state["run"]["status"] not in {"running", "writing", "cancelling"}, state["run"]["status"]
+            if commands[:2] == ["n", "new"]:
+                assert state["run"]["status"] in {"clean-review", "outstanding-findings"}, state["run"]
+        initial_run_id = axi()["run_id"] if commands[:2] == ["n", "new"] else ""
         for command in commands:
             if command == ":commit":
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -146,6 +154,9 @@ def session(width, commands, label=""):
             os.write(master, command.encode() + b"\n")
             if command != "q":
                 until_prompt()
+            if command == "new" and initial_run_id:
+                state = axi()
+                assert state["run_id"] != initial_run_id and state["run"]["status"] == "unconfigured", state["run"]
         child.wait(timeout=10)
         assert child.returncode == 0
     finally:
@@ -192,7 +203,8 @@ if open("sample.txt").read()!="repaired\\n":
     v["findings"]=[{"id":"x","priority":"P1","origin":"correctness","file":"sample.txt","start":1,"end":1,"explanation":"Sample text is wrong","action":"Rewrite it","rule":"","head":b["Head"]}]
 if b.get("Responses"):
     v["resolutions"]=[{"finding":r["finding"],"check":"confirmed","reason":"the line now reads repaired"} for r in b["Responses"]]
-provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
+requested=sys.argv[sys.argv.index('--model')+1]
+provider,model=requested.split('/',1) if '/' in requested else ('native',requested)
 print(json.dumps({"type":"message_end","message":{"role":"assistant","provider":provider,"model":model,"stopReason":"stop","content":[{"type":"text","text":json.dumps(v)}]}}))
 print(json.dumps({"type":"agent_settled","aborted":False}))
 ''')
@@ -362,7 +374,8 @@ if mode=="findings":
     v["findings"]=[{"id":"x","priority":"P1","origin":"correctness","file":"sample.txt","start":1,"end":1,"explanation":"Repaired sample still wrong","action":"Fix it","rule":"","head":b["Head"]}]
 if resolutions:
     v["resolutions"]=resolutions
-provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
+requested=sys.argv[sys.argv.index('--model')+1]
+provider,model=requested.split('/',1) if '/' in requested else ('native',requested)
 print(json.dumps({"type":"message_end","message":{"role":"assistant","provider":provider,"model":model,"stopReason":"stop","content":[{"type":"text","text":json.dumps(v)}]}}))
 print(json.dumps({"type":"agent_settled","aborted":False}))
 ''')
@@ -410,12 +423,6 @@ open("sample.txt","w").write("repaired\\n")
         plan_file.write_text(json.dumps(dict(plan, version=2, budget_unit="rounds", name="Test", email="test@example.invalid", remote=str(bare), github_owner="acme", github_repo="garden", pull_base="main", required_checks=["fixture-ci"])))
         plan_file.chmod(0o600)
         return base
-
-    def settle():
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and axi()["run"]["status"] in ("running", "cancelling"):
-            time.sleep(0.05)
-        return axi()
 
     markers = {"passed": "[pass]", "repaired-unreviewed": "[REPAIRED, NOT REVIEWED]", "failed": "[FAIL]",
                "not-applicable": "[n/a]", "needs-decision": "[DECISION]", "pending": "[ ]", "unsupported": "[unsupported]", "unconfigured": "[UNCONFIGURED]",

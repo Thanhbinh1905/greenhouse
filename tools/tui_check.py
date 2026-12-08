@@ -216,6 +216,18 @@ def no_agent(width):
         f.stop_daemon()
 
 
+def zero_config_review(s):
+    s.wait(r"Agent\s+Pi")
+    deadline = time.monotonic() + 30
+    state = s.fixture.axi()
+    while time.monotonic() < deadline:
+        if state["run"]["review_used"] > 0 and state["run"]["status"] not in {"running", "writing", "cancelling"}:
+            return state
+        time.sleep(0.05)
+        state = s.fixture.axi()
+    raise AssertionError(f"zero-config review did not settle: {state['run']['status']}")
+
+
 def start_new_run(s):
     s.keys("a")
     text = s.wait(r"Start a new run")
@@ -233,7 +245,7 @@ def start_new_run(s):
 
 
 def first_screen(s):
-    state = s.fixture.settle()
+    state = zero_config_review(s)
     assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
     s.capture("signed-in zero-config launch reviews immediately", r"Open findings", r"1 outstanding finding")
     start_new_run(s)
@@ -253,7 +265,7 @@ def cancel_detach(width):
     f = Fixture(f"cancel-{width}")
     s = Session(f, width, "cancel-detach")
     try:
-        state = f.settle()
+        state = zero_config_review(s)
         assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
         s.capture("zero-config review completes and opens findings", r"Open findings", r"1 outstanding finding")
         start_new_run(s)
@@ -475,7 +487,7 @@ def ambiguous_and_moved(width):
     f.session("pi", "55555555-pi", "Pi asked to reword the sample")
     s = Session(f, width, "ambiguous")
     try:
-        state = f.settle()
+        state = zero_config_review(s)
         assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
         selected = [label for label in ("Claude session 44444444", "Pi session 55555555") if label in state["run"]["intent"]]
         assert len(selected) == 1, state["run"]["intent"]

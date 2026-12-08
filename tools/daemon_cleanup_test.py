@@ -15,6 +15,8 @@ class SweepDaemonsTest(unittest.TestCase):
             home = root / "state"
             home.mkdir(mode=0o700)
             tools = Path(__file__).resolve().parent
+            binary = root / "fixture-executable"
+            binary.symlink_to(os.environ["GREENHOUSE_TEST_BINARY"])
             code = '''
 import os, subprocess, sys, time
 from pathlib import Path
@@ -36,7 +38,7 @@ finally:
 '''
             result = subprocess.run(
                 [os.environ.get("PYTHON", "python3"), "-c", code, str(tools), str(root)],
-                env={**os.environ, "GREENHOUSE_TEST_BINARY": os.environ["GREENHOUSE_TEST_BINARY"]},
+                env={**os.environ, "GREENHOUSE_TEST_BINARY": str(binary)},
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -52,8 +54,10 @@ finally:
             root = Path(directory)
             home = root / "state"
             home.mkdir(mode=0o700)
+            binary = root / "fixture-executable"
+            binary.symlink_to(os.environ["GREENHOUSE_TEST_BINARY"])
             process = subprocess.Popen(
-                [os.environ["GREENHOUSE_TEST_BINARY"], "daemon"],
+                [str(binary), "daemon"],
                 cwd="/",
                 env={**os.environ, "GREENHOUSE_HOME": str(home)},
                 stdout=subprocess.DEVNULL,
