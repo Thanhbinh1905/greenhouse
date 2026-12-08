@@ -130,6 +130,13 @@ def session(width, commands, label=""):
 
     try:
         until_prompt()
+        if commands != ["q"]:
+            deadline = time.monotonic() + 20
+            state = axi()
+            while time.monotonic() < deadline and state["run"]["status"] in {"running", "writing", "cancelling"}:
+                time.sleep(0.05)
+                state = axi()
+            assert state["run"]["status"] not in {"running", "writing", "cancelling"}, state["run"]["status"]
         for command in commands:
             if command == ":commit":
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -212,7 +219,7 @@ print(json.dumps({"type":"agent_settled","aborted":False}))
         (repo / "sample.txt").write_text("candidate\n")
         for args in [["add", "sample.txt"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-        session(width, ["s", "auto full 6", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
+        session(width, ["n", "new", "s", "auto full 6", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and axi()["run"]["status"] in ("running", "cancelling"):
             time.sleep(0.05)
@@ -432,7 +439,7 @@ open("sample.txt","w").write("repaired\\n")
         target = full_repo(name, dict(commands, **extra))
         width = widths[name]
         limit = 3 if name == "full-unreviewed" else 6
-        session(width, ["s", f"auto full {limit}", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", f"auto full {limit}", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         state = settle()
         other = 100 if width == 56 else 56
         text = session(width, ["i", "q"], f"-{name}-result")
@@ -476,7 +483,7 @@ open("sample.txt","w").write("repaired\\n")
         if cleans:
             (root / "fix-cleans").write_text("1")
         target = full_repo(name, commands)
-        session(width, ["s", settings, "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", settings, "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         parked = settle()
         decision = parked["decision"]
         asked = session(width, ["i", "q"], f"-{name}-decision")
@@ -533,7 +540,7 @@ open("sample.txt","w").write("repaired\\n")
     for width in [56, 80, 100]:
         target = full_repo(f"paused-{width}", commands)
         (root / "codex-modes").write_text("quota")
-        session(width, ["s", "auto one-pass 4", "codex", "gpt-5.6-luna", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
+        session(width, ["n", "new", "s", "auto one-pass 4", "codex", "gpt-5.6-luna", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
         paused = settle()
         assert paused["run"]["status"] == "paused" and paused["run"]["review_used"] == 0, paused["run"]
         sentence = paused["explanation"]

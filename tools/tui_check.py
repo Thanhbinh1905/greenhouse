@@ -216,9 +216,29 @@ def no_agent(width):
         f.stop_daemon()
 
 
+def start_new_run(s):
+    s.keys("a")
+    text = s.wait(r"Start a new run")
+    for _ in range(12):
+        if re.search(r"▸\s*Start a new run", " ".join(text.split())):
+            break
+        s.keys("Down")
+        text = s.screen()
+    else:
+        raise AssertionError(f"Start a new run was not selectable:\n{text}")
+    s.keys("Enter")
+    s.capture("new-run confirmation", r"Type new")
+    s.type("new")
+    s.keys("Enter")
+
+
 def first_screen(s):
-    return s.capture("first launch: one Run action, nothing collected yet", r"▸ Run review", r"Agent\s+Pi · native default model",
-                     r"Intent\s+collected from your agent session on Run", r"Target\s+main \(suggested\)",
+    state = s.fixture.settle()
+    assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+    s.capture("signed-in zero-config launch reviews immediately", r"Open findings", r"1 outstanding finding")
+    start_new_run(s)
+    return s.capture("new run is ready for intent collection", r"▸ Run review", r"Agent\s+Pi · native default model",
+                     r"Intent\s+.+", r"Target\s+main \(suggested\)",
                      absent=[r"Run [0-9a-f]{32}", r"\[i\] Inspect"])
 
 
@@ -231,11 +251,36 @@ def review_started(s):
 
 def cancel_detach(width):
     f = Fixture(f"cancel-{width}")
-    (f.bin / "delay").write_text("60")
     s = Session(f, width, "cancel-detach")
     try:
-        s.capture("zero-config review starts immediately", r"Independent review · Pi", r"x cancel", r"q detach")
-        assert f.axi()["run"]["status"] == "running"
+        state = f.settle()
+        assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+        s.capture("zero-config review completes and opens findings", r"Open findings", r"1 outstanding finding")
+        start_new_run(s)
+        s.capture("new run is ready for intent editing", r"▸ Run review")
+        s.keys("Tab", "Tab", "Enter", "C-a", "C-k")
+        s.capture("editing intent on the new run", r"step 2 of 4", r"Intent\s+>")
+        answer = "Fix q and x handling in sample so every reader of sample.txt sees corrected text"
+        s.type(answer)
+        s.capture("typing past the screen width keeps the cursor end visible; q and x stay in the answer", r"corrected text\s*$|corrected text\s*\n", absent=[r"EXIT="])
+        s.keys("BSpace", "BSpace", "BSpace", "BSpace", "BSpace")
+        s.capture("deletion is visible", r"corrected\s")
+        s.resize(100)
+        s.capture("resize while editing keeps the whole answer visible", r"> Fix q and x handling in sample so every reader of sample\.txt sees corrected")
+        s.resize(width)
+        s.capture("resize back while editing", r"sees corrected")
+        s.type(" text")
+        s.keys("Escape")
+        s.capture("Esc returns to the agent step without losing the typed intent", r"step 1 of 4")
+        s.keys("Enter")
+        s.capture("typed intent is kept", r"Intent\s+> Fix q and x handling")
+        s.keys("Enter", "Enter", "Enter")
+        s.capture("intent saved for Run", r"Saved for Run\. Nothing has run yet")
+        (f.bin / "delay").write_text("60")
+        s.keys("Escape", "Enter")
+        state = review_started(s)
+        assert state["run"]["intent"] == answer, state["run"]["intent"]
+        s.capture("live progress: stage, agent and elapsed time", r"Independent review · Pi · \d+s", r"x cancel", r"q detach")
         s.resize(100)
         s.capture("resized to 100 columns while running", r"Independent review · Pi")
         s.resize(width)
@@ -329,6 +374,8 @@ def findings_repair(width):
 
 def settings_decision_reconnect(width):
     f = Fixture(f"decision-{width}")
+    f.session("claude", "22222222-matching", "Please fix sample.txt so the pipeline passes; keep it one line")
+    f.session("claude", "33333333-other-repo", "Unrelated request in another repository", cwd=f.dir / "other-repo")
     s = Session(f, width, "settings-decision")
     try:
         first_screen(s)
@@ -357,8 +404,6 @@ def settings_decision_reconnect(width):
         state = f.axi()
         assert state["defaults"]["preset"] == "full" and state["defaults"]["limit"] == 1, state["defaults"]
         s.keys("Escape")
-        f.session("claude", "22222222-matching", "Please fix sample.txt so the pipeline passes; keep it one line")
-        f.session("claude", "33333333-other-repo", "Unrelated request in another repository", cwd=f.dir / "other-repo")
         s.capture("Run pipeline is the one action", r"▸ Run pipeline")
         s.keys("Enter")
         state = f.settle(("running", "cancelling", "writing", "unconfigured"))
@@ -430,16 +475,11 @@ def ambiguous_and_moved(width):
     f.session("pi", "55555555-pi", "Pi asked to reword the sample")
     s = Session(f, width, "ambiguous")
     try:
-        first_screen(s)
-        s.keys("Enter")
-        text = s.capture("two sessions match equally: one question", r"Several agent sessions", r"Claude session 44444444", r"Pi session 55555555", r"Type the intent myself")
-        if text.index("Pi session 55555555") > text.index("Claude session 44444444"):
-            s.keys("Down")
-        s.capture("the Pi session is focused", r"▸ Pi session 55555555")
-        s.keys("Enter")
-        state = review_started(s)
-        assert "Pi session 55555555" in state["run"]["intent"], state["run"]["intent"]
-        f.settle()
+        state = f.settle()
+        assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+        selected = [label for label in ("Claude session 44444444", "Pi session 55555555") if label in state["run"]["intent"]]
+        assert len(selected) == 1, state["run"]["intent"]
+        s.capture("zero-config launch uses one matching session", r"Open findings", r"(Claude|Pi) session")
         s.keys("q")
         s.close()
         g = Fixture(f"moved-{width}")
@@ -489,7 +529,7 @@ try:
         ambiguous_and_moved(100)
         sharded_review(80)
         line_mode()
-        print(f"PASS: TUI at 56, 80 and 100 columns by 24 rows: missing agent, one Run collecting intent from a synthetic agent session with history isolation, no-match question, ambiguity choice, edited intent with Esc, moved head, live progress, resize while running, cancel versus detach and reattach, findings selection, repair and handback, details and help, settings draft with Apply and Save, decision, daemon loss and resync, three-shard review at 80 columns, NO_COLOR, piped stdin and TERM=dumb line mode; fixture {root}")
+        print(f"PASS: TUI at 56, 80 and 100 columns by 24 rows: missing agent, automatic zero-config review, explicit new-run intent collection, deterministic matching-session selection, edited intent with Esc, moved head, live progress, resize while running, cancel versus detach and reattach, findings selection, repair and handback, details and help, settings draft with Apply and Save, decision, daemon loss and resync, three-shard review at 80 columns, NO_COLOR, piped stdin and TERM=dumb line mode; fixture {root}")
 finally:
     try:
         tmux("kill-server", check=False)
