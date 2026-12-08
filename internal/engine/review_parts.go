@@ -20,23 +20,6 @@ type ReviewPart struct {
 	Verdict      string              `json:"verdict,omitempty"`
 }
 
-type reviewPartSelection struct {
-	Paths []string
-	Hunks map[string][][2]int
-}
-
-func splitHunkRanges(ranges [][2]int, maxLines int) [][][2]int {
-	var parts [][][2]int
-	for _, span := range ranges {
-		for start := span[0]; start <= span[1]; {
-			end := min(span[1], start+maxLines-1)
-			parts = append(parts, [][2]int{{start, end}})
-			start = end + 1
-		}
-	}
-	return parts
-}
-
 type ChangeMapEntry struct {
 	Path      string   `json:"path"`
 	Hunks     [][2]int `json:"hunks"`
