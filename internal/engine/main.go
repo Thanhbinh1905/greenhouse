@@ -1242,9 +1242,15 @@ func Daemon(h string) (retErr error) {
 		value   Repair
 		ack     chan bool
 	}
+	type reviewPartProgress struct {
+		run, id string
+		part    ReviewPart
+		ack     chan bool
+	}
 	completed := make(chan completion, 16)
 	repairCompleted := make(chan completion)
 	repairProgresses := make(chan repairProgress)
+	reviewPartProgresses := make(chan reviewPartProgress)
 	connections := make(chan net.Conn)
 	pending := make(chan net.Conn, 64)
 	defer func() {
@@ -1307,6 +1313,22 @@ func Daemon(h string) (retErr error) {
 	}
 	events := newFeed(s)
 	defer events.close()
+	checkpointReviewPart := func(runID, id string) func(ReviewPart) bool {
+		return func(part ReviewPart) bool {
+			ack := make(chan bool, 1)
+			select {
+			case reviewPartProgresses <- reviewPartProgress{run: runID, id: id, part: part, ack: ack}:
+			case <-stopped:
+				return false
+			}
+			select {
+			case ok := <-ack:
+				return ok
+			case <-stopped:
+				return false
+			}
+		}
+	}
 	checkpoint := func(runID, id string) func(*Repair) bool {
 		return func(value *Repair) bool {
 			ack := make(chan bool, 1)
@@ -1399,7 +1421,7 @@ func Daemon(h string) (retErr error) {
 						emit(event)
 					}
 				case "review":
-					reviewed := executeReview(ctx, &review)
+					reviewed := executeReviewWithProgress(ctx, &review, checkpointReviewPart(o.Run, review.ID))
 					o.Finalization, o.InputDigests = reviewed.Finalization, reviewed.InputDigests
 					o.Status, o.Result, o.Log, o.Failure, o.Answer, o.Snapshot, o.Confinement = reviewed.Status, reviewed.Result, reviewed.Log, reviewed.Failure, reviewed.Answer, reviewed.Snapshot, reviewed.Confinement
 				case "repair":
@@ -1483,7 +1505,7 @@ func Daemon(h string) (retErr error) {
 			ctx = observeProcesses(ctx, r.ID, "review", emit)
 			runID, x := r.ID, *r.Review
 			go func() {
-				reviewed := executeReview(ctx, &x)
+				reviewed := executeReviewWithProgress(ctx, &x, checkpointReviewPart(runID, x.ID))
 				cancel()
 				select {
 				case completed <- completion{finalization: reviewed.Finalization, run: runID, execution: x.ID, status: reviewed.Status, log: reviewed.Log, result: reviewed.Result, failure: reviewed.Failure, answer: reviewed.Answer, snapshot: reviewed.Snapshot, confinement: reviewed.Confinement, inputDigests: reviewed.InputDigests}:
@@ -1574,6 +1596,23 @@ func Daemon(h string) (retErr error) {
 			if err := schedule(); err != nil {
 				return err
 			}
+			continue
+		case progress := <-reviewPartProgresses:
+			r := s.Runs[progress.run]
+			ok := r != nil && r.Review != nil && r.Review.ID == progress.id && r.Status == "running"
+			if ok {
+				index := progress.part.Index - 1
+				ok = index >= 0 && index < len(r.Review.Parts)
+				if ok {
+					r.Review.Parts[index].Status = progress.part.Status
+					r.Review.Parts[index].Verdict = progress.part.Verdict
+					if err := commit(s); err != nil {
+						progress.ack <- false
+						return err
+					}
+				}
+			}
+			progress.ack <- ok
 			continue
 		case progress := <-repairProgresses:
 			r := s.Runs[progress.run]

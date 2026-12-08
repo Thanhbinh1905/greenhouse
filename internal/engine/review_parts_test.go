@@ -9,7 +9,98 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestReviewPartsCheckpointProgressWhileReviewRuns(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	for i := 0; i < 6; i++ {
+		writeFixtureFile(t, repo, fmt.Sprintf("pkg%02d/file.txt", i), proseOf(40*1024))
+	}
+	commitReviewFixture(t, repo, "add files for progress checkpoints")
+	v := prepareReviewAdmission(t, bin, repo, home, target)
+	fake := filepath.Join(filepath.Dir(home), "fake-pi")
+	script, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := "count_path=root+'/part-count'\ntry:\n count=int(open(count_path).read())+1\nexcept FileNotFoundError:\n count=1\nopen(count_path,'w').write(str(count))\nopen(root+'/part-start-'+str(count),'w').close()\nwhile not os.path.exists(root+'/part-release-'+str(count)):\n time.sleep(0.01)\n"
+	instrumented := strings.Replace(string(script), "raw=sys.stdin.read()", "raw=sys.stdin.read()\n"+gate, 1)
+	instrumented = strings.Replace(instrumented, "v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'model-id','priority':'P2','origin':'policy','file':'sample.txt','start':1,'end':1,'explanation':'Changed prose is redundant','action':'Remove repetition','rule':'unslop/plain-prose','head':b['Head']}]}", "v={'head':b['Head'],'verdict':'clean','coverage':b['Paths'],'findings':[]}", 1)
+	if instrumented == string(script) || !strings.Contains(instrumented, "'verdict':'clean'") {
+		t.Fatal("failed to configure gated fake reviewer")
+	}
+	if err := os.WriteFile(fake, []byte(instrumented), 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for i := 1; i <= maxReviewParts; i++ {
+			_ = os.WriteFile(filepath.Join(filepath.Dir(home), fmt.Sprintf("part-release-%d", i)), nil, 0600)
+		}
+	}()
+	v = mutate(t, bin, repo, home, v, "review", "review-progress", nil)
+	if v["outcome"] != "ok" {
+		t.Fatalf("review refused: %v", v)
+	}
+	partDir := filepath.Dir(home)
+	waitForPart := func(index int) {
+		t.Helper()
+		deadline := testWaitDeadline(t)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(filepath.Join(partDir, fmt.Sprintf("part-start-%d", index))); err == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("reviewer did not start part %d", index)
+	}
+	readParts := func() []any {
+		t.Helper()
+		store, err := load(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := store.Runs[v["run_id"].(string)]
+		if run == nil || run.Review == nil {
+			t.Fatalf("persisted review is missing: %+v", run)
+		}
+		encoded, err := json.Marshal(run.Review.Parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parts []any
+		if err := json.Unmarshal(encoded, &parts); err != nil {
+			t.Fatal(err)
+		}
+		return parts
+	}
+	assertStatuses := func(want ...string) {
+		t.Helper()
+		parts := readParts()
+		got := make([]string, len(parts))
+		for i, part := range parts {
+			got[i] = part.(map[string]any)["status"].(string)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("persisted part statuses = %v, want %v", got, want)
+		}
+	}
+	waitForPart(1)
+	assertStatuses("running", "pending")
+	if err := os.WriteFile(filepath.Join(partDir, "part-release-1"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForPart(2)
+	assertStatuses("clean-review", "running")
+	if err := os.WriteFile(filepath.Join(partDir, "part-release-2"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	settled := waitReview(t, bin, repo, home)
+	if runOf(t, settled)["status"] != "clean-review" {
+		t.Fatalf("review did not settle clean: %v", runOf(t, settled))
+	}
+}
 
 func TestBudgetedPartsCoverLargeReviewThroughHost(t *testing.T) {
 	bin, repo, home := fixture(t)

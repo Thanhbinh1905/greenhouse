@@ -926,6 +926,10 @@ type reviewOutcome struct {
 }
 
 func executeReview(ctx context.Context, x *Execution) reviewOutcome {
+	return executeReviewWithProgress(ctx, x, nil)
+}
+
+func executeReviewWithProgress(ctx context.Context, x *Execution, progress func(ReviewPart) bool) reviewOutcome {
 	if x.Split && len(x.PartExecutions) == 0 {
 		uncovered := append([]UncoveredPath(nil), x.Uncovered...)
 		for _, path := range x.Paths {
@@ -945,9 +949,15 @@ func executeReview(ctx context.Context, x *Execution) reviewOutcome {
 				}
 				parts[i] = reviewOutcome{Status: "partial-review", Result: &Verdict{Head: x.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}}
 				x.Parts[i].Status, x.Parts[i].Verdict = "partial-review", "partial"
+				if progress != nil && !progress(x.Parts[i]) {
+					return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
+				}
 				continue
 			}
 			x.Parts[i].Status = "running"
+			if progress != nil && !progress(x.Parts[i]) {
+				return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
+			}
 			parts[i] = executeReviewPasses(ctx, part)
 			if parts[i].Result == nil && part.Result != nil {
 				preserved := *part.Result
@@ -967,6 +977,9 @@ func executeReview(ctx context.Context, x *Execution) reviewOutcome {
 			x.Parts[i].Status = parts[i].Status
 			if parts[i].Result != nil {
 				x.Parts[i].Verdict = parts[i].Result.Verdict
+			}
+			if progress != nil && !progress(x.Parts[i]) {
+				return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
 			}
 		}
 		done := aggregateReviewParts(parts, x.AllPaths)
