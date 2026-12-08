@@ -873,3 +873,20 @@ func TestCandidateFilesDoesNotRefuseAggregateAbove768KiB(t *testing.T) {
 		t.Fatalf("Files aggregate = %d bytes, want over 768 KiB", total)
 	}
 }
+
+func TestCandidateFilesReadsBlobAbove16MiB(t *testing.T) {
+	_, repo, _ := fixture(t)
+	path := "large/blob.txt"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("x", 17*1024*1024)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	head := commitReviewFixture(t, repo, "large blob")
+	diff := git(t, repo, "show", "--format=", head)
+	_, _, err := candidateFiles(repo, head, []string{path}, diff, nil)
+	if err != nil {
+		t.Fatalf("candidateFiles refused a 17 MiB blob: %v", err)
+	}
+}
