@@ -333,7 +333,7 @@ def findings_repair(width):
         s.keys("Enter")
         s.capture("the typed intent is kept", r"Intent\s+> Fix q and x")
         s.keys("Enter", "Enter", "Enter")
-        s.capture("saved for Run; nothing sent", r"Saved for Run\. Nothing has run yet", r"Intent\s+Fix q and x · typed")
+        s.capture("saved for Run; nothing sent", r"Saved for Run\. Nothing has run yet", r"Intent\s+Fix q and x", r"Source: edited by you")
         assert f.axi()["run"]["review_used"] == 0 and f.axi()["run"].get("intent", "") == ""
         (f.bin / "delay").write_text("3")
         s.keys("Escape", "Enter")

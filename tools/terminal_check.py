@@ -34,7 +34,7 @@ env = dict(os.environ, TERM="dumb", HOME=str(root), GREENHOUSE_HOME=str(root / "
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
 native_bin = root / "native-bin"
 native_bin.mkdir()
-(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: config=json.load(f)\n target,configured=config['executable'],config.get('model','')\nexcept FileNotFoundError:\n target,configured=None,''\nif target and '--model' in sys.argv and sys.argv[sys.argv.index('--model')+1] == configured:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\ncount_path=os.path.join(state,'default-review-count')\ntry:\n with open(count_path) as f: count=int(f.read())\nexcept FileNotFoundError:\n count=0\nwith open(count_path,'w') as f: f.write(str(count+1))\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[] if count == 0 else [f]\nif '--model' in sys.argv:\n requested=sys.argv[sys.argv.index('--model')+1]\n provider,model=requested.split('/',1) if '/' in requested else ('native',requested)\nelse:\n provider,model='native','default'\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
+(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: config=json.load(f)\n target,configured=config['executable'],config.get('model','')\nexcept FileNotFoundError:\n target,configured=None,''\nif target and '--model' in sys.argv and sys.argv[sys.argv.index('--model')+1] == configured:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[f] if '--model' in sys.argv else []\nif '--model' in sys.argv:\n requested=sys.argv[sys.argv.index('--model')+1]\n provider,model=requested.split('/',1) if '/' in requested else ('native',requested)\nelse:\n provider,model='native','default'\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
 (native_bin / "pi").chmod(0o700)
 env["PATH"] = f"{native_bin}:{env['PATH']}"
 state_dir = root / "state"
@@ -141,7 +141,10 @@ def session(width, commands, label=""):
         until_prompt()
         if commands != ["q"]:
             state = settle(20)
-            assert state["run"]["status"] not in {"running", "writing", "cancelling"}, state["run"]["status"]
+            status = state["run"]["status"]
+            assert status not in {"running", "writing", "cancelling"}, status
+            while f"| {status}\n" not in captured.decode().replace("\r", "").split("\x1b[2J\x1b[H")[-1]:
+                until_prompt()
         initial_run_id = axi()["run_id"] if commands[:2] == ["n", "new"] else ""
         for command in commands:
             if command == ":commit":
