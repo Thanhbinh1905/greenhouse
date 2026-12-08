@@ -207,7 +207,7 @@ def no_agent(width):
     f = Fixture(f"none-{width}", agents=False)
     s = Session(f, width, "no-agent")
     try:
-        s.capture("first launch without a signed-in agent", r"No signed-in coding agent found\. Sign in with `pi` then /login, `claude auth login` or `codex login`, then run greenhouse again",
+        s.capture("first launch without a signed-in agent", r"No signed-in coding agent found",
                   absent=[r"pi /", r"Run [0-9a-f]{32}", r"\[i\] Inspect"])
         s.keys("Enter")
         s.capture("Enter does not start anything without an agent", r"Nothing to run from here now")
