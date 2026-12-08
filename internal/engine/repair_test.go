@@ -74,6 +74,25 @@ func waitRepair(t *testing.T, bin, repo, home string) map[string]any {
 		return run["status"] != "writing" && run["status"] != "cancelling"
 	}, "repair did not settle")
 }
+func TestSelectedRepairWithGlobalGitLFSFilter(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	bin, repo, home, v := repairFixture(t)
+	stopDaemon(t, home)
+	globalConfig := filepath.Join(filepath.Dir(home), ".gitconfig")
+	if err := os.WriteFile(globalConfig, []byte("[filter \"lfs\"]\n\tprocess = git-lfs filter-process\n\tsmudge = git-lfs smudge -- %f\n\tclean = git-lfs clean -- %f\n\trequired = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := map[string]any{"version": 1, "op": "repair", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": "none", "action_id": "repair-with-global-lfs", "selected": selectedID(t, v)}
+	started := axi(t, bin, repo, home, mustJSON(t, request), "GIT_CONFIG_GLOBAL="+globalConfig)
+	if started["outcome"] != "ok" {
+		t.Fatalf("selected repair refused with an unrelated global Git LFS filter: %v", started)
+	}
+	done := waitRepair(t, bin, repo, home)
+	if runOf(t, done)["status"] != "fixed-not-independently-rereviewed" {
+		t.Fatalf("selected repair did not complete with global Git LFS configured: %v", done)
+	}
+}
+
 func TestRepairRunnerDeathMarksWriterUnknown(t *testing.T) {
 	root := os.Getenv("TMPDIR")
 	marker := filepath.Join(root, "repair-killed-runner-marker")
