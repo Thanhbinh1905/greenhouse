@@ -39,14 +39,19 @@ func (b *cappedOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func ReadBounded(path string, limit int, args ...string) ([]byte, error) {
-	c := exec.Command("git", append([]string{"-C", path}, args...)...)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			c.Env = append(c.Env, v)
+func GitEnv() []string {
+	var env []string
+	for _, value := range os.Environ() {
+		if !strings.HasPrefix(value, "GIT_") {
+			env = append(env, value)
 		}
 	}
-	c.Env = append(c.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
+}
+
+func ReadBounded(path string, limit int, args ...string) ([]byte, error) {
+	c := exec.Command("git", append([]string{"-C", path}, args...)...)
+	c.Env = GitEnv()
 	b := &cappedOutput{limit: limit}
 	stdout, err := c.StdoutPipe()
 	if err != nil {

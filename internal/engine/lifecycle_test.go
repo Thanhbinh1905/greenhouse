@@ -23,13 +23,11 @@ func runOf(t *testing.T, v map[string]any) map[string]any {
 	return r
 }
 func mutate(t *testing.T, bin, repo, home string, v map[string]any, op, action string, s any) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 1, "op": op, "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": action, "reason": "test adjustment"}
+	fields := map[string]any{"reason": "test adjustment"}
 	if s != nil {
-		q["settings"] = s
+		fields["settings"] = s
 	}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 1, op, action, fields)
 }
 func TestLifecycleSettingsAndIdentity(t *testing.T) {
 	t.Parallel()

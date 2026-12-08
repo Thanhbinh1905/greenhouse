@@ -29,13 +29,11 @@ func authorityFixture(t *testing.T, mode string, limit int, plan func(root strin
 }
 
 func decide(t *testing.T, bin, repo, home string, v map[string]any, action, choice string, extra map[string]any) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 1, "op": "decide", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": action, "choice": choice, "reason": "operator reviewed the " + choice + " option"}
-	for k, val := range extra {
-		q[k] = val
+	fields := map[string]any{"choice": choice, "reason": "operator reviewed the " + choice + " option"}
+	for key, value := range extra {
+		fields[key] = value
 	}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 1, "decide", action, fields)
 }
 
 func decisionIn(t *testing.T, v map[string]any) map[string]any {
@@ -45,15 +43,6 @@ func decisionIn(t *testing.T, v map[string]any) map[string]any {
 		t.Fatalf("no open decision: %v", runOf(t, v)["pipeline"])
 	}
 	return d
-}
-
-func strs(v any) []string {
-	var out []string
-	list, _ := v.([]any)
-	for _, x := range list {
-		out = append(out, x.(string))
-	}
-	return out
 }
 
 func budgetIn(t *testing.T, v map[string]any) map[string]any {
@@ -140,7 +129,7 @@ func TestAskBlocksOnlyP1AndKeepsP2Actionable(t *testing.T) {
 	parked := waitPipeline(t, bin, repo, home)
 	d := decisionIn(t, parked)
 	findings := runOf(t, parked)["findings"].([]any)
-	if d["kind"] != "findings" || len(strs(d["findings"])) != 2 || len(findings) != 3 || parked["gate_id"] != d["id"] {
+	if d["kind"] != "findings" || len(stringsOf(d["findings"])) != 2 || len(findings) != 3 || parked["gate_id"] != d["id"] {
 		t.Fatalf("ask must block on P1 and offer P2 for the same repair round: %v %v", d, findings)
 	}
 	var p1ID string
@@ -149,18 +138,18 @@ func TestAskBlocksOnlyP1AndKeepsP2Actionable(t *testing.T) {
 		id := finding["id"].(string)
 		if finding["priority"] == "P1" {
 			p1ID = id
-			if !has(strs(d["findings"]), id) {
+			if !has(stringsOf(d["findings"]), id) {
 				t.Fatal("P1 finding did not create a blocking question")
 			}
 		}
-		if finding["priority"] == "P2" && !has(strs(d["findings"]), id) {
+		if finding["priority"] == "P2" && !has(stringsOf(d["findings"]), id) {
 			t.Fatal("P2 finding was not offered as an optional repair target")
 		}
-		if finding["priority"] == "P3" && has(strs(d["findings"]), id) {
+		if finding["priority"] == "P3" && has(stringsOf(d["findings"]), id) {
 			t.Fatal("P3 finding was offered for repair")
 		}
 	}
-	if !has(strs(parked["actions"]), "decide") || has(strs(parked["actions"]), "pipeline") {
+	if !has(stringsOf(parked["actions"]), "decide") || has(stringsOf(parked["actions"]), "pipeline") {
 		t.Fatalf("actions %v", parked["actions"])
 	}
 	if got := countLines(t, filepath.Join(root, "fix-invocations")); len(got) != 0 {
@@ -231,11 +220,11 @@ func TestCapExhaustionAndIncreaseKeepUsage(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, root, parked := capFixture(t, "auto", 3, repairPlan)
 	d := decisionIn(t, parked)
-	if d["kind"] != "cap" || d["user_only"] != false || len(strs(d["findings"])) != 1 {
+	if d["kind"] != "cap" || d["user_only"] != false || len(stringsOf(d["findings"])) != 1 {
 		t.Fatalf("cap decision: %v", d)
 	}
 	for _, option := range []string{"accept-head", "final-fix", "increase-cap", "rethink", "discard"} {
-		if !has(strs(d["options"]), option) {
+		if !has(stringsOf(d["options"]), option) {
 			t.Fatalf("cap decision lacks %s: %v", option, d["options"])
 		}
 	}
@@ -398,7 +387,7 @@ func TestFinalFixWithoutRepairableFindingsRunsFinalReview(t *testing.T) {
 	decide(t, bin, repo, home, parked, "final", "final-fix", nil)
 	again := waitPipeline(t, bin, repo, home)
 	d := decisionIn(t, again)
-	if d["kind"] != "cap" || has(strs(d["options"]), "final-fix") {
+	if d["kind"] != "cap" || has(stringsOf(d["options"]), "final-fix") {
 		t.Fatalf("second cap decision offered final-fix again: %v", d)
 	}
 	if b := budgetIn(t, again); b["final_fix_repair"] != float64(0) || b["final_fix_review"] != float64(1) || b["review"] != float64(1) {
@@ -460,7 +449,7 @@ func TestDiscardPreservesEvidenceAndCommits(t *testing.T) {
 	if head := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")); head != submitted {
 		t.Fatal("discard changed the source")
 	}
-	if has(strs(discarded["actions"]), "pipeline") || has(strs(discarded["actions"]), "decide") || !has(strs(discarded["actions"]), "new") {
+	if has(stringsOf(discarded["actions"]), "pipeline") || has(stringsOf(discarded["actions"]), "decide") || !has(stringsOf(discarded["actions"]), "new") {
 		t.Fatalf("actions after discard: %v", discarded["actions"])
 	}
 	if next := mutate(t, bin, repo, home, discarded, "new", "after-discard", nil); next["outcome"] != "ok" {
@@ -491,7 +480,7 @@ func TestYoloDelegatesOnlyOperationalAndCapChoices(t *testing.T) {
 		t.Fatalf("yolo final-fix accounting: %v", b)
 	}
 	d := decisionIn(t, parked)
-	if d["kind"] != "cap" || has(strs(d["options"]), "final-fix") || run["status"] != "needs-decision" {
+	if d["kind"] != "cap" || has(stringsOf(d["options"]), "final-fix") || run["status"] != "needs-decision" {
 		t.Fatalf("yolo answered beyond its single final-fix: %v", d)
 	}
 	_, _, _ = bin, repo, home
@@ -538,7 +527,7 @@ func TestUserOnlyAuthorityParksInEveryMode(t *testing.T) {
 			if tc.category == "destructive" {
 				options = "grant,rethink,discard"
 			}
-			if d["kind"] != "authority" || d["user_only"] != true || d["category"] != tc.category || strings.Join(strs(d["options"]), ",") != options {
+			if d["kind"] != "authority" || d["user_only"] != true || d["category"] != tc.category || strings.Join(stringsOf(d["options"]), ",") != options {
 				t.Fatalf("authority decision: %v", d)
 			}
 			repairs := runOf(t, parked)["pipeline"].(map[string]any)["repairs"].([]any)
@@ -597,7 +586,7 @@ func TestLaterReviewReopensResolvedFinding(t *testing.T) {
 		t.Fatalf("finding ledger did not take the later report: %v", findings)
 	}
 	d := decisionIn(t, done)
-	if d["kind"] != "cap" || !has(strs(d["findings"]), findings[0].(map[string]any)["id"].(string)) {
+	if d["kind"] != "cap" || !has(stringsOf(d["findings"]), findings[0].(map[string]any)["id"].(string)) {
 		t.Fatalf("reopened finding is not in the decision: %v", d)
 	}
 	resolutions := p["resolutions"].([]any)

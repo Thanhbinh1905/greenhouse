@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
@@ -25,10 +25,7 @@ if sys.argv[1:] == ['--list-models']:
 `
 
 func repairRequest(t *testing.T, bin, repo, home string, v map[string]any, op, action string, selected []string) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 1, "op": op, "run_id": v["run_id"], "input_id": v["input_id"], "gate_id": "none", "expected": v["token"], "action_id": action, "selected": selected}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 1, op, action, map[string]any{"gate_id": "none", "selected": selected})
 }
 func repairFixture(t *testing.T) (string, string, string, map[string]any) {
 	t.Helper()
@@ -72,44 +69,10 @@ func selectedID(t *testing.T, v map[string]any) []string {
 	}
 	return []string{id}
 }
-func killRepairDaemon(t *testing.T, home string) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, "pid"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pid int
-	if err = json.Unmarshal(data, &pid); err != nil {
-		t.Fatal(err)
-	}
-	if err = syscall.Kill(pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, dialErr := net.DialTimeout("unix", filepath.Join(home, "socket"), 20*time.Millisecond)
-		if dialErr != nil {
-			return
-		}
-		_ = conn.Close()
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("killed daemon listener remained open")
-}
-
 func waitRepair(t *testing.T, bin, repo, home string) map[string]any {
-	t.Helper()
-	until := time.Now().Add(15 * time.Second)
-	for time.Now().Before(until) {
-		v := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		r := runOf(t, v)
-		if r["status"] != "writing" && r["status"] != "cancelling" {
-			return v
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("repair did not settle")
-	return nil
+	return waitInspect(t, bin, repo, home, time.Now().Add(15*time.Second), 10*time.Millisecond, func(run map[string]any) bool {
+		return run["status"] != "writing" && run["status"] != "cancelling"
+	}, "repair did not settle")
 }
 func TestRepairRunnerDeathMarksWriterUnknown(t *testing.T) {
 	root := os.Getenv("TMPDIR")
@@ -432,7 +395,9 @@ func TestDaemonCrashDuringFixParksUnknownWriter(t *testing.T) {
 	if _, err = os.Stat(started); err != nil {
 		t.Fatal("fixer did not start")
 	}
-	killRepairDaemon(t, home)
+	if err := daemonutil.KillDaemon(home); err != nil {
+		t.Fatal(err)
+	}
 	recovered := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
 	r := runOf(t, recovered)
 	x := r["repair"].(map[string]any)
@@ -705,7 +670,9 @@ func TestExecutableSelectedRepair(t *testing.T) {
 		t.Fatal("repair changed source")
 	}
 	committedHead := repair["head"].(string)
-	killRepairDaemon(t, home)
+	if err := daemonutil.KillDaemon(home); err != nil {
+		t.Fatal(err)
+	}
 	done = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
 	r = runOf(t, done)
 	repair = r["repair"].(map[string]any)

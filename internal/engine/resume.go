@@ -48,9 +48,7 @@ type Attempt struct {
 var backendNames = map[string]string{BackendPi: "Pi", BackendClaude: "Claude", BackendCodex: "Codex"}
 
 func recordAttempt(r *Run, a Attempt) {
-	if a.Backend == "" {
-		a.Backend = BackendPi
-	}
+	a.Backend = BackendOf(ReviewerConfig{Backend: a.Backend})
 	if a.Kind == "review" && r.Review != nil && a.Execution == r.Review.ID {
 		a.Usage = r.Review.Usage
 		a.Tokens, a.CostUSD = a.Usage.Tokens, a.Usage.CostUSD
@@ -266,7 +264,7 @@ func pauseStage(r *Run, st *StageResult, kind, role string, config ReviewerConfi
 
 func readmitBlocker(r *Run, old Repair) (FixerConfig, string, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, err := admitFixer(settings.FixerBackend, settings.FixerModel)
+	cfg, err := trustedFixerFor(settings.FixerBackend, settings.FixerModel)
 	if err != nil {
 		return cfg, "", err
 	}

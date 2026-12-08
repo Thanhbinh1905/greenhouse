@@ -203,18 +203,9 @@ func TestRequiredRulesAndBudgetRefuseDispatch(t *testing.T) {
 }
 
 func waitLeave(t *testing.T, bin, repo, home, leave string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	var v map[string]any
-	for time.Now().Before(deadline) {
-		v = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if runOf(t, v)["status"] != leave {
-			return v
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("run stayed %s: %v", leave, runOf(t, v)["recovery"])
-	return nil
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 20*time.Millisecond, func(run map[string]any) bool {
+		return run["status"] != leave
+	}, fmt.Sprintf("run stayed %s", leave))
 }
 
 func hasEvent(run map[string]any, kind string) bool {
