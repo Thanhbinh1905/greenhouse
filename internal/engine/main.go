@@ -138,6 +138,7 @@ type Request struct {
 	Intent       string    `json:"intent,omitempty"`
 	IntentSource string    `json:"intent_source,omitempty"`
 	Target       string    `json:"target,omitempty"`
+	Candidate    string    `json:"candidate,omitempty"`
 	Title        string    `json:"title,omitempty"`
 	Reason       string    `json:"reason"`
 	Selected     []string  `json:"selected,omitempty"`
@@ -153,41 +154,52 @@ type Request struct {
 
 	Responses []ResolutionResponse `json:"responses,omitempty"`
 }
+type LocalValidation struct {
+	Ready         bool   `json:"ready"`
+	Candidate     string `json:"candidate"`
+	SourceBranch  string `json:"source_branch"`
+	SourceHead    string `json:"source_head"`
+	SourceMatches bool   `json:"source_matches"`
+	CandidateRef  string `json:"candidate_ref,omitempty"`
+	Target        string `json:"target"`
+	Status        string `json:"status"`
+}
 type Response struct {
-	ErrorCode   string            `json:"error_code,omitempty"`
-	Retryable   *bool             `json:"retryable,omitempty"`
-	Delivery    *DeliveryView     `json:"delivery,omitempty"`
-	Logs        *LogsView         `json:"logs,omitempty"`
-	Models      []string          `json:"models,omitempty"`
-	RuleScope   string            `json:"rule_scope,omitempty"`
-	Rules       []RuleEvidence    `json:"rules,omitempty"`
-	RulesReady  bool              `json:"rules_ready"`
-	Version     int               `json:"version"`
-	Outcome     string            `json:"outcome"`
-	Error       string            `json:"error,omitempty"`
-	RunID       string            `json:"run_id,omitempty"`
-	Input       string            `json:"input_id,omitempty"`
-	Gate        string            `json:"gate_id,omitempty"`
-	Token       string            `json:"token,omitempty"`
-	Run         *Run              `json:"run,omitempty"`
-	Defaults    Settings          `json:"defaults"`
-	Blocked     []string          `json:"blocked"`
-	Actions     []string          `json:"actions"`
-	Decision    *Decision         `json:"decision,omitempty"`
-	Budget      *Budget           `json:"budget,omitempty"`
-	Explanation string            `json:"explanation,omitempty"`
-	Config      []ConfigStatus    `json:"config"`
-	Migrations  []Migration       `json:"migrations,omitempty"`
-	Sources     map[string]string `json:"defaults_sources,omitempty"`
-	Repository  *RepositoryStatus `json:"repository,omitempty"`
-	Transcript  *TranscriptView   `json:"transcript,omitempty"`
-	Protocol    *Protocol         `json:"protocol,omitempty"`
-	Stream      string            `json:"stream,omitempty"`
-	Sequence    uint64            `json:"sequence,omitempty"`
-	Events      []FeedEvent       `json:"events,omitempty"`
-	Wait        string            `json:"wait,omitempty"`
-	HostResult  *HostResult       `json:"host_result,omitempty"`
-	replayed    bool
+	LocalValidation *LocalValidation  `json:"local_validation,omitempty"`
+	ErrorCode       string            `json:"error_code,omitempty"`
+	Retryable       *bool             `json:"retryable,omitempty"`
+	Delivery        *DeliveryView     `json:"delivery,omitempty"`
+	Logs            *LogsView         `json:"logs,omitempty"`
+	Models          []string          `json:"models,omitempty"`
+	RuleScope       string            `json:"rule_scope,omitempty"`
+	Rules           []RuleEvidence    `json:"rules,omitempty"`
+	RulesReady      bool              `json:"rules_ready"`
+	Version         int               `json:"version"`
+	Outcome         string            `json:"outcome"`
+	Error           string            `json:"error,omitempty"`
+	RunID           string            `json:"run_id,omitempty"`
+	Input           string            `json:"input_id,omitempty"`
+	Gate            string            `json:"gate_id,omitempty"`
+	Token           string            `json:"token,omitempty"`
+	Run             *Run              `json:"run,omitempty"`
+	Defaults        Settings          `json:"defaults"`
+	Blocked         []string          `json:"blocked"`
+	Actions         []string          `json:"actions"`
+	Decision        *Decision         `json:"decision,omitempty"`
+	Budget          *Budget           `json:"budget,omitempty"`
+	Explanation     string            `json:"explanation,omitempty"`
+	Config          []ConfigStatus    `json:"config"`
+	Migrations      []Migration       `json:"migrations,omitempty"`
+	Sources         map[string]string `json:"defaults_sources,omitempty"`
+	Repository      *RepositoryStatus `json:"repository,omitempty"`
+	Transcript      *TranscriptView   `json:"transcript,omitempty"`
+	Protocol        *Protocol         `json:"protocol,omitempty"`
+	Stream          string            `json:"stream,omitempty"`
+	Sequence        uint64            `json:"sequence,omitempty"`
+	Events          []FeedEvent       `json:"events,omitempty"`
+	Wait            string            `json:"wait,omitempty"`
+	HostResult      *HostResult       `json:"host_result,omitempty"`
+	replayed        bool
 }
 type Receipt struct {
 	Digest string   `json:"digest"`
@@ -450,12 +462,26 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "prepare requires intent, a Git target and an installed authenticated agent")
 		}
 		v.Run = r
+		if r.Host != nil && r.Pipeline != nil && localOnlyPipeline(r.Pipeline) {
+			v.LocalValidation = &LocalValidation{
+				Ready:        r.Pipeline.Status == "locally-ready",
+				Candidate:    r.Candidate,
+				SourceBranch: r.Submitted.Branch,
+				SourceHead:   r.Submitted.Head,
+				CandidateRef: r.Pipeline.Ref,
+				Target:       r.Target,
+				Status:       r.Pipeline.Status,
+			}
+		}
 		v.Budget = budgetOf(r)
 		v.RunID = r.ID
 		v.Input = r.Input
 		v.Token = r.Token
 		v.Gate = currentGate(r)
 		id, e := repository.Resolve(r.Submitted.Worktree)
+		if v.LocalValidation != nil {
+			v.LocalValidation.SourceMatches = e == nil && id == r.Submitted
+		}
 		v.Delivery = deliveryView(r, id, e)
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
@@ -471,8 +497,16 @@ func view(s *Store, r *Run) Response {
 				if r.Repair != nil && r.Repair.Status == "fixed-not-independently-rereviewed" && (r.Repair.Handback == "awaiting-handback" || r.Repair.Handback == "handback-in-progress") {
 					v.Actions = append(v.Actions, "handback")
 				}
-				if p := r.Pipeline; !held && p != nil && r.Configs[len(r.Configs)-1].Settings.Preset == "full" && p.Status != "ci-ready" && p.Status != "locally-ready" && !released(p) && p.Open() == nil {
-					v.Actions = append(v.Actions, "pipeline")
+				if p := r.Pipeline; !held && r.Configs[len(r.Configs)-1].Settings.Preset == "full" && p == nil && r.Host != nil && r.Configs[len(r.Configs)-1].Settings.ReviewerBackend != "" && r.Configs[len(r.Configs)-1].Settings.ReviewerModel != "" && v.RulesReady {
+					if plan, _, err := trustedPlanFor(s, r.Submitted); err == nil && localOnlyPlan(plan) {
+						v.Actions = append(v.Actions, "validate")
+					}
+				} else if !held && p != nil && r.Configs[len(r.Configs)-1].Settings.Preset == "full" && p.Status != "ci-ready" && p.Status != "locally-ready" && !released(p) && p.Open() == nil {
+					if r.Host == nil {
+						v.Actions = append(v.Actions, "pipeline")
+					} else if localOnlyPipeline(p) {
+						v.Actions = append(v.Actions, "validate")
+					}
 				}
 				if p := r.Pipeline; !held && p != nil && p.Open() != nil {
 					v.Actions = append(v.Actions, "decide")
@@ -725,7 +759,7 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		return view(s, r)
 	}
-	if q.Op != "apply" && q.Op != "save" && q.Op != "new" && q.Op != "resolve-rules" && q.Op != "review" && q.Op != "prepare" && q.Op != "cancel" && q.Op != "repair" && q.Op != "handback" && q.Op != "pipeline" && q.Op != "resolve-conflict" && q.Op != "decide" && q.Op != "accept-head" && q.Op != "resume" && q.Op != "rerun" && q.Op != "rerun-from-start" && q.Op != "cancel-auto-resume" && q.Op != "migrate" && q.Op != "trust" && q.Op != "recover" {
+	if q.Op != "apply" && q.Op != "save" && q.Op != "new" && q.Op != "resolve-rules" && q.Op != "review" && q.Op != "prepare" && q.Op != "cancel" && q.Op != "repair" && q.Op != "handback" && q.Op != "pipeline" && q.Op != "validate" && q.Op != "resolve-conflict" && q.Op != "decide" && q.Op != "accept-head" && q.Op != "resume" && q.Op != "rerun" && q.Op != "rerun-from-start" && q.Op != "cancel-auto-resume" && q.Op != "migrate" && q.Op != "trust" && q.Op != "recover" {
 		return fail("unsupported operation: "+q.Op, r)
 	}
 	if q.Action == "" {
@@ -880,7 +914,24 @@ func handleRequest(s *Store, q Request) Response {
 		if err := admitRepair(s, r, q); err != nil {
 			return fail(err.Error(), r)
 		}
-	} else if q.Op == "pipeline" {
+	} else if q.Op == "pipeline" || q.Op == "validate" {
+		if q.Op == "validate" {
+			if r.Host == nil || q.Candidate == "" || q.Candidate != r.Submitted.Head || q.Target == "" || q.Intent == "" {
+				return fail("host validation requires the submitted candidate SHA, target and intent", r)
+			}
+			if r.Pipeline == nil {
+				plan, _, err := trustedPlanFor(s, r.Submitted)
+				if err != nil || !localOnlyPlan(plan) {
+					return fail("host validation requires a trusted local-only pipeline plan", r)
+				}
+			}
+			if r.Target != "" {
+				target, err := repository.CommittedTarget(r.Submitted.Worktree, q.Target)
+				if err != nil || target != r.Target {
+					return fail("target is immutable after preparation", r)
+				}
+			}
+		}
 		if q.Intent != "" && !ValidText(q.Intent) {
 			return fail("invalid intent", r)
 		}
@@ -918,6 +969,9 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		if q.Title != "" && r.Pipeline.PullTitle != "" && r.Pipeline.PullTitle != q.Title {
 			return fail("PR title is immutable after pipeline start", r)
+		}
+		if q.Op == "validate" && !localOnlyPipeline(r.Pipeline) {
+			return fail("host local validation requires a trusted local-only pipeline plan", r)
 		}
 		if err := admitPipeline(s, r); err != nil {
 			return refusalResponse(view(s, r), err)

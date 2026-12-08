@@ -414,16 +414,20 @@ func released(p *Pipeline) bool {
 	return p.Status == "discarded" || p.Status == "rethought" || p.Status == "restarted"
 }
 
-func localOnlyPipeline(p *Pipeline) bool {
-	if p == nil || p.Plan.Remote != "" {
+func localOnlyPlan(plan CommandPlan) bool {
+	if plan.Remote != "" {
 		return false
 	}
 	for _, name := range []string{"push", "pr", "ci"} {
-		if p.Plan.NotApplicable[name] == "" {
+		if plan.NotApplicable[name] == "" {
 			return false
 		}
 	}
 	return true
+}
+
+func localOnlyPipeline(p *Pipeline) bool {
+	return p != nil && localOnlyPlan(p.Plan)
 }
 
 func writerScope(id repository.Identity) string {

@@ -45,6 +45,14 @@ The raw equivalent after attach supplies the current identities:
 {"version":2,"op":"pipeline","run_id":"RUN","input_id":"INPUT","gate_id":"GATE","expected":"TOKEN","action_id":"UNIQUE","intent":"Describe the intended change","target":"main","wait_ms":480000}
 ```
 
+A host can request local validation with `op: "validate"` on a run configured for the full preset with resolved rules and an installed reviewer. The request supplies the exact submitted commit SHA as `candidate`, target and intent, the host identity, and current run/input/gate/token identities. On a new run, Greenhouse prepares and freezes the supplied target and intent before starting the pipeline. It uses the same trusted pipeline command plan and executes only the intent, sync, review, test, docs and lint stages. Delivery stages must be explicitly marked not applicable in that trusted plan. A review-only request cannot grant command authority, and Greenhouse does not push or open a pull request on this path.
+
+```json
+{"version":2,"op":"validate","run_id":"RUN","input_id":"INPUT","gate_id":"GATE","expected":"TOKEN","action_id":"UNIQUE","reason":"validate committed candidate","host":{"name":"HOST","id":"TASK"},"candidate":"COMMIT_SHA","target":"main","intent":"Describe the intended change","wait_ms":480000}
+```
+
+The response includes `local_validation` with `ready`, `candidate`, `source_branch`, `source_head`, `source_matches`, `candidate_ref`, `target` and `status`. `ready` is true only when all required stages have passed with evidence for the reported final candidate. A failed, unconfigured or stale stage leaves it false; after a candidate change, submit a new validation request with the new committed SHA and current identities. On readiness, the host may adopt `candidate` only after confirming its branch still points to `source_head`, and must use a checked fast-forward. `source_matches` reports Greenhouse's observation at response time; the host must recheck immediately before adoption. Greenhouse does not move the host branch, publish, or alter the candidate SHA.
+
 Reuse an `action_id` only for an exact retry of the same mutation request.
 Raw hosts call `attach` first and copy the returned identities. Subcommands
 resolve omitted identities through `inspect` before submitting the same op.

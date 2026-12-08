@@ -62,6 +62,152 @@ func hostPrepare(t *testing.T, bin, repo, home string, v map[string]any, target,
 	return v
 }
 
+func TestEmbeddedHostLocalValidationUsesTrustedPipeline(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := pipelineFixture(t, localPlan)
+	target := runOf(t, v)["target"]
+	v = hostCall(t, bin, repo, home, v, "new", "host-takeover", nil)
+	settings := map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	for _, step := range []struct {
+		op    string
+		extra map[string]any
+	}{{"apply", map[string]any{"settings": settings}}, {"resolve-rules", nil}} {
+		v = hostCall(t, bin, repo, home, v, step.op, "host-"+step.op, step.extra)
+		if v["outcome"] != "ok" {
+			t.Fatalf("host %s: %v", step.op, v)
+		}
+	}
+	if !has(stringsOf(v["actions"]), "validate") {
+		t.Fatalf("host validation action is not advertised: %v", v["actions"])
+	}
+	r := runOf(t, v)
+	request := map[string]any{"version": 2, "op": "validate", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": "host-local-validation", "reason": "validate exact candidate", "host": fakeHost, "intent": "Change the sample", "target": "HEAD~1", "candidate": r["candidate"]}
+	wrongCandidate := map[string]any{}
+	for key, value := range request {
+		wrongCandidate[key] = value
+	}
+	wrongCandidate["candidate"] = strings.Repeat("0", 40)
+	wrongCandidate["action_id"] = "host-wrong-candidate"
+	b, _ := json.Marshal(wrongCandidate)
+	if refused := axi(t, bin, repo, home, string(b)); refused["outcome"] != "refused" {
+		t.Fatalf("validation accepted a different candidate SHA: %v", refused)
+	}
+	b, _ = json.Marshal(request)
+	started := axi(t, bin, repo, home, string(b))
+	if started["outcome"] != "ok" {
+		t.Fatalf("host local validation: %v", started)
+	}
+	ready := waitPipeline(t, bin, repo, home)
+	run := runOf(t, ready)
+	validation, _ := ready["local_validation"].(map[string]any)
+	if run["status"] != "locally-ready" || run["candidate"] != request["candidate"] || run["pipeline"].(map[string]any)["outcome"] != "clean-pass" || validation["ready"] != true || validation["candidate"] != request["candidate"] || validation["source_head"] != r["submitted"].(map[string]any)["head"] || validation["source_branch"] != r["submitted"].(map[string]any)["branch"] || validation["source_matches"] != true || validation["candidate_ref"] == "" || validation["target"] != target {
+		t.Fatalf("validation did not qualify the exact committed candidate: %v", run)
+	}
+	if got := strings.Join(stringsOf(ready["actions"]), ","); strings.Contains(got, "pipeline") || strings.Contains(got, "handback") {
+		t.Fatalf("host local validation exposed host-owned actions: %s", got)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "candidate moved after validation")
+	moved := axi(t, bin, repo, home, `{"version":2,"op":"inspect","host":{"name":"fake-host","id":"task-7"}}`)
+	validation = moved["local_validation"].(map[string]any)
+	if validation["ready"] != true || validation["candidate"] != request["candidate"] || validation["source_matches"] != false {
+		t.Fatalf("candidate evidence was misattributed after source moved: %v", validation)
+	}
+	request["candidate"] = strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	request["run_id"], request["expected"], request["input_id"], request["gate_id"] = moved["run_id"], moved["token"], moved["input_id"], moved["gate_id"]
+	request["action_id"] = "host-new-candidate"
+	b, _ = json.Marshal(request)
+	if refused := axi(t, bin, repo, home, string(b)); refused["outcome"] != "refused" {
+		t.Fatalf("new commit inherited old candidate readiness: %v", refused)
+	}
+}
+
+func TestEmbeddedHostLocalValidationInvalidatesAfterRepairCommit(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := pipelineFixture(t, func(root string) map[string]any {
+		p := repairPlan(root)
+		p["not_applicable"] = map[string]string{"docs": "no documentation", "push": "local fixture", "pr": "local fixture", "ci": "local fixture"}
+		return p
+	})
+	root := filepath.Dir(home)
+	if err := os.WriteFile(filepath.Join(root, "require-test"), []byte("repaired\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target, submitted := runOf(t, v)["target"], runOf(t, v)["candidate"]
+	v = hostCall(t, bin, repo, home, v, "new", "host-repair-takeover", nil)
+	settings := map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	for _, step := range []struct {
+		op    string
+		extra map[string]any
+	}{{"apply", map[string]any{"settings": settings}}, {"resolve-rules", nil}} {
+		v = hostCall(t, bin, repo, home, v, step.op, "repair-"+step.op, step.extra)
+		if v["outcome"] != "ok" {
+			t.Fatalf("host %s: %v", step.op, v)
+		}
+	}
+	r := runOf(t, v)
+	request := map[string]any{"version": 2, "op": "validate", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": "host-repair-validation", "reason": "validate exact candidate", "host": fakeHost, "intent": "Change the sample", "target": target, "candidate": r["candidate"]}
+	b, _ := json.Marshal(request)
+	if started := axi(t, bin, repo, home, string(b)); started["outcome"] != "ok" {
+		t.Fatalf("host local validation: %v", started)
+	}
+	ready := waitPipeline(t, bin, repo, home)
+	r = runOf(t, ready)
+	validation := ready["local_validation"].(map[string]any)
+	if r["status"] != "locally-ready" || validation["ready"] != true || r["candidate"] == submitted || validation["candidate"] != r["candidate"] {
+		t.Fatalf("repair candidate did not receive fresh readiness: %v", r["pipeline"])
+	}
+	for _, stage := range []string{"review", "test", "lint"} {
+		if result := stageOf(t, ready, stage); result["status"] != "passed" || result["candidate"] != r["candidate"] {
+			t.Fatalf("%s inherited stale evidence across repair: %v", stage, result)
+		}
+	}
+	if got := countLines(t, filepath.Join(root, "commands.log")); got["test"] != 2 || got["lint"] != 1 {
+		t.Fatalf("pipeline did not rerun tests on the repaired SHA: %v", got)
+	}
+	if validation["source_matches"] != true || strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")) != submitted {
+		t.Fatalf("host source branch moved before adoption: %v", validation)
+	}
+	git(t, repo, "merge-base", "--is-ancestor", submitted.(string), validation["candidate"].(string))
+	git(t, repo, "merge", "--ff-only", validation["candidate_ref"].(string))
+	if head := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")); head != validation["candidate"] {
+		t.Fatalf("host fast-forward adopted a different SHA: %s != %v", head, validation["candidate"])
+	}
+}
+
+func TestEmbeddedHostLocalValidationBlocksLintFailure(t *testing.T) {
+	t.Parallel()
+	plan := func(root string) map[string]any {
+		p := localPlan(root)
+		p["lint"] = [][]string{{"/bin/false"}}
+		return p
+	}
+	bin, repo, home, v := pipelineFixture(t, plan)
+	target := runOf(t, v)["target"]
+	v = hostCall(t, bin, repo, home, v, "new", "host-lint-takeover", nil)
+	settings := map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	for _, step := range []struct {
+		op    string
+		extra map[string]any
+	}{{"apply", map[string]any{"settings": settings}}, {"resolve-rules", nil}} {
+		v = hostCall(t, bin, repo, home, v, step.op, "lint-"+step.op, step.extra)
+		if v["outcome"] != "ok" {
+			t.Fatalf("host %s: %v", step.op, v)
+		}
+	}
+	r := runOf(t, v)
+	request := map[string]any{"version": 2, "op": "validate", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": "host-lint-validation", "reason": "validate exact candidate", "host": fakeHost, "intent": "Change the sample", "target": target, "candidate": r["candidate"]}
+	b, _ := json.Marshal(request)
+	if started := axi(t, bin, repo, home, string(b)); started["outcome"] != "ok" {
+		t.Fatalf("host local validation: %v", started)
+	}
+	failed := waitPipeline(t, bin, repo, home)
+	r = runOf(t, failed)
+	validation, _ := failed["local_validation"].(map[string]any)
+	if r["status"] == "locally-ready" || validation["ready"] != false || stageOf(t, failed, "review")["status"] != "passed" || stageOf(t, failed, "test")["status"] != "passed" || stageOf(t, failed, "docs")["status"] != "not-applicable" || stageOf(t, failed, "lint")["status"] != "failed" {
+		t.Fatalf("lint failure did not block readiness after earlier stages: %v", r["pipeline"])
+	}
+}
+
 func TestEmbeddedHostOwnsDelivery(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
@@ -126,6 +272,9 @@ func TestEmbeddedHostOwnsDelivery(t *testing.T) {
 	head := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	result, _ := v["host_result"].(map[string]any)
 	findings, _ := result["findings"].([]any)
+	if refused := hostCall(t, bin, repo, home, v, "validate", "review-only-validation", map[string]any{"candidate": result["head"], "target": result["target"], "intent": "Review sample change"}); refused["outcome"] != "refused" || !strings.Contains(refused["error"].(string), "trusted local-only pipeline plan") {
+		t.Fatalf("review-only grant authorized the pipeline: %v", refused)
+	}
 	if result["grant"] != "round-1" || result["head"] != head || result["target"] != target || result["review_base"] != target || result["verdict"] != "findings" || result["current"] != true || len(findings) != 1 || findings[0].(map[string]any)["head"] != head {
 		t.Fatalf("host result must carry exact-head findings and verdict: %v", v)
 	}
