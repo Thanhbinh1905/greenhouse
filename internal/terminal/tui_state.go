@@ -279,8 +279,8 @@ func targetDisplay(worktree, commit, preferred string) string {
 }
 
 func shardProgressLines(r *engine.Run) []string {
-	if r != nil && r.Review != nil && len(r.Review.PartExecutions) > 1 {
-		parts := r.Review.PartExecutions
+	if r != nil && r.Review != nil && len(r.Review.Parts) > 1 {
+		parts := r.Review.Parts
 		settled := 0
 		lines := make([]string, 0, len(parts)+1)
 		for _, part := range parts {
@@ -289,8 +289,12 @@ func shardProgressLines(r *engine.Run) []string {
 			}
 		}
 		lines = append(lines, fmt.Sprintf("Review (%d/%d)", settled, len(parts)))
-		for i, part := range parts {
-			lines = append(lines, fmt.Sprintf("Part %d · %s", i+1, shardStatus(part.Status, part.Result)))
+		for _, part := range parts {
+			verdict := (*engine.Verdict)(nil)
+			if part.Verdict != "" {
+				verdict = &engine.Verdict{Verdict: part.Verdict}
+			}
+			lines = append(lines, fmt.Sprintf("Part %d · %s", part.Index, shardStatus(part.Status, verdict)))
 		}
 		return lines
 	}

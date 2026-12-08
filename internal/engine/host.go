@@ -332,12 +332,8 @@ func hostResult(r *Run, current bool) *HostResult {
 	v.Reason, v.Diagnostic, v.Usage, v.UsageBreakdown = x.Reason, x.Diagnostic, x.Usage, x.UsageBreakdown
 	v.Generated, v.Uncovered = x.Generated, x.Uncovered
 	v.Shards = hostShards(x.Shards)
-	for i, part := range x.PartExecutions {
-		verdict := ""
-		if part.Result != nil {
-			verdict = part.Result.Verdict
-		}
-		v.Parts = append(v.Parts, HostPart{Index: i + 1, Paths: part.Paths, Status: part.Status, Verdict: verdict})
+	for _, part := range x.Parts {
+		v.Parts = append(v.Parts, HostPart{Index: part.Index, Paths: part.Paths, Status: part.Status, Verdict: part.Verdict})
 	}
 	v.Carried = append([]CarriedFinding(nil), r.HostCarried...)
 	if v.Model == "" {

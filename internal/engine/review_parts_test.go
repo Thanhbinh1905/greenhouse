@@ -111,3 +111,67 @@ func TestBudgetedPartsStopAtTwelveAndMarkRemainderUncovered(t *testing.T) {
 		t.Fatalf("uncovered = %v", uncovered)
 	}
 }
+
+func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
+	bin, repo, home := fixture(t)
+	var paths []string
+	for i := 0; i < 5; i++ {
+		path := fmt.Sprintf("deleted/bulk-%02d.log", i)
+		writeFixtureFile(t, repo, path, strings.Repeat("deleted line 0123456789 abcdefghijklmnop\n", 6500))
+		paths = append(paths, path)
+	}
+	for i := 0; i < 20; i++ {
+		path := fmt.Sprintf("docs/evidence/empty-%02d.log", i)
+		writeFixtureFile(t, repo, path, "")
+		paths = append(paths, path)
+	}
+	target := commitReviewFixture(t, repo, "add files for large deletion")
+	for _, path := range paths {
+		if err := os.Remove(filepath.Join(repo, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFixtureFile(t, repo, "small.txt", "small change\n")
+	commitReviewFixture(t, repo, "delete files including empty files")
+	diff := git(t, repo, reviewDiffArgs(target, "HEAD")...)
+	if len(diff) <= 1024*1024 {
+		t.Fatalf("fixture diff is %d bytes, want over 1 MiB", len(diff))
+	}
+	bounded, _, err := boundedReviewDiff(repo, target, strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")), paths, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if _, err := omitDiffHunks(repo, target, strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")), bounded, path, "[uncovered: hunks omitted; see Uncovered]"); err != nil {
+			t.Fatalf("could not isolate omitted path %s: %v", path, err)
+		}
+	}
+	v := prepareReviewAdmission(t, bin, repo, home, target)
+	installFake(t, home, cleanFakeReview)
+	v = mutate(t, bin, repo, home, v, "review", "large-empty-file-deletion", nil)
+	if v["outcome"] != "ok" {
+		t.Fatalf("large deletion review refused: code=%v error=%v", v["error_code"], v["error"])
+	}
+	settled := runOf(t, waitReview(t, bin, repo, home))
+	review := settled["review"].(map[string]any)
+	if review["status"] != "partial-review" && review["status"] != "clean-review" {
+		t.Fatalf("review status = %v", review["status"])
+	}
+	covered := map[string]bool{}
+	result, _ := review["result"].(map[string]any)
+	for _, path := range result["coverage"].([]any) {
+		covered[path.(string)] = true
+	}
+	for _, item := range result["uncovered"].([]any) {
+		entry := item.(map[string]any)
+		if entry["reason"] == "" {
+			t.Fatalf("untyped uncovered path: %v", entry)
+		}
+		covered[entry["path"].(string)] = true
+	}
+	for _, path := range paths {
+		if !covered[path] {
+			t.Fatalf("changed path %s is neither reviewed nor uncovered: %v", path, result)
+		}
+	}
+}

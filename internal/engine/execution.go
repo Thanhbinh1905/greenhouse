@@ -146,7 +146,7 @@ type Execution struct {
 	Finalization    bool   `json:"finalization,omitempty"`
 
 	Shards         *ShardReview `json:"shards,omitempty"`
-	Parts          [][]string   `json:"parts,omitempty"`
+	Parts          []ReviewPart `json:"parts,omitempty"`
 	Split          bool         `json:"split,omitempty"`
 	PartExecutions []*Execution `json:"part_executions,omitempty"`
 }
@@ -584,7 +584,11 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if passes == 0 {
 		passes = 1
 	}
-	x := &Execution{Parts: partPaths, Split: split, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
+	partRecords := make([]ReviewPart, len(partPaths))
+	for i, paths := range partPaths {
+		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(paths), Status: "pending"}
+	}
+	x := &Execution{Parts: partRecords, Split: split, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
 	if selected == nil && measured > allowed && len(partPaths) > 1 {
 		for _, paths := range partPaths {
 			run := *r
@@ -856,16 +860,24 @@ func executeReview(ctx context.Context, x *Execution, source *shardSource) revie
 	if len(x.PartExecutions) > 0 {
 		parts := make([]reviewOutcome, len(x.PartExecutions))
 		for i, part := range x.PartExecutions {
+			x.Parts[i].Status = "running"
 			parts[i] = executeReviewPasses(ctx, part)
 			part.Status, part.Result = parts[i].Status, parts[i].Result
 			part.Usage, part.UsageBreakdown = parts[i].Answer.Usage, parts[i].Answer.UsageBreakdown
-			if haltedReview(parts[i]) {
-				return parts[i]
+			x.Parts[i].Status = parts[i].Status
+			if parts[i].Result != nil {
+				x.Parts[i].Verdict = parts[i].Result.Verdict
 			}
 		}
-		done := aggregateShardReview(parts)
+		done := aggregateReviewParts(parts, x.AllPaths)
 		if done.Result != nil && len(x.Uncovered) > 0 {
-			done.Result.Uncovered = append(done.Result.Uncovered, x.Uncovered...)
+			for _, item := range x.Uncovered {
+				for i := range done.Result.Uncovered {
+					if done.Result.Uncovered[i].Path == item.Path {
+						done.Result.Uncovered[i] = item
+					}
+				}
+			}
 			done.Result.Verdict, done.Status = "partial", "partial-review"
 		}
 		if done.Answer.Usage.CostSource == "" && done.Answer.Usage.ModelCalls > 0 {
