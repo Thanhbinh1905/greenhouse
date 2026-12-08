@@ -79,7 +79,7 @@ The corpus in [`internal/eval/testdata/corpus`](../internal/eval/testdata/corpus
 - `noise` lists lines that must not be flagged.
 - `corpus.json` lists the cases and a revision number. Reports also record a digest of every corpus byte.
 
-After a ground-truth change, `go run ./cmd/eval rescore docs/evidence/review-eval/*/` scores the recorded findings again from their adjudication records.
+After a ground-truth change, run `go run ./cmd/eval rescore docs/evidence/review-eval/12-reasoning-restored/` to score the latest retained run from its adjudication records. Raw files for superseded runs 01-11 are available at [commit 84df141](https://github.com/Thanhbinh1905/greenhouse/tree/84df141/docs/evidence/review-eval).
 
 ### Run
 
