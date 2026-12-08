@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,5 +39,40 @@ jobs:
           args: ./...
       - run: go build ./...
       - run: go vet ./...
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set TMPDIR
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Remove runner Git LFS filters
+        run: sudo git lfs uninstall --system
       - run: go test ./...
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set TMPDIR
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Remove runner Git LFS filters
+        run: sudo git lfs uninstall --system
       - run: go test -race ./...
+
+  test:
+    if: always()
+    needs: [validate, unit, race]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CI gates to pass
+        if: ${{ ! (needs.validate.result == 'success' && needs.unit.result == 'success' && needs.race.result == 'success') }}
+        run: exit 1
