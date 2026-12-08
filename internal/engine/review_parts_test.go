@@ -130,6 +130,9 @@ func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(t228Content) != 50_888 {
+		t.Fatalf("t228 source fixture is %d bytes, want 50,888", len(t228Content))
+	}
 	writeFixtureFile(t, repo, t228Path, string(t228Content))
 	paths = append(paths, t228Path)
 	target := commitReviewFixture(t, repo, "add files for large deletion")
