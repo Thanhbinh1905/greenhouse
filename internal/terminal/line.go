@@ -414,14 +414,25 @@ func lineTerminal(h, path string) error {
 			}
 			continue
 		}
-		if op == "c" {
+		switch op {
+		case "c":
 			details = !details
-		}
-		if op == "v" {
+		case "v":
 			q.Op = "review"
-		}
-		if op == "x" {
+		case "x":
 			q.Op = "cancel"
+		case "h":
+			q.Op = "handback"
+		case "g":
+			q.Op = "pipeline"
+		case "m":
+			q.Op = "resolve-conflict"
+		case "l":
+			q.Op = "resolve-rules"
+		case "r":
+			q.Op = "rerun"
+		case "a":
+			q.Op = "cancel-auto-resume"
 		}
 		if op == "f" {
 			if !promptScan("Finding IDs as shown (separated by commas or spaces):\n> ") {
@@ -441,9 +452,6 @@ func lineTerminal(h, path string) error {
 			}
 			q.Selected = selected
 			q.Op = "repair"
-		}
-		if op == "h" {
-			q.Op = "handback"
 		}
 		if op == "d" {
 			if v.Decision == nil {
@@ -503,12 +511,6 @@ func lineTerminal(h, path string) error {
 			q.Reason = input
 			q.Op = "recover"
 		}
-		if op == "g" {
-			q.Op = "pipeline"
-		}
-		if op == "m" {
-			q.Op = "resolve-conflict"
-		}
 		if op == "p" {
 			agents := engine.SignedInAgents()
 			if len(agents) == 0 {
@@ -563,15 +565,6 @@ func lineTerminal(h, path string) error {
 				q.Target = suggestion
 			}
 			q.Op = "prepare"
-		}
-		if op == "l" {
-			q.Op = "resolve-rules"
-		}
-		if op == "r" {
-			q.Op = "rerun"
-		}
-		if op == "a" {
-			q.Op = "cancel-auto-resume"
 		}
 		if op == "s" {
 			models, modelErr := call(h, engine.Request{Version: engine.MaxVersion, Op: "models", Path: path})
