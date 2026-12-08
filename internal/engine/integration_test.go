@@ -35,6 +35,48 @@ func testWaitDeadline(t *testing.T) time.Time {
 	return time.Now().Add(30 * time.Second)
 }
 
+func stringsOf(v any) []string {
+	var out []string
+	list, _ := v.([]any)
+	for _, item := range list {
+		out = append(out, item.(string))
+	}
+	return out
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func tokenRequest(t *testing.T, bin, repo, home string, v map[string]any, version int, op, action string, fields map[string]any) map[string]any {
+	t.Helper()
+	request := map[string]any{"version": version, "op": op, "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": action}
+	for key, value := range fields {
+		request[key] = value
+	}
+	encoded, _ := json.Marshal(request)
+	return axi(t, bin, repo, home, string(encoded))
+}
+
+func waitInspect(t *testing.T, bin, repo, home string, deadline time.Time, interval time.Duration, settled func(map[string]any) bool, message string) map[string]any {
+	t.Helper()
+	var last map[string]any
+	for time.Now().Before(deadline) {
+		last = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
+		if settled(runOf(t, last)) {
+			return last
+		}
+		time.Sleep(interval)
+	}
+	t.Fatalf("%s: last=%v daemon=%s", message, last, daemonDiagnostics(home))
+	return nil
+}
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	c := exec.Command("git", append([]string{"-C", dir}, args...)...)

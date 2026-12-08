@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,18 +34,9 @@ func eventsOf(t *testing.T, v map[string]any, kind string) []map[string]any {
 }
 
 func waitStatus(t *testing.T, bin, repo, home string, want ...string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	var last map[string]any
-	for time.Now().Before(deadline) {
-		last = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if has(want, runOf(t, last)["status"].(string)) {
-			return last
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("run never reached %v: last=%v daemon=%s", want, last, daemonDiagnostics(home))
-	return nil
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 50*time.Millisecond, func(run map[string]any) bool {
+		return has(want, run["status"].(string))
+	}, fmt.Sprintf("run never reached %v", want))
 }
 
 func TestAgentArgsRejectsInvalidDisabledMCPJSON(t *testing.T) {
@@ -62,7 +54,7 @@ func TestAutoResumeWithBackoffSurvivesDaemonRestart(t *testing.T) {
 	mutate(t, bin, repo, home, v, "review", "review-rate-limit", nil)
 	v = waitStatus(t, bin, repo, home, "paused")
 	pause := pauseOf(t, v)
-	if pause["reset_at"] != nil || pause["auto_resume_at"] == nil || !strings.Contains(v["explanation"].(string), "Auto mode will resume at") || !has(strs(v["actions"]), "cancel-auto-resume") {
+	if pause["reset_at"] != nil || pause["auto_resume_at"] == nil || !strings.Contains(v["explanation"].(string), "Auto mode will resume at") || !has(stringsOf(v["actions"]), "cancel-auto-resume") {
 		t.Fatalf("unknown reset must schedule a bounded retry: %v %v", pause, v["explanation"])
 	}
 	stopDaemon(t, home)
@@ -79,14 +71,10 @@ func TestAutoResumeStopsAfterRetryLimit(t *testing.T) {
 	writeBackends(t, home, map[string]any{"auto_resume": map[string]any{"max_attempts": 1, "base_seconds": 1, "max_seconds": 1}})
 	setModes(t, root, "codex", "rate-limit")
 	mutate(t, bin, repo, home, v, "review", "review-exhaust", nil)
-	deadline := testWaitDeadline(t)
-	for time.Now().Before(deadline) {
-		v = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if runOf(t, v)["status"] == "paused" && pauseOf(t, v)["auto_resume_at"] == nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	v = waitInspect(t, bin, repo, home, testWaitDeadline(t), 100*time.Millisecond, func(run map[string]any) bool {
+		pause, _ := run["pause"].(map[string]any)
+		return run["status"] == "paused" && pause["auto_resume_at"] == nil
+	}, "automatic retries did not exhaust")
 	if !strings.Contains(v["explanation"].(string), "Automatic retries are exhausted (1 of 1)") || len(agentCalls(t, root, "codex")) != 2 || runOf(t, v)["review_used"].(float64) != 0 {
 		t.Fatalf("one automatic retry, then stay paused without budget loss: %v calls=%d", v["explanation"], len(agentCalls(t, root, "codex")))
 	}

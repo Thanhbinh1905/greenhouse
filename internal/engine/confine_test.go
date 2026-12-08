@@ -90,12 +90,7 @@ func probePorts(t *testing.T, home string) (string, string) {
 		}
 	}()
 	allowed := fixtureProviderPort(t, home)
-	return jsonText(blocked.Addr().(*net.TCPAddr).Port), jsonText(allowed)
-}
-
-func jsonText(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
+	return mustJSON(t, blocked.Addr().(*net.TCPAddr).Port), mustJSON(t, allowed)
 }
 
 func confinedFakes(t *testing.T, repo, home, probe, blocked, allowed, reviewerExtra string) {
@@ -128,7 +123,7 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':
 print(json.dumps({'type':'agent_settled','aborted':False}))
 `
 	for name, script := range map[string]string{"reviewer": reviewer, "fixer": fixer} {
-		script = strings.NewReplacer("ROOT", jsonText(root), "REPO", jsonText(repo), "PROBE", jsonText(probe), "BLOCKED", blocked, "ALLOWED", allowed, "EXTRA", reviewerExtra).Replace(script)
+		script = strings.NewReplacer("ROOT", mustJSON(t, root), "REPO", mustJSON(t, repo), "PROBE", mustJSON(t, probe), "BLOCKED", blocked, "ALLOWED", allowed, "EXTRA", reviewerExtra).Replace(script)
 		if err := os.WriteFile(filepath.Join(root, "confined-"+name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +136,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 func reprepare(t *testing.T, bin, repo, home string, v map[string]any, axiCall func(string) map[string]any) map[string]any {
 	t.Helper()
 	q := map[string]any{"version": 1, "op": "prepare", "run_id": v["run_id"], "input_id": v["input_id"], "expected": v["token"], "gate_id": "none", "action_id": "reprepare", "intent": "Review sample change", "target": runOf(t, v)["target"]}
-	v = axiCall(jsonText(q))
+	v = axiCall(mustJSON(t, q))
 	if v["outcome"] != "ok" {
 		t.Fatal(v)
 	}
@@ -193,7 +188,7 @@ func TestReviewerAndFixerRunUnderOSConfinement(t *testing.T) {
 		}
 	}
 	c := runOf(t, v)["review"].(map[string]any)["confinement"].(map[string]any)
-	if c["status"] != "degraded" || c["role"] != "reviewer" || c["mechanism"] != "landlock" || len(c["writable"].([]any)) != 3 || !strings.Contains(jsonText(c["writable"]), jsonText(probe)) || strings.Contains(jsonText(c["writable"]), jsonText(repo)) || !strings.Contains(c["network"].(string), "unrestricted outbound TCP") {
+	if c["status"] != "degraded" || c["role"] != "reviewer" || c["mechanism"] != "landlock" || len(c["writable"].([]any)) != 3 || !strings.Contains(mustJSON(t, c["writable"]), mustJSON(t, probe)) || strings.Contains(mustJSON(t, c["writable"]), mustJSON(t, repo)) || !strings.Contains(c["network"].(string), "unrestricted outbound TCP") {
 		t.Fatalf("reviewer confinement record = %v", c)
 	}
 
@@ -210,7 +205,7 @@ func TestReviewerAndFixerRunUnderOSConfinement(t *testing.T) {
 	}
 	repair := runOf(t, v)["repair"].(map[string]any)
 	fc := repair["confinement"].(map[string]any)
-	if fc["status"] != "degraded" || fc["role"] != "fixer" || !strings.Contains(jsonText(fc["writable"]), jsonText(repair["worktree"])) || strings.Contains(jsonText(fc["writable"]), jsonText(repo)) {
+	if fc["status"] != "degraded" || fc["role"] != "fixer" || !strings.Contains(mustJSON(t, fc["writable"]), mustJSON(t, repair["worktree"])) || strings.Contains(mustJSON(t, fc["writable"]), mustJSON(t, repo)) {
 		t.Fatalf("fixer confinement record = %v", fc)
 	}
 	for _, name := range []string{"review-escape", "fix-escape"} {
@@ -274,7 +269,7 @@ func axiWithoutLandlock(t *testing.T, bin, repo, home, request string) map[strin
 	t.Helper()
 	c := exec.Command(os.Args[0])
 	c.Dir = repo
-	c.Env = append(withoutEnv(os.Environ(), "GREENHOUSE_TEST_PARENT_PID"), "GREENHOUSE_TEST_WITHOUT_LANDLOCK="+jsonText([]string{bin, "axi"}), "GREENHOUSE_HOME="+home, "HOME="+filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GREENHOUSE_TEST_PROVIDER_KEY=fixture-secret", "PATH="+filepath.Join(filepath.Dir(home), "native-bin")+":"+os.Getenv("PATH"), "PI_CODING_AGENT_DIR="+filepath.Join(filepath.Dir(home), "native-agent"))
+	c.Env = append(withoutEnv(os.Environ(), "GREENHOUSE_TEST_PARENT_PID"), "GREENHOUSE_TEST_WITHOUT_LANDLOCK="+mustJSON(t, []string{bin, "axi"}), "GREENHOUSE_HOME="+home, "HOME="+filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GREENHOUSE_TEST_PROVIDER_KEY=fixture-secret", "PATH="+filepath.Join(filepath.Dir(home), "native-bin")+":"+os.Getenv("PATH"), "PI_CODING_AGENT_DIR="+filepath.Join(filepath.Dir(home), "native-agent"))
 	c.Stdin = strings.NewReader(request)
 	b, err := c.CombinedOutput()
 	if err != nil {
@@ -364,7 +359,7 @@ func TestVendorReviewersCannotWriteBackendConfig(t *testing.T) {
 			got := readProbe(t, filepath.Join(probe, c.backend+".json"))
 			review := runOf(t, v)["review"].(map[string]any)
 			conf := review["confinement"].(map[string]any)
-			if strings.Contains(jsonText(conf["writable"]), filepath.Join(root, ".claude")) {
+			if strings.Contains(mustJSON(t, conf["writable"]), filepath.Join(root, ".claude")) {
 				t.Fatalf("the real Claude config directory is writable: %v", conf)
 			}
 			if c.backend == "claude" {
@@ -382,7 +377,7 @@ func TestVendorReviewersCannotWriteBackendConfig(t *testing.T) {
 				}
 				return
 			}
-			if got["codex-config"] != "denied" || conf["status"] != "degraded" || !strings.Contains(conf["reason"].(string), "Codex") || strings.Contains(jsonText(conf["writable"]), filepath.Join(root, ".codex")) {
+			if got["codex-config"] != "denied" || conf["status"] != "degraded" || !strings.Contains(conf["reason"].(string), "Codex") || strings.Contains(mustJSON(t, conf["writable"]), filepath.Join(root, ".codex")) {
 				t.Fatalf("codex config must stay read-only and be recorded as degraded: probe %v record %v", got, conf)
 			}
 			if screen := terminalOutput(t, bin, repo, home, "q\n"); !strings.Contains(screen, "Confinement: reviewer DEGRADED") {
