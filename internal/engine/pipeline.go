@@ -96,22 +96,13 @@ type Pipeline struct {
 	Grants          []Grant           `json:"grants,omitempty"`
 }
 type stepOutcome struct {
-	Finalization bool
-	InputDigests map[string]string
-	Run, Step    string
-	URL          string
-	Stage        StageResult
-	Head         string
-	Status       string
-	Log          string
-	Result       *Verdict
-	Repair       *Repair
-	Conflict     []string
-	Failure      *BackendFailure
-	Answer       agentAnswer
-	Snapshot     string
-	Confinement  *runner.Confinement
-	Shards       *ShardReview
+	reviewOutcome
+	Run, Step string
+	URL       string
+	Stage     StageResult
+	Head      string
+	Repair    *Repair
+	Conflict  []string
 }
 
 var pipelineStages = []string{"intent", "sync", "review", "test", "docs", "lint", "push", "pr", "ci"}
@@ -706,7 +697,7 @@ func changedPaths(r *Run) ([]string, error) {
 		return nil, e
 	}
 	var names []string
-	for _, name := range strings.Split(string(b), "\x00") {
+	for _, name := range nulSeparatedNames(b) {
 		if name != "" {
 			names = append(names, name)
 		}
@@ -719,7 +710,7 @@ const gateFixerPrompt = "You are a fresh gate fixer, not the independent reviewe
 func admitGateRepair(r *Run, st *StageResult, actor string, selected []Finding) error {
 	p := r.Pipeline
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, e := admitFixer(settings.FixerBackend, settings.FixerModel)
+	cfg, e := trustedFixerFor(settings.FixerBackend, settings.FixerModel)
 	if e != nil {
 		return e
 	}
@@ -1354,7 +1345,7 @@ func withWriterLock(source repository.Identity, fn func() error) error {
 func unmergedPaths(dir string) []string {
 	b, _ := repository.Read(dir, "diff", "--name-only", "--diff-filter=U", "-z")
 	var names []string
-	for _, name := range strings.Split(string(b), "\x00") {
+	for _, name := range nulSeparatedNames(b) {
 		if name != "" {
 			names = append(names, name)
 		}

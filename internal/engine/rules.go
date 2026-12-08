@@ -88,14 +88,8 @@ func parsePack(b []byte) (*RulePack, error) {
 		}
 	}
 	var p RulePack
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil {
+	if err := decodeStrict(b, &p); err != nil {
 		return nil, err
-	}
-	var extra any
-	if d.Decode(&extra) != io.EOF {
-		return nil, errors.New("trailing JSON")
 	}
 	if p.Version > 1 {
 		return nil, fmt.Errorf("rule pack schema version %d is newer than this Greenhouse supports (1); upgrade Greenhouse", p.Version)
