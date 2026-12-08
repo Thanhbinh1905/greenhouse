@@ -675,6 +675,7 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 	var uncovered []UncoveredPath
 	for _, windowsOnly := range []bool{false, true} {
 		files, uncovered = []reviewFile{}, nil
+		total := 0
 		for _, entry := range strings.Split(string(listing), "\x00") {
 			meta, path, ok := strings.Cut(entry, "\t")
 			fields := strings.Fields(meta)
@@ -713,8 +714,14 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 				continue
 			}
 			files = append(files, reviewFile{path, lines})
+			total += len(lines)
+			if total > reviewFilesLimit && !windowsOnly {
+				break
+			}
 		}
-		return files, uncovered, nil
+		if total <= reviewFilesLimit || windowsOnly {
+			return files, uncovered, nil
+		}
 	}
 	return files, uncovered, nil
 }

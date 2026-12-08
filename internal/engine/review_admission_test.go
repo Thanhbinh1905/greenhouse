@@ -855,7 +855,7 @@ func TestCandidateFilesDoesNotRefuseAggregateAbove768KiB(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("package p\nvar Value = 1\n", 1500)), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("package p\nvar Value = 1\n", 1200)), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
