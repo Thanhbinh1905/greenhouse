@@ -34,7 +34,7 @@ env = dict(os.environ, TERM="dumb", HOME=str(root), GREENHOUSE_HOME=str(root / "
            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
 native_bin = root / "native-bin"
 native_bin.mkdir()
-(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\nwith open(os.path.join(state,role+'.json')) as f: target=json.load(f)['executable']\nos.execv(target,[target]+sys.argv[1:])\n")
+(native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nif '--list-models' in sys.argv:\n print('provider model')\n print('native default')\n sys.exit(0)\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\ntry:\n with open(os.path.join(state,role+'.json')) as f: config=json.load(f)\n target,configured=config['executable'],config.get('model','')\nexcept FileNotFoundError:\n target,configured=None,''\nif target and '--model' in sys.argv and sys.argv[sys.argv.index('--model')+1] == configured:\n os.execv(target,[target]+sys.argv[1:])\nb=json.JSONDecoder().raw_decode(sys.stdin.read())[0]\nf={'id':'fixture','priority':'P2','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Fixture finding','action':'Inspect fixture','rule':'','head':b['Head']}\nfindings=[f] if '--model' in sys.argv else []\nif '--model' in sys.argv:\n requested=sys.argv[sys.argv.index('--model')+1]\n provider,model=requested.split('/',1) if '/' in requested else ('native',requested)\nelse:\n provider,model='native','default'\nv={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}\nprint(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))\nprint(json.dumps({'type':'agent_settled','aborted':False}))\n")
 (native_bin / "pi").chmod(0o700)
 env["PATH"] = f"{native_bin}:{env['PATH']}"
 state_dir = root / "state"
@@ -89,14 +89,28 @@ forge = ThreadingHTTPServer(("127.0.0.1", 0), ForgeHandler)
 threading.Thread(target=forge.serve_forever, daemon=True).start()
 env["GREENHOUSE_GITHUB_API"] = f"http://127.0.0.1:{forge.server_port}"
 for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c",
-             "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+             "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"],
+             ["switch", "-c", "feature"]]:
     subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+(repo / "sample.txt").write_text("initial sample\n")
+subprocess.run(["git", "add", "sample.txt"], cwd=repo, env=env, check=True, capture_output=True)
+subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-m", "feature base"], cwd=repo, env=env, check=True, capture_output=True)
 
 
 def axi():
     result = subprocess.run([binary, "axi"], input='{"version":1,"op":"attach"}',
                             text=True, capture_output=True, env=env, cwd=repo, check=True)
     return json.loads(result.stdout)
+
+
+def settle(timeout=30):
+    deadline = time.monotonic() + timeout
+    state = axi()
+    while time.monotonic() < deadline and state["run"]["status"] in {"running", "writing", "cancelling"}:
+        time.sleep(0.05)
+        state = axi()
+    return state
 
 
 def session(width, commands, label=""):
@@ -125,6 +139,13 @@ def session(width, commands, label=""):
 
     try:
         until_prompt()
+        if commands != ["q"]:
+            state = settle(20)
+            status = state["run"]["status"]
+            assert status not in {"running", "writing", "cancelling"}, status
+            while f"| {status} Candidate:" not in " ".join(captured.decode().split("\x1b[2J\x1b[H")[-1].split()):
+                until_prompt()
+        initial_run_id = axi()["run_id"] if commands[:2] == ["n", "new"] else ""
         for command in commands:
             if command == ":commit":
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -134,6 +155,9 @@ def session(width, commands, label=""):
             os.write(master, command.encode() + b"\n")
             if command != "q":
                 until_prompt()
+            if command == "new" and initial_run_id:
+                state = axi()
+                assert state["run_id"] != initial_run_id and state["run"]["status"] == "unconfigured", state["run"]
         child.wait(timeout=10)
         assert child.returncode == 0
     finally:
@@ -180,7 +204,8 @@ if open("sample.txt").read()!="repaired\\n":
     v["findings"]=[{"id":"x","priority":"P1","origin":"correctness","file":"sample.txt","start":1,"end":1,"explanation":"Sample text is wrong","action":"Rewrite it","rule":"","head":b["Head"]}]
 if b.get("Responses"):
     v["resolutions"]=[{"finding":r["finding"],"check":"confirmed","reason":"the line now reads repaired"} for r in b["Responses"]]
-provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
+requested=sys.argv[sys.argv.index('--model')+1]
+provider,model=requested.split('/',1) if '/' in requested else ('native',requested)
 print(json.dumps({"type":"message_end","message":{"role":"assistant","provider":provider,"model":model,"stopReason":"stop","content":[{"type":"text","text":json.dumps(v)}]}}))
 print(json.dumps({"type":"agent_settled","aborted":False}))
 ''')
@@ -201,13 +226,13 @@ print(json.dumps({"type":"agent_settled","aborted":False}))
     for width in [56, 80, 100]:
         repo = root / f"responses-{width}"
         repo.mkdir()
-        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"], ["switch", "-c", "feature"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
         target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
         (repo / "sample.txt").write_text("candidate\n")
         for args in [["add", "sample.txt"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-        session(width, ["s", "auto full 6", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
+        session(width, ["n", "new", "s", "auto full 6", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and axi()["run"]["status"] in ("running", "cancelling"):
             time.sleep(0.05)
@@ -230,8 +255,18 @@ try:
         resolution_flows(sys.argv[4:5] != ["before"])
         print(f"PASS: 56-, 80- and 100-column PTY resolution responses, snapshot and confinement; fixture {root}")
         sys.exit(0)
-    narrow = session(56, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "q"])
+    session(56, ["q"], "-auto-run")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and axi()["run"]["status"] == "running":
+        time.sleep(0.02)
+    auto_run = axi()["run"]
+    assert auto_run["status"] == "clean-review" and auto_run["review_used"] == 1, auto_run
+    narrow = session(56, ["n", "new", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "p", "", "Inspect committed sample", "", "l", "c", "v", "q"])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and axi()["run"]["status"] == "running":
+        time.sleep(0.02)
     state = axi()
+    assert state["run"]["status"] == "outstanding-findings" and state["run"]["review_used"] == 1, state["run"]
     assert state["run"]["configs"][-1]["settings"]["mode"] == "ask"
     assert state["defaults"]["mode"] == "auto"
     assert state["run"]["configs"][-1]["settings"]["rules"] == ["unslop"]
@@ -297,13 +332,15 @@ with open("sample.txt", "w") as f: f.write("repaired\\n")
     findings = session(56, ["i", "q"], "-findings")
     assert "Fixture finding" in findings and "one-pass" in findings
     assert reviewed["run"]["review_used"] == 1
-    finding_id = reviewed["run"]["findings"][0]["id"]
+    candidate_head = reviewed["run"]["review"]["source"]["head"]
+    finding_id = next(finding["id"] for finding in reviewed["run"]["findings"]
+                      if finding["head"] == candidate_head)
     (repo / "dirty-user-file").write_text("preserve")
     repair_flow = session(56, ["f", finding_id, "i", "q"], "-repair")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and axi()["run"]["status"] == "writing": time.sleep(0.02)
     fixed = axi()
-    assert fixed["run"]["status"] == "fixed-not-independently-rereviewed", fixed
+    assert fixed["run"]["status"] == "fixed-not-independently-rereviewed", (fixed["run"]["status"], repair_flow)
     repair = fixed["run"]["repair"]
     assert repair["checks"][0]["status"] == "passed" and repair["head"]
     repair_result = session(100, ["i", "q"], "-repair-result")
@@ -338,7 +375,8 @@ if mode=="findings":
     v["findings"]=[{"id":"x","priority":"P1","origin":"correctness","file":"sample.txt","start":1,"end":1,"explanation":"Repaired sample still wrong","action":"Fix it","rule":"","head":b["Head"]}]
 if resolutions:
     v["resolutions"]=resolutions
-provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
+requested=sys.argv[sys.argv.index('--model')+1]
+provider,model=requested.split('/',1) if '/' in requested else ('native',requested)
 print(json.dumps({"type":"message_end","message":{"role":"assistant","provider":provider,"model":model,"stopReason":"stop","content":[{"type":"text","text":json.dumps(v)}]}}))
 print(json.dumps({"type":"agent_settled","aborted":False}))
 ''')
@@ -373,7 +411,7 @@ open("sample.txt","w").write("repaired\\n")
         global repo
         repo = root / name
         repo.mkdir()
-        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"], ["switch", "-c", "feature"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
         bare = root / f"{name}.git"
@@ -386,12 +424,6 @@ open("sample.txt","w").write("repaired\\n")
         plan_file.write_text(json.dumps(dict(plan, version=2, budget_unit="rounds", name="Test", email="test@example.invalid", remote=str(bare), github_owner="acme", github_repo="garden", pull_base="main", required_checks=["fixture-ci"])))
         plan_file.chmod(0o600)
         return base
-
-    def settle():
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and axi()["run"]["status"] in ("running", "cancelling"):
-            time.sleep(0.05)
-        return axi()
 
     markers = {"passed": "[pass]", "repaired-unreviewed": "[REPAIRED, NOT REVIEWED]", "failed": "[FAIL]",
                "not-applicable": "[n/a]", "needs-decision": "[DECISION]", "pending": "[ ]", "unsupported": "[unsupported]", "unconfigured": "[UNCONFIGURED]",
@@ -415,7 +447,7 @@ open("sample.txt","w").write("repaired\\n")
         target = full_repo(name, dict(commands, **extra))
         width = widths[name]
         limit = 3 if name == "full-unreviewed" else 6
-        session(width, ["s", f"auto full {limit}", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", f"auto full {limit}", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         state = settle()
         other = 100 if width == 56 else 56
         text = session(width, ["i", "q"], f"-{name}-result")
@@ -459,7 +491,7 @@ open("sample.txt","w").write("repaired\\n")
         if cleans:
             (root / "fix-cleans").write_text("1")
         target = full_repo(name, commands)
-        session(width, ["s", settings, "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", settings, "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         parked = settle()
         decision = parked["decision"]
         asked = session(width, ["i", "q"], f"-{name}-decision")
@@ -516,7 +548,7 @@ open("sample.txt","w").write("repaired\\n")
     for width in [56, 80, 100]:
         target = full_repo(f"paused-{width}", commands)
         (root / "codex-modes").write_text("quota")
-        session(width, ["s", "auto one-pass 4", "codex", "gpt-5.6-luna", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
+        session(width, ["n", "new", "s", "auto one-pass 4", "codex", "gpt-5.6-luna", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
         paused = settle()
         assert paused["run"]["status"] == "paused" and paused["run"]["review_used"] == 0, paused["run"]
         sentence = paused["explanation"]
