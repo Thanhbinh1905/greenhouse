@@ -19,7 +19,6 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	coverage := map[string]bool{}
 	findings := []Finding{}
 	var uncovered []UncoveredPath
-	inconclusive := 0
 	for _, pass := range passes {
 		merged.InputDigests = mergeInputDigests(merged.InputDigests, pass.InputDigests)
 		merged.Answer.Usage = addUsage(merged.Answer.Usage, pass.Answer.Usage)
@@ -39,16 +38,15 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 		if pass.Result == nil {
 			continue
 		}
+		if pass.Status == "inconclusive" || pass.Result.Verdict == "inconclusive" {
+			continue
+		}
 		if merged.Result == nil {
 			merged.Result = &Verdict{Head: pass.Result.Head, Findings: []Finding{}, ReportedProvider: pass.Result.ReportedProvider, ReportedModel: pass.Result.ReportedModel}
 		}
 		mergeVerdictRecords(merged.Result, pass.Result)
-		if pass.Result.Verdict == "inconclusive" {
-			inconclusive++
-		} else {
-			for _, path := range pass.Result.Coverage {
-				coverage[path] = true
-			}
+		for _, path := range pass.Result.Coverage {
+			coverage[path] = true
 		}
 		uncovered = append(uncovered, pass.Result.Uncovered...)
 		for _, finding := range pass.Result.Findings {
@@ -84,8 +82,6 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	switch {
 	case len(findings) > 0:
 		merged.Status, merged.Result.Verdict = "outstanding-findings", "findings"
-	case inconclusive == len(passes):
-		merged.Status, merged.Result.Verdict = "inconclusive", "inconclusive"
 	case len(merged.Result.Uncovered) > 0:
 		merged.Status, merged.Result.Verdict = "partial-review", "partial"
 	default:

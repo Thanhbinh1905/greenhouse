@@ -102,6 +102,15 @@ func TestReviewPartsCheckpointProgressWhileReviewRuns(t *testing.T) {
 	}
 }
 
+func TestInconclusivePartDoesNotExposeAggregateVerdict(t *testing.T) {
+	clean := reviewOutcome{Status: "clean-review", Result: &Verdict{Head: "head", Verdict: "clean", Coverage: []string{"a.go"}, Findings: []Finding{}}}
+	inconclusive := reviewOutcome{Status: "inconclusive", Result: &Verdict{Head: "head", Verdict: "partial", Coverage: []string{}, Findings: []Finding{}}, Answer: agentAnswer{Reason: "backend_timeout"}}
+	got := aggregateReviewParts([]reviewOutcome{clean, inconclusive}, []string{"a.go", "b.go"})
+	if got.Status != "inconclusive" || got.Result != nil || got.Answer.Reason != "backend_timeout" {
+		t.Fatalf("aggregate = %+v; want inconclusive with no verdict", got)
+	}
+}
+
 func TestBudgetedPartsCoverLargeReviewThroughHost(t *testing.T) {
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))

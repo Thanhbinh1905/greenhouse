@@ -468,7 +468,7 @@ func aggregateReviewParts(parts []reviewOutcome, paths []string) reviewOutcome {
 	case blocking:
 		done.Status, done.Result.Verdict = "outstanding-findings", "findings"
 	case inconclusive != nil:
-		done.Status, done.Result.Verdict = "inconclusive", "partial"
+		done.Status, done.Result = "inconclusive", nil
 		done.Answer.Reason, done.Answer.Diagnostic = inconclusive.Answer.Reason, inconclusive.Answer.Diagnostic
 	case len(done.Result.Uncovered) > 0 || partial:
 		done.Status, done.Result.Verdict = "partial-review", "partial"
