@@ -246,24 +246,14 @@ sys.exit(p.returncode)
 }
 
 func waitProbed(t *testing.T, bin, repo, home string) map[string]any {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		v := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if rec, ok := runOf(t, v)["recovery"].(map[string]any); ok && rec["probed_at"] != nil && len(rec["options"].([]any)) > 1 {
-			return v
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("recovery evidence was not probed")
-	return nil
+	return waitInspect(t, bin, repo, home, time.Now().Add(15*time.Second), 20*time.Millisecond, func(run map[string]any) bool {
+		rec, ok := run["recovery"].(map[string]any)
+		return ok && rec["probed_at"] != nil && len(rec["options"].([]any)) > 1
+	}, "recovery evidence was not probed")
 }
 
 func recoverRequest(t *testing.T, bin, repo, home string, v map[string]any, choice, action string) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 1, "op": "recover", "run_id": v["run_id"], "input_id": v["input_id"], "gate_id": v["gate_id"], "expected": v["token"], "action_id": action, "choice": choice, "reason": "test recovery"}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 1, "recover", action, map[string]any{"choice": choice, "reason": "test recovery"})
 }
 
 func quotePython(s string) string { return "'" + strings.ReplaceAll(s, "'", "\\'") + "'" }

@@ -159,15 +159,6 @@ func TestGitlinkReview(t *testing.T) {
 	}
 }
 
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	b, e := json.Marshal(v)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return string(b)
-}
-
 func TestVerdictFromKeepsFindingsOverlappingChangedHunks(t *testing.T) {
 	diff := "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -2,3 +2,3 @@\n context\n-old\n+new\n context\n@@ -10,3 +10,3 @@\n context\n-old\n+new\n context\n"
 	x := &Execution{Rules: InputIdentity{Candidate: "candidate"}, Paths: []string{"sample.txt"}, Diff: diff, Config: ReviewerConfig{Backend: "pi", Model: "fixture/model"}}

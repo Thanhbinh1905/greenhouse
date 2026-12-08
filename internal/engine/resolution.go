@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"strings"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
@@ -79,9 +77,7 @@ func parseResponseItems(text string, x *Repair, host bool) ([]ResolutionResponse
 			return nil, errors.New("unknown resolution response fields")
 		}
 		var r ResolutionResponse
-		d := json.NewDecoder(strings.NewReader(string(item)))
-		d.DisallowUnknownFields()
-		if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF {
+		if decodeStrict(item, &r) != nil {
 			return nil, errors.New("malformed resolution response")
 		}
 		switch {
@@ -117,7 +113,7 @@ func fixedResponsesEdited(x *Repair) error {
 		return err
 	}
 	edited := map[string]bool{}
-	for _, name := range strings.Split(string(out), "\x00") {
+	for _, name := range nulSeparatedNames(out) {
 		edited[name] = true
 	}
 	files := map[string]string{}

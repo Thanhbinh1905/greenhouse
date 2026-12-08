@@ -40,7 +40,7 @@ const (
 
 func TreeListing(worktree, commit string) ([]byte, []treeEntry, error) {
 	c := exec.Command("git", "-C", worktree, "ls-tree", "-r", "-z", "-l", "--full-tree", commit)
-	c.Env = gitEnv()
+	c.Env = GitEnv()
 	out := runner.NewBuffer(64 << 20)
 	c.Stdout = out
 	if err := c.Run(); err != nil || out.Exceeded() {
@@ -63,16 +63,6 @@ func TreeListing(worktree, commit string) ([]byte, []treeEntry, error) {
 		entries = append(entries, e)
 	}
 	return out.Bytes(), entries, nil
-}
-
-func gitEnv() []string {
-	var env []string
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			env = append(env, v)
-		}
-	}
-	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
 }
 
 func SnapshotOf(worktree, commit string) (*TreeSnapshot, error) {
@@ -114,7 +104,7 @@ func materializeWithOpen(worktree string, s *TreeSnapshot, root string, openFile
 		return err
 	}
 	c := exec.Command("git", "-C", worktree, "cat-file", "--batch")
-	c.Env = gitEnv()
+	c.Env = GitEnv()
 	stdin, err := c.StdinPipe()
 	if err != nil {
 		return err

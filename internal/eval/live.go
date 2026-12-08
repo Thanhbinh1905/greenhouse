@@ -648,6 +648,44 @@ func redactTree(dir string) error {
 	})
 }
 
+func aggregateRun[T any](records []T, fields func(T) (string, float64, int64)) ([]string, float64, LatencyStats) {
+	cases := make([]string, 0, len(records))
+	var cost float64
+	var latency LatencyStats
+	for _, record := range records {
+		id, price, duration := fields(record)
+		cases = append(cases, id)
+		cost += price
+		latency.Total += duration
+		latency.Max = max(latency.Max, duration)
+	}
+	if len(records) > 0 {
+		latency.Mean = latency.Total / int64(len(records))
+	}
+	return cases, cost, latency
+}
+
+func runParallel[T any](parallel, count int, run func(int) T) []T {
+	results := make([]T, count)
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < parallel; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				results[i] = run(i)
+			}
+		}()
+	}
+	for i := range count {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	return results
+}
+
 func runLive(o runOptions) (*Report, error) {
 	if o.BaseURL != "" {
 		return nil, errors.New("configure evaluation routing in native agent settings; -base-url is retired")
@@ -697,39 +735,18 @@ func runLive(o runOptions) (*Report, error) {
 		return nil, err
 	}
 	r := &Report{Config: RunConfig{Split: split, Label: o.Label, Started: time.Now().UTC(), Model: o.Model, Backend: backend, PiVersion: piVersion, BaseURL: o.BaseURL, GreenhouseVersion: version, GoVersion: runtime.Version(), CorpusVersion: c.Version, CorpusRevision: c.Revision, CorpusDigest: c.Digest, ScoredRevision: c.Revision, ScoredDigest: c.Digest, Parallel: o.Parallel, ReviewPasses: o.Passes, ReviewShards: o.ReviewShards, MaxSpan: maxSpan, BarHighRecall: barHighRecall}}
-	records := make([]CaseRecord, len(cases))
 	secrets := secretValues()
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for w := 0; w < o.Parallel; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				k := cases[i]
-				records[i] = runCase(o, bin, shimBin, filepath.Join(work, fmt.Sprintf("h%02d", i)), k, filepath.Join(o.Out, "cases", k.ID))
-				redactRecord(&records[i], secrets)
-				fmt.Fprintf(os.Stderr, "%s: %s detected=%d/%d false_positives=%d %dms\n", k.ID, records[i].Status, records[i].Score.Detected, records[i].Score.Expected, records[i].Score.FalsePositives, records[i].LatencyMillis)
-			}
-		}()
-	}
-	for i := range cases {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
+	records := runParallel(o.Parallel, len(cases), func(i int) CaseRecord {
+		k := cases[i]
+		rec := runCase(o, bin, shimBin, filepath.Join(work, fmt.Sprintf("h%02d", i)), k, filepath.Join(o.Out, "cases", k.ID))
+		redactRecord(&rec, secrets)
+		fmt.Fprintf(os.Stderr, "%s: %s detected=%d/%d false_positives=%d %dms\n", k.ID, rec.Status, rec.Score.Detected, rec.Score.Expected, rec.Score.FalsePositives, rec.LatencyMillis)
+		return rec
+	})
 	r.Config.Finished = time.Now().UTC()
-	for _, rec := range records {
-		r.Config.Cases = append(r.Config.Cases, rec.ID)
-		r.CostUSD += rec.Usage.CostUSD
-		r.LatencyMillis.Total += rec.LatencyMillis
-		if rec.LatencyMillis > r.LatencyMillis.Max {
-			r.LatencyMillis.Max = rec.LatencyMillis
-		}
-	}
-	if len(records) > 0 {
-		r.LatencyMillis.Mean = r.LatencyMillis.Total / int64(len(records))
-	}
+	r.Config.Cases, r.CostUSD, r.LatencyMillis = aggregateRun(records, func(rec CaseRecord) (string, float64, int64) {
+		return rec.ID, rec.Usage.CostUSD, rec.LatencyMillis
+	})
 	r.Cases = records
 	r.Summary = summarizeRecords(records)
 	if o.JudgeModel != "" {
