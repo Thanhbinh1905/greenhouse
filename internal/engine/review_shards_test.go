@@ -203,12 +203,10 @@ func TestShardingIsDisabledByDefaultThroughDaemon(t *testing.T) {
 }
 
 func TestShardedReviewThroughDaemon(t *testing.T) {
-	t.Parallel()
 	shardCalls := []string{"plan", "shard:Alpha alpha/a1.txt,alpha/a2.txt", "shard:Beta beta/b1.txt,beta/b2.txt", "shard:Gamma gamma/g1.txt"}
 	wantCalls := append([]string{"boundary alpha/a1.txt,alpha/a2.txt,beta/b1.txt,beta/b2.txt,gamma/g1.txt"}, shardCalls...)
 
 	t.Run("all parts clean", func(t *testing.T) {
-		t.Parallel()
 		run, calls, _ := shardFixture(t, "clean")
 		if !slices.Equal(calls, wantCalls) {
 			t.Fatalf("calls = %q, want %q", calls, wantCalls)
@@ -243,7 +241,6 @@ func TestShardedReviewThroughDaemon(t *testing.T) {
 	})
 
 	t.Run("one blocking shard", func(t *testing.T) {
-		t.Parallel()
 		run, calls, _ := shardFixture(t, "finding")
 		want := append(slices.Clone(wantCalls), "confirm:shard:Beta beta/b1.txt,beta/b2.txt")
 		slices.Sort(want)
@@ -265,7 +262,6 @@ func TestShardedReviewThroughDaemon(t *testing.T) {
 	})
 
 	t.Run("inconclusive shard skips boundary", func(t *testing.T) {
-		t.Parallel()
 		run, calls, _ := shardFixture(t, "inconclusive")
 		if statuses := shardStatuses(t, shardsOf(t, run)); statuses["Gamma"] != "inconclusive" {
 			t.Fatalf("Gamma status = %q, want inconclusive", statuses["Gamma"])
@@ -279,7 +275,6 @@ func TestShardedReviewThroughDaemon(t *testing.T) {
 	})
 
 	t.Run("invalid plan falls back to one shard", func(t *testing.T) {
-		t.Parallel()
 		run, calls, _ := shardFixture(t, "clean invalid")
 		want := []string{"plan", "whole alpha/a1.txt,alpha/a2.txt,beta/b1.txt,beta/b2.txt,gamma/g1.txt"}
 		if !slices.Equal(calls, want) {

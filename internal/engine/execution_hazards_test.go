@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
+	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
 func TestReviewMovementAndUnknownRestart(t *testing.T) {
@@ -122,6 +124,45 @@ func TestReviewMovementAndUnknownRestart(t *testing.T) {
 		})
 	}
 }
+func TestLargeReviewBecomesStaleAfterSourceMovement(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	for i := 0; i < 42; i++ {
+		writeFixtureFile(t, repo, fmt.Sprintf("large-%02d.go", i), strings.Repeat(fmt.Sprintf("package p // path %d\n", i), 220))
+	}
+	commitReviewFixture(t, repo, "large candidate")
+	v := prepareReviewAdmission(t, bin, repo, home, target)
+	installFake(t, home, "with open(root+'/cwd','w') as f: f.write(os.getcwd())\nwhile not os.path.exists(root+'/release'): time.sleep(0.01)\nwith open(root+'/released','w') as f: f.write('released')")
+	mutate(t, bin, repo, home, v, "review", "large-stale-review", nil)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if b, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "cwd")); len(b) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("large review executor did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "move source during review")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(home), "release"), []byte("release"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settled := waitReview(t, bin, repo, home)
+	if runOf(t, settled)["status"] != "stale" {
+		t.Fatalf("large review accepted after source movement: %+v", runOf(t, settled))
+	}
+}
+
+func TestReviewDetachedOutputIsDiagnosed(t *testing.T) {
+	x := &Execution{Config: ReviewerConfig{Backend: BackendPi}}
+	out, stderr := runner.NewBuffer(1024), runner.NewBuffer(1024)
+	got := reviewFrom(x, 253, out, stderr, runner.ErrDetachedOutput, nil)
+	if got.Answer.Reason != "detached_output" || !strings.Contains(got.Answer.Diagnostic, "descendant kept the output open") || !strings.Contains(got.Log, "exit=253") {
+		t.Fatalf("detached output diagnosis: %+v", got)
+	}
+}
+
 func TestRequiredRulesAndBudgetRefuseDispatch(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)

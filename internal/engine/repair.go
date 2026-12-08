@@ -277,6 +277,7 @@ func admitRepair(s *Store, r *Run, q Request) error {
 	x.InputDigest = runner.BytesDigest(x.Input)
 	r.Repair = x
 	r.RepairUsed++
+	r.SettledAt = ""
 	r.Status = "writing"
 	setRunStage(r, "selected-repair")
 	r.Token = opaque()

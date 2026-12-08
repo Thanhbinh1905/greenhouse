@@ -41,7 +41,7 @@ Protocol and configuration versions follow the [compatibility policy](compatibil
 - A directory-sync failure can leave an uncertain commit. Inspect after restart instead of inventing another mutation.
 - Back up the state directory while the daemon is stopped.
 - The store keeps the active run of each worktree. On each save, finished runs and all action receipts move to `history/runs/` and `history/receipts/`. Each kind keeps at most 128 files or 64 MiB; the oldest files beyond that are deleted. A request for a pruned run fails with `historical data may have been pruned`.
-- Storage also grows with events, snapshots and executor records, which are not compacted.
+- Storage also grows with events and snapshots, which are not compacted. Executor records, stage logs and transcripts for durably settled runs are removed after 30 days. Cleanup runs at daemon startup and every 24 hours. Runs that are active, paused, awaiting a decision, or recovery-required are retained. A durable retention index keeps eligibility evidence across run-history pruning; it does not change verdict or run-history retention.
 
 ## Execution and cancellation
 
@@ -83,8 +83,8 @@ Before writing, Greenhouse redacts:
 
 A run's log stops at 4 MiB with an omission marker.
 
-AXI `transcript` returns the whole log of the current run, or of `run_id`, and the last 16 KiB of each stage log in `steps`. In the terminal, `o` shows the last 40 lines of the transcript and of each stage log.
+AXI `transcript` returns the whole log of the current run, or of `run_id`, and the last 16 KiB of each stage log in `steps`. In the terminal, `o` shows the last 40 lines of the transcript and of each stage log. Expired or missing files read as empty output; verdicts, findings and run metadata remain under the existing state retention policy.
 
 ## Stage logs
 
-Each stage's redacted output goes to `logs/<run-id>/<step>.log` in the state directory, with mode 0600 and at most 4 MiB per step. The steps are `review`, `repair`, `sync`, `test`, `docs`, `lint`, `push`, `pr` and `ci`. AXI `logs` reads a whole step log; see [read output through Greenhouse](worker-contract-v1.md#read-output-through-greenhouse).
+Each stage's redacted output goes to `logs/<run-id>/<step>.log` in the state directory, with mode 0600 and at most 4 MiB per step. The steps are `review`, `repair`, `sync`, `test`, `docs`, `lint`, `push`, `pr` and `ci`. AXI `logs` reads a whole step log; see [read output through Greenhouse](worker-contract-v1.md#read-output-through-greenhouse). Cleanup only removes recognized regular files for eligible runs and complete, reaped executor records. Pre-upgrade review runs need a terminal run status, terminal review status, a start time and a positive recorded wall duration. Pre-upgrade pipeline executor files without a persisted execution identifier remain. Cleanup preserves ambiguous records and unknown files.
