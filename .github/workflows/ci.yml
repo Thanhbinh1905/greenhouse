@@ -40,7 +40,7 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
 
-  test:
+  unit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,3 +67,12 @@ jobs:
       - name: Remove runner Git LFS filters
         run: sudo git lfs uninstall --system
       - run: go test -race ./...
+
+  test:
+    if: always()
+    needs: [validate, unit, race]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CI gates to pass
+        if: ${{ ! (needs.validate.result == 'success' && needs.unit.result == 'success' && needs.race.result == 'success') }}
+        run: exit 1
