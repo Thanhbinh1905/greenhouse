@@ -60,13 +60,7 @@ Greenhouse does not stash, reset, rebase, force-update, push or discard source w
 
 ## Stop the daemon
 
-Run `greenhouse stop` to stop the daemon for the current `GREENHOUSE_HOME`.
-
-- It refuses while work is running. Let the work settle and retry.
-- It reports when no daemon is running.
-- For older daemons, it refuses and gives [manual shutdown instructions](compatibility.md#negotiation). It never signals the process.
-
-SIGTERM handling stays available. A client exit does not shut down the daemon. Send SIGTERM only after daemon work settles. SIGTERM does not drain running executors; an interrupted daemon run requires explicit recovery after restart.
+See [the embedding contract](embedding.md#stop-the-daemon) for the stop command and shutdown behavior.
 
 ## Transcript logs
 

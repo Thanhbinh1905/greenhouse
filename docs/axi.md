@@ -39,32 +39,7 @@ New runs include `run.started_at` and `run.stage_started_at`, using RFC 3339 tim
 
 ## Mutations
 
-Copy `run_id`, `input_id`, `gate_id` and `token` from a response into the mutation. Send `token` as `expected`:
-
-```json
-{
-  "version": 1,
-  "op": "apply",
-  "run_id": "from response",
-  "input_id": "from response",
-  "gate_id": "none",
-  "expected": "from response token",
-  "action_id": "a unique stable client action ID",
-  "reason": "increase the run limit",
-  "settings": {
-    "mode": "ask",
-    "preset": "one-pass",
-    "limit": 6,
-    "rules": ["unslop", "no-comments"],
-    "reviewer_backend": "pi",
-    "reviewer_model": "openai/gpt-5.6-luna",
-    "fixer_backend": "pi",
-    "fixer_model": "openai/gpt-5.6-luna",
-    "executor_timeout": "45m",
-    "auto_resume": "on"
-  }
-}
-```
+Copy `run_id`, `input_id`, `gate_id` and `token` from a response into each mutation. Send `token` as `expected`. See [the worker contract](worker-contract-v1.md) for complete request examples.
 
 Every mutation except `trust` and `migrate` uses the same run, input, gate, token and action fields. `trust` and `migrate` need `action_id` and a `reason`; `trust` also needs the `digest` it trusts.
 

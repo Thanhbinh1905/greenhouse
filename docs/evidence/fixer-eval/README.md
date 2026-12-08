@@ -52,4 +52,4 @@ OPENAI_API_KEY=... go run ./cmd/eval fix-run -base-url http://127.0.0.1:8317/v1 
   -label "what changed" -out docs/evidence/fixer-eval/NN-name
 ```
 
-`input.json` in each case directory holds the exact bytes Greenhouse delivered to the fixer, and `argv.json` the exact arguments. Stored `events.jsonl` files exclude Pi's `message_update` streaming deltas.
+`input.json` in each case directory holds the exact bytes Greenhouse delivered to the fixer, and `argv.json` the exact arguments. Stored `events.jsonl` files exclude Pi's `message_update` streaming deltas. Raw files for superseded runs are archived at commit [`84df141`](https://github.com/Thanhbinh1905/greenhouse/tree/84df141/docs/evidence/fixer-eval), including runs [01-02](https://github.com/Thanhbinh1905/greenhouse/tree/84df141/docs/evidence/fixer-eval/01-baseline) and [03-04](https://github.com/Thanhbinh1905/greenhouse/tree/84df141/docs/evidence/fixer-eval/03-scope-contract-repeat).
