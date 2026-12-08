@@ -125,6 +125,13 @@ func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
 		writeFixtureFile(t, repo, path, "")
 		paths = append(paths, path)
 	}
+	const t228Path = "docs/evidence/fixer-eval/03-scope-contract-repeat/cases/fix-needless-comments/events.jsonl"
+	t228Content, err := os.ReadFile(filepath.Join("testdata", "review_parts", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixtureFile(t, repo, t228Path, string(t228Content))
+	paths = append(paths, t228Path)
 	target := commitReviewFixture(t, repo, "add files for large deletion")
 	for _, path := range paths {
 		if err := os.Remove(filepath.Join(repo, path)); err != nil {
