@@ -459,6 +459,8 @@ def sharded_review(width):
     f.git("add", "accounts", "billing", "reports", "sample.txt")
     f.git("commit", "-m", "Add accounts, billing and reports features")
     (f.bin / "sharded").write_text("fixture")
+    (f.state / "backends.json").write_text(json.dumps({"version": 2, "review_shards": True}))
+    (f.state / "backends.json").chmod(0o600)
     f.session("pi", "77777777-sharded", "Add accounts, billing and reports features", files=("accounts/profile.go", "billing/invoice.go", "reports/summary.go"))
     s = Session(f, width, "sharded-review")
     try:

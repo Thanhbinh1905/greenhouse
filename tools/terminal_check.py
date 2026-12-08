@@ -143,7 +143,7 @@ def session(width, commands, label=""):
             state = settle(20)
             status = state["run"]["status"]
             assert status not in {"running", "writing", "cancelling"}, status
-            while f"| {status}\n" not in captured.decode().replace("\r", "").split("\x1b[2J\x1b[H")[-1]:
+            while f"| {status} Candidate:" not in " ".join(captured.decode().split("\x1b[2J\x1b[H")[-1].split()):
                 until_prompt()
         initial_run_id = axi()["run_id"] if commands[:2] == ["n", "new"] else ""
         for command in commands:
