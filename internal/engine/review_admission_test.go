@@ -227,28 +227,25 @@ func TestReviewAdmissionOverDiffLimitLeavesLargePathUncovered(t *testing.T) {
 	v = waitReview(t, bin, repo, home)
 	review := runOf(t, v)["review"].(map[string]any)
 	result := review["result"].(map[string]any)
-	if review["status"] != "partial-review" || result["verdict"] != "partial" {
-		t.Fatalf("large path should settle partial: status=%v verdict=%v", review["status"], result["verdict"])
+	if review["status"] != "clean-review" || result["verdict"] != "clean" {
+		t.Fatalf("large path should be split and fully reviewed: status=%v verdict=%v", review["status"], result["verdict"])
 	}
-	uncovered := review["uncovered"].([]any)
-	if len(uncovered) != 1 || uncovered[0].(map[string]any)["path"] != "docs/evidence/large.txt" || uncovered[0].(map[string]any)["reason"] == "" {
-		t.Fatalf("large path needs an uncovered reason: %v", uncovered)
+	coverage := result["coverage"].([]any)
+	if len(coverage) != 2 || coverage[0] != "docs/evidence/large.txt" || coverage[1] != "sample.txt" {
+		t.Fatalf("review coverage = %v", coverage)
 	}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(home), "captured.json"))
-	if err != nil {
-		t.Fatal(err)
+	parts, _ := review["parts"].([]any)
+	if len(parts) < 2 {
+		t.Fatalf("large diff was not split into review parts: %v", parts)
 	}
-	var captured struct {
-		Input struct {
-			Paths []string
-			Diff  string
+	partPaths := map[string]bool{}
+	for _, item := range parts {
+		for _, path := range item.(map[string]any)["paths"].([]any) {
+			partPaths[path.(string)] = true
 		}
 	}
-	if err := json.Unmarshal(b, &captured); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(captured.Input.Paths, ",") != "sample.txt" || !strings.Contains(captured.Input.Diff, "[uncovered: hunks omitted; see Uncovered]") {
-		t.Fatalf("review did not retain small path and omit the large path: %+v", captured.Input)
+	if !partPaths["docs/evidence/large.txt"] || !partPaths["sample.txt"] {
+		t.Fatalf("review parts omitted changed paths: %v", parts)
 	}
 }
 

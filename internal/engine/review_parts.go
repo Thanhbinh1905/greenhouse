@@ -1,7 +1,10 @@
 package engine
 
 import (
+	"fmt"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -10,6 +13,7 @@ const maxReviewParts = 12
 type reviewPartPath struct {
 	Path  string
 	Bytes int
+	Hunks [][2]int
 }
 
 type ReviewPart struct {
@@ -20,11 +24,269 @@ type ReviewPart struct {
 	Verdict      string              `json:"verdict,omitempty"`
 }
 
+type reviewPartSelection struct {
+	Paths []string
+	Hunks map[string][][2]int
+}
+
+func trimAddedFileDiffBodies(diff string, files []reviewFile) string {
+	fileLines := map[string]map[int]bool{}
+	for _, file := range files {
+		if strings.HasPrefix(file.Lines, "1: Subproject commit ") {
+			continue
+		}
+		for _, line := range strings.Split(file.Lines, "\n") {
+			if before, _, ok := strings.Cut(line, ": "); ok {
+				if number, err := strconv.Atoi(before); err == nil {
+					if fileLines[file.Path] == nil {
+						fileLines[file.Path] = map[int]bool{}
+					}
+					fileLines[file.Path][number] = true
+				}
+			}
+		}
+	}
+	changed := changedRanges(diff)
+	sections := strings.Split(diff, "\ndiff --git ")
+	for i, section := range sections {
+		lines := strings.SplitAfter(section, "\n")
+		added, path, wholeFileHunk := false, "", false
+		for _, line := range lines {
+			if strings.HasPrefix(line, "--- /dev/null\n") {
+				added = true
+			}
+			if strings.HasPrefix(line, "+++ b/") {
+				path = diffPath(strings.TrimSuffix(strings.TrimPrefix(line, "+++ b/"), "\n"))
+			}
+			if strings.HasPrefix(line, "@@ ") {
+				match := hunkHeader.FindStringSubmatch(line)
+				if match != nil {
+					start, _ := strconv.Atoi(match[3])
+					count := 1
+					if match[4] != "" {
+						count, _ = strconv.Atoi(match[4])
+					}
+					wholeFileHunk = wholeFileHunk || start == 1 && count == len(fileLines[path])
+				}
+			}
+		}
+		complete := path != "" && len(fileLines[path]) > 0
+		if added {
+			for _, span := range changed[path] {
+				for line := span[0]; line <= span[1]; line++ {
+					if !fileLines[path][line] {
+						complete = false
+						break
+					}
+				}
+			}
+		} else {
+			for line := 1; line <= len(fileLines[path]); line++ {
+				if !fileLines[path][line] {
+					complete = false
+					break
+				}
+			}
+		}
+		if !complete || (!added && !wholeFileHunk) {
+			continue
+		}
+		var out strings.Builder
+		inHunk := false
+		for _, line := range lines {
+			if strings.HasPrefix(line, "@@ ") {
+				inHunk = true
+				out.WriteString(line)
+				continue
+			}
+			if !inHunk || (!added && strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---")) {
+				out.WriteString(line)
+			}
+		}
+		sections[i] = out.String()
+	}
+	return strings.Join(sections, "\ndiff --git ")
+}
+
+func splitHunkRanges(ranges [][2]int, maxLines int) [][][2]int {
+	if maxLines < 1 {
+		maxLines = 1
+	}
+	var parts [][][2]int
+	for _, span := range ranges {
+		for start := span[0]; start <= span[1]; {
+			end := min(span[1], start+maxLines-1)
+			parts = append(parts, [][2]int{{start, end}})
+			start = end + 1
+		}
+	}
+	return parts
+}
+
 type ChangeMapEntry struct {
 	Path      string   `json:"path"`
 	Hunks     [][2]int `json:"hunks"`
 	Additions int      `json:"additions"`
 	Deletions int      `json:"deletions"`
+}
+
+type compactChangeMapEntry struct {
+	Path      string   `json:"p"`
+	Hunks     [][2]int `json:"h"`
+	Additions int      `json:"a,omitempty"`
+	Deletions int      `json:"d,omitempty"`
+}
+
+func compactChangeMap(entries []ChangeMapEntry) []compactChangeMapEntry {
+	compact := make([]compactChangeMapEntry, len(entries))
+	for i, entry := range entries {
+		compact[i] = compactChangeMapEntry{Path: entry.Path, Hunks: entry.Hunks, Additions: entry.Additions, Deletions: entry.Deletions}
+	}
+	return compact
+}
+
+func selectDiffHunks(diff string, selected map[string][][2]int) string {
+	if len(selected) == 0 {
+		return diff
+	}
+	sections := strings.Split(diff, "\ndiff --git ")
+	var output strings.Builder
+	for i, section := range sections {
+		if i > 0 {
+			section = "diff --git " + section
+		}
+		if section == "" {
+			continue
+		}
+		lines := strings.SplitAfter(section, "\n")
+		path := ""
+		for _, line := range lines {
+			if strings.HasPrefix(line, "+++ ") {
+				path = diffPath(strings.TrimSuffix(strings.TrimPrefix(line, "+++ "), "\n"))
+				if path == "/dev/null" {
+					for _, previous := range lines {
+						if strings.HasPrefix(previous, "--- ") {
+							path = diffPath(strings.TrimSuffix(strings.TrimPrefix(previous, "--- "), "\n"))
+							break
+						}
+					}
+				}
+				break
+			}
+		}
+		ranges, ok := selected[path]
+		if !ok {
+			continue
+		}
+		first := -1
+		for j, line := range lines {
+			if strings.HasPrefix(line, "@@ ") {
+				first = j
+				break
+			}
+		}
+		if first < 0 {
+			output.WriteString(section)
+			continue
+		}
+		for _, line := range lines[:first] {
+			output.WriteString(line)
+		}
+		for start := first; start < len(lines); {
+			if !strings.HasPrefix(lines[start], "@@ ") {
+				start++
+				continue
+			}
+			end := start + 1
+			for end < len(lines) && !strings.HasPrefix(lines[end], "@@ ") {
+				end++
+			}
+			header := strings.TrimSuffix(lines[start], "\n")
+			match := hunkHeader.FindStringSubmatch(header)
+			if match == nil {
+				start = end
+				continue
+			}
+			oldStart, _ := strconv.Atoi(match[1])
+			oldCount := 1
+			if match[2] != "" {
+				oldCount, _ = strconv.Atoi(match[2])
+			}
+			newStart, _ := strconv.Atoi(match[3])
+			newCount := 1
+			if match[4] != "" {
+				newCount, _ = strconv.Atoi(match[4])
+			}
+			oldLine, newLine := oldStart, newStart
+			var body []string
+			outOld, outNew := 0, 0
+			minOld, minNew := 0, 0
+			lastIncluded := false
+			for _, line := range lines[start+1 : end] {
+				if line == "" {
+					continue
+				}
+				prefix := line[0]
+				include := false
+				at := newLine
+				if prefix == '-' || newCount == 0 {
+					at = oldLine
+				}
+				if prefix == '\\' {
+					include = lastIncluded
+				} else {
+					for _, span := range ranges {
+						if at >= span[0] && at <= span[1] {
+							include = true
+							break
+						}
+					}
+				}
+				if include {
+					if minOld == 0 {
+						minOld, minNew = oldLine, newLine
+					}
+					body = append(body, line)
+					lastIncluded = true
+					if prefix != '+' {
+						outOld++
+					}
+					if prefix != '-' {
+						outNew++
+					}
+				} else {
+					lastIncluded = false
+				}
+				if prefix != '+' && prefix != '\\' {
+					oldLine++
+				}
+				if prefix != '-' && prefix != '\\' {
+					newLine++
+				}
+			}
+			_ = oldCount
+			_ = newCount
+			if len(body) > 0 {
+				oldHeaderStart, newHeaderStart := minOld, minNew
+				if outOld == 0 {
+					oldHeaderStart = oldStart
+				}
+				if outNew == 0 {
+					newHeaderStart = newStart
+				}
+				suffix := ""
+				if len(match[0]) <= len(header) {
+					suffix = header[len(match[0]):]
+				}
+				output.WriteString(fmt.Sprintf("@@ -%d,%d +%d,%d @@%s\n", oldHeaderStart, outOld, newHeaderStart, outNew, suffix))
+				for _, line := range body {
+					output.WriteString(line)
+				}
+			}
+			start = end
+		}
+	}
+	return output.String()
 }
 
 func buildChangeMap(diff string) []ChangeMapEntry {
@@ -80,6 +342,14 @@ func buildChangeMap(diff string) []ChangeMapEntry {
 	return entries
 }
 
+func pathDirectory(value string) string {
+	directory := path.Dir(value)
+	if directory == "." {
+		return ""
+	}
+	return directory
+}
+
 func packReviewParts(paths []reviewPartPath, budget, maxParts int) ([][]reviewPartPath, []UncoveredPath) {
 	ordered := append([]reviewPartPath(nil), paths...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -87,7 +357,13 @@ func packReviewParts(paths []reviewPartPath, budget, maxParts int) ([][]reviewPa
 		if dirI != dirJ {
 			return dirI < dirJ
 		}
-		return ordered[i].Path < ordered[j].Path
+		if ordered[i].Path != ordered[j].Path {
+			return ordered[i].Path < ordered[j].Path
+		}
+		if len(ordered[i].Hunks) == 0 || len(ordered[j].Hunks) == 0 {
+			return len(ordered[i].Hunks) == 0
+		}
+		return ordered[i].Hunks[0][0] < ordered[j].Hunks[0][0]
 	})
 	parts := make([][]reviewPartPath, 0)
 	used := make([]int, 0)
@@ -208,20 +484,10 @@ func partPathsFromOutcome(part *reviewOutcome) []string {
 	}
 	return append(append([]string(nil), part.Result.Coverage...), uncoveredPaths(part.Result.Uncovered)...)
 }
-
 func uncoveredPaths(paths []UncoveredPath) []string {
 	result := make([]string, len(paths))
 	for i, path := range paths {
 		result[i] = path.Path
 	}
 	return result
-}
-
-func pathDirectory(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			return path[:i]
-		}
-	}
-	return ""
 }

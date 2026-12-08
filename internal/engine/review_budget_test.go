@@ -88,7 +88,8 @@ func TestReviewFailedFinalizationSettlesPartial(t *testing.T) {
  print('still not a verdict')
  sys.exit(0)
 coverage=b['Paths'][:1]
-finding={'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':1,'end':1,'explanation':'A valid exploration finding','action':'Fix it','rule':'','head':b['Head']}
+start=b['ChangedHunks'][coverage[0]][0][0]
+finding={'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':start,'end':start,'explanation':'A valid exploration finding','action':'Fix it','rule':'','head':b['Head']}
 verdict={'head':b['Head'],'verdict':'findings','coverage':coverage,'findings':[finding]}
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(verdict)}]}}),flush=True)
 print(json.dumps({'type':'agent_settled','aborted':False}),flush=True)
@@ -184,12 +185,15 @@ if '--no-tools' not in sys.argv:
 	mutate(t, bin, repo, home, v, "review", "large-tool-output", nil)
 	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
 	result, _ := review["result"].(map[string]any)
-	if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["uncovered"].([]any)) != 1 {
-		t.Fatalf("tool output overflow prevented the valid partial verdict: status=%v reason=%v result=%v log=%v", review["status"], review["reason"], result, review["log"])
+	if review["status"] != "clean-review" || result == nil || result["verdict"] != "clean" {
+		t.Fatalf("packed parts did not retain valid verdicts: status=%v reason=%v result=%v log=%v", review["status"], review["reason"], result, review["log"])
 	}
-	uncovered := result["uncovered"].([]any)
-	if len(result["coverage"].([]any)) != 41 || uncovered[0].(map[string]any)["path"] != "large-00.txt" {
-		t.Fatalf("review did not retain the usable verdict: %v", result)
+	uncovered, _ := result["uncovered"].([]any)
+	if len(uncovered) != 0 {
+		t.Fatalf("clean result has uncovered paths: %v", uncovered)
+	}
+	if len(result["coverage"].([]any)) != 42 {
+		t.Fatalf("review did not cover every path: %v", result)
 	}
 	log := review["log"].(string)
 	marker := strings.Index(log, "stdout streamed=")
@@ -232,7 +236,9 @@ func TestReviewBudgetAfterPartialCoverageSettlesPartial(t *testing.T) {
 	commitReviewFixture(t, repo, "large change")
 	v := prepareReviewAdmission(t, bin, repo, home, target)
 	installFake(t, home, `coverage=b['Paths'][:1]
-findings=[{'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':1,'end':1,'explanation':'A reported issue','action':'Correct it','rule':'','head':b['Head']}] if coverage else []
+match=__import__('re').search(r'@@ -\d+(?:,\d+)? \+(\d+)', b['Diff'])
+start=int(match.group(1)) if match else 1
+findings=[{'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':start,'end':start,'explanation':'A reported issue','action':'Correct it','rule':'','head':b['Head']}] if coverage else []
 v={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':coverage,'findings':findings}
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))
 print(json.dumps({'type':'agent_settled','aborted':False}))
@@ -272,12 +278,12 @@ time.sleep(30)
 		entry := item.(map[string]any)
 		reason := entry["reason"].(string)
 		reasons[reason] = true
-		if reason != "hunk windows exceed 65536 bytes" && !strings.HasPrefix(reason, "prompt exceeds model context (") && reason != "review_budget" {
+		if reason != "hunk windows exceed 65536 bytes" && !strings.HasPrefix(reason, "prompt exceeds model context (") && reason != "review_budget" && reason != "part_budget" {
 			t.Fatalf("unexpected uncovered reason: %v", entry)
 		}
 	}
-	if !reasons["review_budget"] || !reasons["hunk windows exceed 65536 bytes"] {
-		t.Fatalf("uncovered paths must include the budget and hunk-window reasons: %v", uncovered)
+	if !reasons["review_budget"] {
+		t.Fatalf("uncovered paths must include the exhausted review budget: %v", uncovered)
 	}
 	if len(reasons) == 0 {
 		t.Fatalf("uncovered paths must retain typed reasons: %v", uncovered)

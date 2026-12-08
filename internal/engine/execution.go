@@ -228,10 +228,10 @@ func reviewExecution(r *Run, snapshot *RuleSnapshot, full bool) (*Execution, err
 }
 
 func reviewExecutionPaths(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {
-	return reviewExecutionScoped(r, snapshot, full, selected)
+	return reviewExecutionScoped(r, snapshot, full, selected, nil)
 }
 
-func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {
+func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected []string, selectedHunks map[string][][2]int) (*Execution, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
 	cfg, e := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel)
 	if e != nil {
@@ -306,6 +306,9 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		args := reviewDiffArgs(base, r.Candidate)
 		args = append(args, names...)
 		diff, e = repository.ReadBounded(r.Submitted.Worktree, reviewDiffLimit, args...)
+		if e == nil && selectedHunks != nil {
+			diff = []byte(selectDiffHunks(string(diff), selectedHunks))
+		}
 		if e != nil {
 			return nil, fmt.Errorf("cannot capture follow-up review diff: %w", e)
 		}
@@ -337,6 +340,7 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if e != nil {
 		return nil, e
 	}
+	uncovered = slices.DeleteFunc(uncovered, func(item UncoveredPath) bool { return strings.HasPrefix(item.Reason, "hunk windows exceed ") })
 	files = hunkContext(files, changedRanges(string(diff)))
 	if files, e = generatorFiles(r.Submitted.Worktree, r.Candidate, generated, files); e != nil {
 		return nil, e
@@ -364,6 +368,7 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 			return nil, e
 		}
 	}
+	reviewedDiff = trimAddedFileDiffBodies(reviewedDiff, files)
 	var acceptedHeads []string
 	if r.Pipeline != nil {
 		acceptedHeads = pipelineAcceptedHeads(r.Pipeline.Acceptances, r.Candidate, stageInputs(r, "review"), r.Configs[len(r.Configs)-1].ID)
@@ -451,6 +456,9 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		covered, filteredFiles, filteredSubmodules, filteredGenerated := excludeUncoveredReviewInput(names, files, submodules, generated, uncovered)
 		inputFiles, inputSubmodules, inputGenerated = filteredFiles, filteredSubmodules, filteredGenerated
 		instructions := contract
+		if selected != nil {
+			instructions += " ChangeMap uses p for path, h for hunk ranges, a for additions and d for deletions."
+		}
 		if len(inputGenerated) > 0 {
 			instructions += generatedContract
 		}
@@ -478,15 +486,15 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 			Generated                  []GeneratedPath   `json:",omitempty"`
 			Uncovered                  []UncoveredPath   `json:",omitempty"`
 			Snapshot                   struct{ Commit, Tree, Digest string }
-			Responses                  []reviewResponse `json:",omitempty"`
-			PriorFindings              []PriorFinding   `json:",omitempty"`
-			AcceptedHeads              []string         `json:",omitempty"`
-			ChangeMap                  []ChangeMapEntry `json:",omitempty"`
+			Responses                  []reviewResponse        `json:",omitempty"`
+			PriorFindings              []PriorFinding          `json:",omitempty"`
+			AcceptedHeads              []string                `json:",omitempty"`
+			ChangeMap                  []compactChangeMapEntry `json:",omitempty"`
 			Criteria                   json.RawMessage
 			Contract                   string
-		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, acceptedHeads, func() []ChangeMapEntry {
+		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, acceptedHeads, func() []compactChangeMapEntry {
 			if selected != nil {
-				return changeMap
+				return compactChangeMap(changeMap)
 			}
 			return nil
 		}(), rules.Bytes(), instructions + resolution}
@@ -498,52 +506,91 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	}
 	allowed := promptTokenLimit(cfg)
 	measured := promptTokens(input)
-	var partPaths [][]string
+	var partSelections []reviewPartSelection
 	split := selected == nil && measured > allowed
 	if split {
 		weights := make([]reviewPartPath, 0, len(names))
-		pathBytes := make(map[string]int, len(names))
+		packingDiff := trimAddedFileDiffBodies(reviewedDiff, files)
 		for _, name := range names {
 			if isUncovered(name) {
 				continue
 			}
 			weight := 0
-			if reviewedDiff != "" {
-				rest, err := omitDiffHunks(r.Submitted.Worktree, base, r.Candidate, reviewedDiff, name, "")
+			if packingDiff != "" {
+				rest, err := omitDiffHunks(r.Submitted.Worktree, base, r.Candidate, packingDiff, name, "")
 				if err != nil {
 					return nil, err
 				}
-				weight += len(reviewedDiff) - len(rest)
+				weight += len(packingDiff) - len(rest)
 			}
 			if i := slices.IndexFunc(files, func(f reviewFile) bool { return f.Path == name }); i >= 0 {
 				weight += len(files[i].Lines) + len(name) + 16
 			}
-			pathBytes[name] = weight
 			weights = append(weights, reviewPartPath{Path: name, Bytes: weight})
 		}
-		fixed := len(input)
-		for _, weight := range pathBytes {
-			fixed -= weight
+		fixed := len(input) - len(reviewedDiff)
+		for _, file := range files {
+			fixed -= len(file.Lines) + len("--- ") + len(file.Path) + len(" ---\n")
 		}
-		changeMapJSON, _ := json.Marshal(changeMap)
+		changeMapJSON, _ := json.Marshal(compactChangeMap(changeMap))
 		fixed += len(changeMapJSON) + len(`"ChangeMap":`)
 		budget := allowed*promptBytesPerToken - fixed
 		var packed [][]reviewPartPath
 		if budget <= 0 {
-			for _, path := range weights {
-				uncovered = append(uncovered, UncoveredPath{Path: path.Path, Reason: "part_budget"})
-			}
+			return nil, &reviewRefusal{"prompt_exceeds_context", fmt.Sprintf("prompt exceeds model context (%d tokens > %d) after fixed review input", measured, allowed)}
 		} else {
-			var partUncovered []UncoveredPath
-			packed, partUncovered = packReviewParts(weights, budget, maxReviewParts)
-			uncovered = append(uncovered, partUncovered...)
-		}
-		for _, part := range packed {
-			partNames := make([]string, len(part))
-			for i, item := range part {
-				partNames[i] = item.Path
+			var units []reviewPartPath
+			allRanges := changedRanges(string(diff))
+			for _, path := range weights {
+				ranges := allRanges[path.Path]
+				if len(ranges) == 0 {
+					path.Hunks = slices.Clone(ranges)
+					units = append(units, path)
+					continue
+				}
+				lineCount := 0
+				for _, span := range ranges {
+					lineCount += span[1] - span[0] + 1
+				}
+				if lineCount <= 0 {
+					lineCount = 1
+				}
+				bytesPerLine := max(1, path.Bytes/lineCount)
+				groupRanges := [][][2]int{slices.Clone(ranges)}
+				if path.Bytes > budget {
+					maxLines := max(1, (budget-4096)/(bytesPerLine*2))
+					groupRanges = splitHunkRanges(ranges, maxLines)
+				}
+				for _, group := range groupRanges {
+					groupLines := 0
+					for _, span := range group {
+						groupLines += span[1] - span[0] + 1
+					}
+					units = append(units, reviewPartPath{Path: path.Path, Bytes: max(1, path.Bytes*groupLines/lineCount+64), Hunks: group})
+				}
 			}
-			partPaths = append(partPaths, partNames)
+			var partUncovered []UncoveredPath
+			packed, partUncovered = packReviewParts(units, budget, maxReviewParts)
+			uncovered = append(uncovered, partUncovered...)
+			uncoveredNames := map[string]bool{}
+			for _, item := range partUncovered {
+				uncoveredNames[item.Path] = true
+			}
+			for _, part := range packed {
+				selection := reviewPartSelection{Hunks: map[string][][2]int{}}
+				for _, item := range part {
+					if uncoveredNames[item.Path] {
+						continue
+					}
+					if !slices.Contains(selection.Paths, item.Path) {
+						selection.Paths = append(selection.Paths, item.Path)
+					}
+					selection.Hunks[item.Path] = append(selection.Hunks[item.Path], item.Hunks...)
+				}
+				if len(selection.Paths) > 0 {
+					partSelections = append(partSelections, selection)
+				}
+			}
 		}
 	}
 	if measured > allowed && selected != nil {
@@ -606,27 +653,27 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if passes == 0 {
 		passes = 1
 	}
-	partRecords := make([]ReviewPart, len(partPaths))
-	allChangedHunks := changedRanges(string(diff))
-	for i, paths := range partPaths {
-		hunks := make(map[string][][2]int, len(paths))
-		for _, path := range paths {
-			hunks[path] = slices.Clone(allChangedHunks[path])
+	partRecords := make([]ReviewPart, len(partSelections))
+	for i, selection := range partSelections {
+		hunks := make(map[string][][2]int, len(selection.Hunks))
+		for path, ranges := range selection.Hunks {
+			hunks[path] = slices.Clone(ranges)
 		}
-		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(paths), ChangedHunks: hunks, Status: "pending"}
+		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(selection.Paths), ChangedHunks: hunks, Status: "pending"}
 	}
 	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
-	if split && len(partPaths) > 0 {
-		for _, paths := range partPaths {
+	if split && len(partSelections) > 0 {
+		for _, selection := range partSelections {
 			run := *r
 			run.Review = &Execution{AllPaths: slices.Clone(allNames), ChangeMap: changeMap}
-			part, err := reviewExecutionScoped(&run, snapshot, full, paths)
+			part, err := reviewExecutionScoped(&run, snapshot, full, selection.Paths, selection.Hunks)
 			if err != nil {
 				var refusal *reviewRefusal
 				if !errors.As(err, &refusal) {
 					return nil, err
 				}
-				for _, path := range paths {
+				x.Log = refusal.Error()
+				for _, path := range selection.Paths {
 					x.Uncovered = append(x.Uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
 				}
 				x.PartExecutions = append(x.PartExecutions, nil)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -63,7 +64,7 @@ func TestReviewPromptThatFitsTheContextWindow(t *testing.T) {
 	}
 }
 
-func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
+func TestReviewPromptFitsAfterDeduplicationStaysSinglePass(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
@@ -73,23 +74,18 @@ func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
 
 	v := hostReviewWithContext(t, bin, repo, home, target, cleanFakeReview, "40K")
 	result := v["host_result"].(map[string]any)
-	if result["status"] != "partial-review" || result["verdict"] != "partial" {
-		t.Fatalf("a prompt over the context window must give a partial review: %v", result)
+	if result["status"] != "clean-review" || result["verdict"] != "clean" {
+		t.Fatalf("the oversized change should be split and reviewed fully: %v", result)
 	}
-	uncovered, _ := result["uncovered"].([]any)
-	if len(uncovered) != 1 {
-		t.Fatalf("exactly the oversized file must be uncovered: %v", result["uncovered"])
-	}
-	entry := uncovered[0].(map[string]any)
-	if entry["path"] != "notes.txt" || entry["reason"] != "part_budget" {
-		t.Fatalf("oversized path must have the typed part budget reason: %v", entry)
+	if parts, _ := result["parts"].([]any); len(parts) != 0 {
+		t.Fatalf("deduplicated prompt that fits should stay on the single-review path: %v", parts)
 	}
 	c := readCapturedReview(t, home)
-	if _, ok := reviewFileLines(c, "notes.txt"); ok || strings.Contains(c.Input.Diff, "Line 500 of") || strings.Join(c.Input.Paths, ",") != "sample.txt" {
-		t.Fatalf("uncovered content reached the reviewer: paths=%v", c.Input.Paths)
+	if _, ok := reviewFileLines(c, "notes.txt"); !ok || !slices.Contains(c.Input.Paths, "notes.txt") || !slices.Contains(c.Input.Paths, "sample.txt") {
+		t.Fatalf("single review omitted a changed path: paths=%v", c.Input.Paths)
 	}
-	if lines, ok := reviewFileLines(c, "sample.txt"); !ok || lines != "1: review me\n" {
-		t.Fatalf("the file that fits must still be reviewed: %v", c.Input.Files)
+	if strings.Contains(c.Input.Diff, "+Line 500 of") {
+		t.Fatal("added-file body was duplicated in Diff and numbered Files")
 	}
 	if estimate := (len(c.Raw) + 2) / 3; estimate > 20_000 {
 		t.Fatalf("the model was called with a prompt over the allowed size: %d tokens > 20000", estimate)
