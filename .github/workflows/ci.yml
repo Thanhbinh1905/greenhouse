@@ -93,6 +93,12 @@ jobs:
           python3 tools/tui_check.py "$TMPDIR/greenhouse" docs/evidence/tui
           python3 tools/notices.py "$TMPDIR/greenhouse" --check
           GREENHOUSE_TEST_BINARY="$TMPDIR/greenhouse" python3 tools/daemon_cleanup_test.py
+      - name: Upload check transcripts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pty-check-evidence
+          path: docs/evidence
 
   test:
     if: always()

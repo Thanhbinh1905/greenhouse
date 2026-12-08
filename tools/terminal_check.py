@@ -340,7 +340,7 @@ with open("sample.txt", "w") as f: f.write("repaired\\n")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and axi()["run"]["status"] == "writing": time.sleep(0.02)
     fixed = axi()
-    assert fixed["run"]["status"] == "fixed-not-independently-rereviewed", fixed
+    assert fixed["run"]["status"] == "fixed-not-independently-rereviewed", (fixed["run"]["status"], repair_flow)
     repair = fixed["run"]["repair"]
     assert repair["checks"][0]["status"] == "passed" and repair["head"]
     repair_result = session(100, ["i", "q"], "-repair-result")
