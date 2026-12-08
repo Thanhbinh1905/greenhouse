@@ -279,6 +279,21 @@ func targetDisplay(worktree, commit, preferred string) string {
 }
 
 func shardProgressLines(r *engine.Run) []string {
+	if r != nil && r.Review != nil && len(r.Review.PartExecutions) > 1 {
+		parts := r.Review.PartExecutions
+		settled := 0
+		lines := make([]string, 0, len(parts)+1)
+		for _, part := range parts {
+			if part.Status != "" && part.Status != "pending" && part.Status != "running" {
+				settled++
+			}
+		}
+		lines = append(lines, fmt.Sprintf("Review (%d/%d)", settled, len(parts)))
+		for i, part := range parts {
+			lines = append(lines, fmt.Sprintf("Part %d · %s", i+1, shardStatus(part.Status, part.Result)))
+		}
+		return lines
+	}
 	if r == nil || r.Review == nil || r.Review.Shards == nil || len(r.Review.Shards.Shards) < 2 {
 		return nil
 	}

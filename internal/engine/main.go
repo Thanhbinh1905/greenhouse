@@ -1389,7 +1389,7 @@ func Daemon(h string) (retErr error) {
 			if r.Review != nil {
 				review = *r.Review
 				if step.Kind == "review" {
-					shards = newShardSource(r)
+					shards = nil
 				}
 				if step.Kind == "delivery" && step.Stage == "pr" && review.Result != nil {
 					pc.addReview(&review)
@@ -1511,10 +1511,7 @@ func Daemon(h string) (retErr error) {
 			active[r.ID] = cancel
 			ctx = runner.WithProcessTimeout(ctx, executorTimeout(r.Configs[len(r.Configs)-1].Settings))
 			ctx = observeProcesses(ctx, r.ID, "review", emit)
-			runID, x, shards := r.ID, *r.Review, newShardSource(r)
-			if shards != nil {
-				shards.progress = shardCheckpoint(runID, x.ID)
-			}
+			runID, x, shards := r.ID, *r.Review, (*shardSource)(nil)
 			go func() {
 				reviewed := executeReview(ctx, &x, shards)
 				cancel()
