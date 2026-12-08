@@ -136,9 +136,7 @@ func field(event map[string]json.RawMessage, name string) string {
 }
 
 func classifyBackend(backend string, exit int, stdout, stderr []byte, now time.Time) *BackendFailure {
-	if backend == "" {
-		backend = BackendPi
-	}
+	backend = BackendOf(ReviewerConfig{Backend: backend})
 	var failure *BackendFailure
 	switch backend {
 	case BackendClaude:
@@ -510,9 +508,7 @@ func nativeExecutable(name string) (string, error) {
 }
 
 func trustedAgent(backend, model string) (ReviewerConfig, error) {
-	if backend == "" {
-		backend = BackendPi
-	}
+	backend = BackendOf(ReviewerConfig{Backend: backend})
 	if !validModelSelection(backend, model) {
 		return ReviewerConfig{}, fmt.Errorf("invalid %s model %q", backend, model)
 	}
@@ -547,7 +543,7 @@ func trustedAgent(backend, model string) (ReviewerConfig, error) {
 		slices.Sort(names)
 		data, _ := json.Marshal(names)
 		cfg.DisabledMCP = string(data)
-		if err := writeFileDurably(cfg.InstructionsFile, []byte(nativeInstructions)); err != nil {
+		if err := runner.WriteFileDurably(cfg.InstructionsFile, []byte(nativeInstructions)); err != nil {
 			return cfg, err
 		}
 	}
@@ -866,11 +862,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 				usage.CostSource = "provider"
 			}
 			for _, model := range result.Usage {
-				usage.InputTokens += model.Input
-				usage.OutputTokens += model.Output
-				usage.CachedInputTokens += model.Cached
-				usage.CacheWriteTokens += model.CacheWrite
-				usage.Tokens += model.Input + model.Output
+				addTokens(&usage, model.Input, model.Output, model.Cached, model.CacheWrite, model.Input+model.Output)
 			}
 			if len(result.Usage) == 0 {
 				var native struct {
@@ -880,11 +872,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 					CacheWrite int `json:"cache_creation_input_tokens"`
 				}
 				_ = json.Unmarshal(event["usage"], &native) // Invalid optional usage data contributes zero tokens.
-				usage.InputTokens += native.Input
-				usage.OutputTokens += native.Output
-				usage.CachedInputTokens += native.Cached
-				usage.CacheWriteTokens += native.CacheWrite
-				usage.Tokens += native.Input + native.Output
+				addTokens(&usage, native.Input, native.Output, native.Cached, native.CacheWrite, native.Input+native.Output)
 			}
 			if usage.ModelCalls == 0 {
 				usage.ModelCalls = 1
@@ -897,11 +885,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 				CacheWrite int `json:"cache_write_input_tokens"`
 			}
 			_ = json.Unmarshal(event["usage"], &native) // Invalid optional usage data contributes zero tokens.
-			usage.InputTokens += native.Input
-			usage.OutputTokens += native.Output
-			usage.CachedInputTokens += native.Cached
-			usage.CacheWriteTokens += native.CacheWrite
-			usage.Tokens += native.Input + native.Output
+			addTokens(&usage, native.Input, native.Output, native.Cached, native.CacheWrite, native.Input+native.Output)
 			usage.ModelCalls++
 		case (backend == BackendPi || backend == "") && kind == "message_end":
 			var m struct {
@@ -929,11 +913,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 					usage.CostSource = "provider"
 				}
 				usage.ModelCalls++
-				usage.CacheWriteTokens += m.Usage.CacheWrite
-				usage.Tokens += m.Usage.Total
-				usage.InputTokens += m.Usage.Input
-				usage.CachedInputTokens += m.Usage.Cached
-				usage.OutputTokens += m.Usage.Output
+				addTokens(&usage, m.Usage.Input, m.Usage.Output, m.Usage.Cached, m.Usage.CacheWrite, m.Usage.Total)
 			}
 		}
 	})
@@ -998,10 +978,6 @@ func stallWatch(w io.Writer, backend string, cancel func()) io.Writer {
 	return &lineWatch{w: w, cancel: cancel}
 }
 
-func admitFixer(backend, model string) (FixerConfig, error) {
-	return trustedFixerFor(backend, model)
-}
-
 func trustedFixerFor(backend, model string) (FixerConfig, error) {
 	cfg, err := trustedFixer()
 	if err != nil {
@@ -1021,7 +997,7 @@ func fixerAgent(cfg FixerConfig) ReviewerConfig {
 }
 
 func fixerArgsFor(cfg FixerConfig, prompt string) ([]string, error) {
-	if cfg.Backend == "" || cfg.Backend == BackendPi {
+	if BackendOf(ReviewerConfig{Backend: cfg.Backend}) == BackendPi {
 		args := fixerArgs(cfg.Model)
 		args[len(args)-1] = prompt
 		return args, nil
@@ -1128,12 +1104,7 @@ func (w *evidenceWriter) Write(p []byte) (int, error) {
 
 func gitPathIgnored(root, name string) (bool, error) {
 	cmd := exec.Command("git", "-C", root, "check-ignore", "-q", "--no-index", "--stdin", "-z")
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "GIT_") {
-			cmd.Env = append(cmd.Env, value)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
+	cmd.Env = repository.GitEnv()
 	cmd.Stdin = strings.NewReader(name + "\x00")
 	if err := cmd.Run(); err == nil {
 		return true, nil
@@ -1152,7 +1123,7 @@ func walkUntrackedSpecialFiles(root string, visit func(path, name string, mode o
 		return err
 	}
 	trackedNames := make(map[string]bool)
-	for _, name := range strings.Split(string(tracked), "\x00") {
+	for _, name := range nulSeparatedNames(tracked) {
 		trackedNames[name] = true
 	}
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -1228,7 +1199,7 @@ func capturePartial(x *Repair) {
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "untracked files unavailable: %v\n", err) // evidenceWriter is in-memory and cannot fail.
 	}
-	names := strings.Split(string(untracked), "\x00")
+	names := nulSeparatedNames(untracked)
 	untrackedNames := make(map[string]bool, len(names))
 	for _, name := range names {
 		untrackedNames[name] = true
