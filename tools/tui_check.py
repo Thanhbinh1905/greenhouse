@@ -207,14 +207,10 @@ def no_agent(width):
     f = Fixture(f"none-{width}", agents=False)
     s = Session(f, width, "no-agent")
     try:
-        s.capture("first launch without a signed-in agent", r"No signed-in coding agent found",
+        s.capture("first launch without a signed-in agent exits with guidance", r"No signed-in coding agent found", r"EXIT=0",
                   absent=[r"pi /", r"Run [0-9a-f]{32}", r"\[i\] Inspect"])
-        s.keys("Enter")
-        s.capture("Enter does not start anything without an agent", r"Nothing to run from here now")
         state = f.axi()
         assert state["run"]["status"] == "unconfigured" and state["run"]["review_used"] == 0
-        s.keys("q")
-        s.capture("q quits with a notice", r"Detached\. Nothing was cancelled", r"EXIT=0")
     finally:
         s.close()
         f.stop_daemon()
