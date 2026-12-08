@@ -312,7 +312,9 @@ with open("sample.txt", "w") as f: f.write("repaired\\n")
     findings = session(56, ["i", "q"], "-findings")
     assert "Fixture finding" in findings and "one-pass" in findings
     assert reviewed["run"]["review_used"] == 1
-    finding_id = reviewed["run"]["findings"][0]["id"]
+    candidate_head = reviewed["run"]["review"]["source"]["head"]
+    finding_id = next(finding["id"] for finding in reviewed["run"]["findings"]
+                      if finding["head"] == candidate_head)
     (repo / "dirty-user-file").write_text("preserve")
     repair_flow = session(56, ["f", finding_id, "i", "q"], "-repair")
     deadline = time.monotonic() + 20
