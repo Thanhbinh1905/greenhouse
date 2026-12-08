@@ -289,12 +289,12 @@ func gitHazards(path string) error {
 	if e == nil && len(b) > 0 {
 		return errors.New("configured hooks, filters, signing, attributes or fsmonitor requirements unsupported")
 	}
-	files, e := repository.Read(path, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+	files, e := repository.Read(path, "ls-files", "-z")
 	if e != nil {
 		return e
 	}
 	if len(files) > 0 {
-		cmd := exec.Command("git", "-C", path, "-c", "core.attributesfile=/dev/null", "check-attr", "--source", "HEAD", "filter", "--stdin", "-z")
+		cmd := exec.Command("git", "-C", path, "-c", "core.attributesfile=/dev/null", "check-attr", "--cached", "filter", "--stdin", "-z")
 		cmd.Env = append(repository.GitEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		cmd.Stdin = bytes.NewReader(files)
 		attrs, err := cmd.Output()
@@ -818,6 +818,9 @@ func handback(r *Run, trusted string) (retErr error) {
 	latest, e := repository.Resolve(r.Submitted.Worktree)
 	if e != nil || latest != r.Submitted {
 		return errors.New("source moved before guarded handback; candidate preserved")
+	}
+	if e := gitHazards(x.Worktree); e != nil {
+		return e
 	}
 	if _, e = controllerGit(r.Submitted.Worktree, "merge", "--ff-only", x.Head); e != nil {
 		return errors.New("guarded handback outcome unknown or refused; candidate preserved")

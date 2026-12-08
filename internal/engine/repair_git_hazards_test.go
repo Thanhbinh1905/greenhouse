@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 func initHazardRepo(t *testing.T) string {
@@ -68,6 +70,28 @@ func TestGitHazardsRefusesCandidateAttributesUsingGlobalFilter(t *testing.T) {
 	}
 	if err := gitHazards(repo); err == nil {
 		t.Fatal("gitHazards accepted a candidate tree that uses the global filter")
+	}
+}
+
+func TestCandidateSafeRefusesFilterAddedToStagedRepairTree(t *testing.T) {
+	repo := initHazardRepo(t)
+	for name, content := range map[string]string{".gitattributes": "*.bin filter=lfs\n", "sample.bin": "data\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{".gitattributes", "sample.bin"} {
+		if output, err := exec.Command("git", "-C", repo, "add", name).CombinedOutput(); err != nil {
+			t.Fatalf("git add: %v: %s", err, output)
+		}
+	}
+	id, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &Repair{Worktree: repo, Ref: id.Branch}
+	if err := candidateSafe(x, id.Head); err == nil {
+		t.Fatal("candidateSafe accepted a staged repair tree that adds a filter attribute")
 	}
 }
 
