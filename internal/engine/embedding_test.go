@@ -15,13 +15,11 @@ import (
 var fakeHost = map[string]any{"name": "fake-host", "id": "task-7", "metadata": map[string]string{"worker": "author-1"}}
 
 func hostCall(t *testing.T, bin, repo, home string, v map[string]any, op, action string, extra map[string]any) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 2, "op": op, "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": action, "reason": "fake host", "host": fakeHost}
-	for k, value := range extra {
-		q[k] = value
+	fields := map[string]any{"reason": "fake host", "host": fakeHost}
+	for key, value := range extra {
+		fields[key] = value
 	}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 2, op, action, fields)
 }
 
 func hostSettle(t *testing.T, bin, repo, home string) map[string]any {
@@ -365,15 +363,6 @@ func TestEmbeddedHostOwnsDelivery(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repo, ".git", "greenhouse-leases")); !os.IsNotExist(err) {
 		t.Fatalf("host mode took candidate custody: %v", err)
 	}
-}
-
-func stringsOf(v any) []string {
-	var out []string
-	list, _ := v.([]any)
-	for _, item := range list {
-		out = append(out, item.(string))
-	}
-	return out
 }
 
 func TestHostOwnershipBoundaries(t *testing.T) {
