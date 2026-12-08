@@ -2,6 +2,14 @@ package engine
 
 import "testing"
 
+func TestBuildChangeMapSummarizesAllChangedPaths(t *testing.T) {
+	diff := "diff --git a/z.go b/z.go\n--- a/z.go\n+++ b/z.go\n@@ -1 +1,2 @@\n-old\n+new\n+second\ndiff --git a/a.go b/a.go\n--- a/a.go\n+++ /dev/null\n@@ -3 +2,0 @@\n-removed\n"
+	got := buildChangeMap(diff)
+	if len(got) != 2 || got[0].Path != "a.go" || got[0].Deletions != 1 || got[1].Path != "z.go" || got[1].Additions != 2 || got[1].Deletions != 1 || len(got[1].Hunks) != 1 {
+		t.Fatalf("change map = %+v", got)
+	}
+}
+
 func TestPackReviewPartsFirstFitDeterministically(t *testing.T) {
 	paths := []reviewPartPath{
 		{Path: "b/file.go", Bytes: 6},

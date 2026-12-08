@@ -1,10 +1,64 @@
 package engine
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
+
+const maxReviewParts = 12
 
 type reviewPartPath struct {
 	Path  string
 	Bytes int
+}
+
+type ChangeMapEntry struct {
+	Path      string   `json:"path"`
+	Hunks     [][2]int `json:"hunks"`
+	Additions int      `json:"additions"`
+	Deletions int      `json:"deletions"`
+}
+
+func buildChangeMap(diff string) []ChangeMapEntry {
+	ranges := changedRanges(diff)
+	counts := make(map[string]*ChangeMapEntry, len(ranges))
+	for path, hunks := range ranges {
+		counts[path] = &ChangeMapEntry{Path: path, Hunks: hunks}
+	}
+	current, old := "", ""
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			current, old = "", ""
+			continue
+		}
+		if strings.HasPrefix(line, "--- ") {
+			old = diffPath(strings.TrimPrefix(line, "--- "))
+			continue
+		}
+		if strings.HasPrefix(line, "+++ ") {
+			current = diffPath(strings.TrimPrefix(line, "+++ "))
+			if current == "/dev/null" {
+				current = old
+			}
+			continue
+		}
+		entry := counts[current]
+		if entry == nil || strings.HasPrefix(line, "@@") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "+"):
+			entry.Additions++
+		case strings.HasPrefix(line, "-"):
+			entry.Deletions++
+		}
+	}
+	entries := make([]ChangeMapEntry, 0, len(counts))
+	for _, entry := range counts {
+		entries = append(entries, *entry)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	return entries
 }
 
 func packReviewParts(paths []reviewPartPath, budget, maxParts int) ([][]reviewPartPath, []UncoveredPath) {
