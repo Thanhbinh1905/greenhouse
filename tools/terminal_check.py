@@ -89,8 +89,13 @@ forge = ThreadingHTTPServer(("127.0.0.1", 0), ForgeHandler)
 threading.Thread(target=forge.serve_forever, daemon=True).start()
 env["GREENHOUSE_GITHUB_API"] = f"http://127.0.0.1:{forge.server_port}"
 for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c",
-             "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+             "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"],
+             ["switch", "-c", "feature"]]:
     subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+(repo / "sample.txt").write_text("initial sample\n")
+subprocess.run(["git", "add", "sample.txt"], cwd=repo, env=env, check=True, capture_output=True)
+subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-m", "feature base"], cwd=repo, env=env, check=True, capture_output=True)
 
 
 def axi():
@@ -201,7 +206,7 @@ print(json.dumps({"type":"agent_settled","aborted":False}))
     for width in [56, 80, 100]:
         repo = root / f"responses-{width}"
         repo.mkdir()
-        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"], ["switch", "-c", "feature"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
         target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
         (repo / "sample.txt").write_text("candidate\n")
@@ -373,7 +378,7 @@ open("sample.txt","w").write("repaired\\n")
         global repo
         repo = root / name
         repo.mkdir()
-        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"]]:
+        for args in [["init", "-b", "main"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial"], ["switch", "-c", "feature"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
         bare = root / f"{name}.git"
