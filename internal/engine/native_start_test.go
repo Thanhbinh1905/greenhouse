@@ -128,7 +128,6 @@ func TestFreshMissingAgentAndLogin(t *testing.T) {
 }
 
 func TestNativeClaudeAndCodexDefaultModels(t *testing.T) {
-	t.Parallel()
 	for _, backend := range []string{BackendClaude, BackendCodex} {
 		t.Run(backend+"-review", func(t *testing.T) {
 			bin, repo, state, root, v := onePassWith(t, backend, "")
