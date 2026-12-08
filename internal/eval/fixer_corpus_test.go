@@ -2,6 +2,7 @@ package eval
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -22,6 +23,16 @@ func TestFixCorpusReferenceRepairs(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestLoadFixCorpusRejectsDuplicateManifestIDs(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "corpus.json"), []byte(`{"version":1,"revision":1,"cases":["duplicate","duplicate"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFixCorpus(root); err == nil {
+		t.Fatal("duplicate case ID accepted")
 	}
 }
 

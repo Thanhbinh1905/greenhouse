@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
 )
 
 func TestConventionalPullTitle(t *testing.T) {
@@ -293,18 +295,9 @@ func pipelineFixture(t *testing.T, plan func(root string) map[string]any) (strin
 func gateArgv(root, name string) []string { return []string{filepath.Join(root, "gate"), name} }
 
 func waitPipeline(t *testing.T, bin, repo, home string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	var last map[string]any
-	for time.Now().Before(deadline) {
-		last = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if s := runOf(t, last)["status"]; s != "running" && s != "cancelling" {
-			return last
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("pipeline did not settle before the package deadline: last=%v daemon=%s", last, daemonDiagnostics(home))
-	return nil
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 20*time.Millisecond, func(run map[string]any) bool {
+		return run["status"] != "running" && run["status"] != "cancelling"
+	}, "pipeline did not settle before the package deadline")
 }
 
 func stageOf(t *testing.T, v map[string]any, name string) map[string]any {
@@ -700,7 +693,9 @@ func TestRestartDuringCommandAdoptsRecordedOutcome(t *testing.T) {
 	for time.Now().Before(deadline) && countLines(t, filepath.Join(root, "commands.log"))["test"] == 0 {
 		time.Sleep(10 * time.Millisecond)
 	}
-	killRepairDaemon(t, home)
+	if err := daemonutil.KillDaemon(home); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(2 * time.Second)
 	recovered := waitLeave(t, bin, repo, home, "recovery-required")
 	run := runOf(t, recovered)

@@ -71,9 +71,9 @@ func TestWrapWordsKeepsIndentAndLongValuesWhole(t *testing.T) {
 
 func TestDisplayIDFitsWithSeparator(t *testing.T) {
 	id := strings.Repeat("a", 32) + strings.Repeat("b", 32)
-	for _, width := range []int{55, 79, 99} {
+	for _, width := range []int{1, 0, -1, 55, 79, 99} {
 		got := displayID(id, width)
-		if len([]rune(got)) > width-1 || (width-1 >= len(id)) != (got == id) {
+		if width > 1 && (len([]rune(got)) > width-1 || (width-1 >= len(id)) != (got == id)) {
 			t.Fatalf("width %d: displayed ID %q", width, got)
 		}
 	}

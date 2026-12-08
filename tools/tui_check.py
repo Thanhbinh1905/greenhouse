@@ -207,22 +207,50 @@ def no_agent(width):
     f = Fixture(f"none-{width}", agents=False)
     s = Session(f, width, "no-agent")
     try:
-        s.capture("first launch without an installed agent", r"Agent\s+none found: install pi, claude or codex", r"No supported agent found on PATH",
+        s.capture("first launch without a signed-in agent exits with guidance", r"No signed-in coding agent found", r"EXIT=0",
                   absent=[r"pi /", r"Run [0-9a-f]{32}", r"\[i\] Inspect"])
-        s.keys("Enter")
-        s.capture("Enter does not start anything without an agent", r"Nothing to run from here now")
         state = f.axi()
         assert state["run"]["status"] == "unconfigured" and state["run"]["review_used"] == 0
-        s.keys("q")
-        s.capture("q quits with a notice", r"Detached\. Nothing was cancelled", r"EXIT=0")
     finally:
         s.close()
         f.stop_daemon()
 
 
+def zero_config_review(s):
+    s.wait(r"Agent\s+Pi")
+    deadline = time.monotonic() + 30
+    state = s.fixture.axi()
+    while time.monotonic() < deadline:
+        if state["run"]["review_used"] > 0 and state["run"]["status"] not in {"running", "writing", "cancelling"}:
+            return state
+        time.sleep(0.05)
+        state = s.fixture.axi()
+    raise AssertionError(f"zero-config review did not settle: {state['run']['status']}")
+
+
+def start_new_run(s):
+    s.keys("a")
+    text = s.wait(r"Start a new run")
+    for _ in range(12):
+        if re.search(r"▸\s*Start a new run", " ".join(text.split())):
+            break
+        s.keys("Down")
+        text = s.screen()
+    else:
+        raise AssertionError(f"Start a new run was not selectable:\n{text}")
+    s.keys("Enter")
+    s.capture("new-run confirmation", r"Type new")
+    s.type("new")
+    s.keys("Enter")
+
+
 def first_screen(s):
-    return s.capture("first launch: one Run action, nothing collected yet", r"▸ Run review", r"Agent\s+Pi · native default model",
-                     r"Intent\s+collected from your agent session on Run", r"Target\s+main \(suggested\)",
+    state = zero_config_review(s)
+    assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+    s.capture("signed-in zero-config launch reviews immediately", r"Open findings", r"1 outstanding finding")
+    start_new_run(s)
+    return s.capture("new run is ready for intent collection", r"▸ Run review", r"Agent\s+Pi · native default model",
+                     r"Intent\s+.+", r"Target\s+main \(suggested\)",
                      absent=[r"Run [0-9a-f]{32}", r"\[i\] Inspect"])
 
 
@@ -237,11 +265,13 @@ def cancel_detach(width):
     f = Fixture(f"cancel-{width}")
     s = Session(f, width, "cancel-detach")
     try:
-        first_screen(s)
-        (f.bin / "delay").write_text("60")
-        s.keys("Enter")
-        s.capture("no matching agent session: Run asks one question", r"No local agent session started in this worktree", r"What should this change do\?")
-        assert f.axi()["run"].get("intent", "") == "" and f.axi()["run"]["review_used"] == 0
+        state = zero_config_review(s)
+        assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+        s.capture("zero-config review completes and opens findings", r"Open findings", r"1 outstanding finding")
+        start_new_run(s)
+        s.capture("new run is ready for intent editing", r"▸ Run review")
+        s.keys("Tab", "Tab", "Enter", "C-a", "C-k")
+        s.capture("editing intent on the new run", r"step 2 of 4", r"Intent\s+>")
         answer = "Fix q and x handling in sample so every reader of sample.txt sees corrected text"
         s.type(answer)
         s.capture("typing past the screen width keeps the cursor end visible; q and x stay in the answer", r"corrected text\s*$|corrected text\s*\n", absent=[r"EXIT="])
@@ -252,7 +282,14 @@ def cancel_detach(width):
         s.resize(width)
         s.capture("resize back while editing", r"sees corrected")
         s.type(" text")
+        s.keys("Escape")
+        s.capture("Esc returns to the agent step without losing the typed intent", r"step 1 of 4", r"Intent\s+Fix q and x handling")
         s.keys("Enter")
+        s.capture("typed intent is kept", r"Intent\s+> .*sees corrected text")
+        s.keys("Enter", "Enter", "Enter")
+        s.capture("intent saved for Run", r"Saved for Run\. Nothing has run yet")
+        (f.bin / "delay").write_text("60")
+        s.keys("Escape", "Enter")
         state = review_started(s)
         assert state["run"]["intent"] == answer, state["run"]["intent"]
         s.capture("live progress: stage, agent and elapsed time", r"Independent review · Pi · \d+s", r"x cancel", r"q detach")
@@ -296,7 +333,7 @@ def findings_repair(width):
         s.keys("Enter")
         s.capture("the typed intent is kept", r"Intent\s+> Fix q and x")
         s.keys("Enter", "Enter", "Enter")
-        s.capture("saved for Run; nothing sent", r"Saved for Run\. Nothing has run yet", r"Intent\s+Fix q and x · typed")
+        s.capture("saved for Run; nothing sent", r"Saved for Run\. Nothing has run yet", r"Intent\s+Fix q and x", r"Source: edited by you")
         assert f.axi()["run"]["review_used"] == 0 and f.axi()["run"].get("intent", "") == ""
         (f.bin / "delay").write_text("3")
         s.keys("Escape", "Enter")
@@ -349,6 +386,8 @@ def findings_repair(width):
 
 def settings_decision_reconnect(width):
     f = Fixture(f"decision-{width}")
+    f.session("claude", "22222222-matching", "Please fix sample.txt so the pipeline passes; keep it one line")
+    f.session("claude", "33333333-other-repo", "Unrelated request in another repository", cwd=f.dir / "other-repo")
     s = Session(f, width, "settings-decision")
     try:
         first_screen(s)
@@ -377,8 +416,6 @@ def settings_decision_reconnect(width):
         state = f.axi()
         assert state["defaults"]["preset"] == "full" and state["defaults"]["limit"] == 1, state["defaults"]
         s.keys("Escape")
-        f.session("claude", "22222222-matching", "Please fix sample.txt so the pipeline passes; keep it one line")
-        f.session("claude", "33333333-other-repo", "Unrelated request in another repository", cwd=f.dir / "other-repo")
         s.capture("Run pipeline is the one action", r"▸ Run pipeline")
         s.keys("Enter")
         state = f.settle(("running", "cancelling", "writing", "unconfigured"))
@@ -422,6 +459,8 @@ def sharded_review(width):
     f.git("add", "accounts", "billing", "reports", "sample.txt")
     f.git("commit", "-m", "Add accounts, billing and reports features")
     (f.bin / "sharded").write_text("fixture")
+    (f.state / "backends.json").write_text(json.dumps({"version": 2, "review_shards": True}))
+    (f.state / "backends.json").chmod(0o600)
     f.session("pi", "77777777-sharded", "Add accounts, billing and reports features", files=("accounts/profile.go", "billing/invoice.go", "reports/summary.go"))
     s = Session(f, width, "sharded-review")
     try:
@@ -450,16 +489,11 @@ def ambiguous_and_moved(width):
     f.session("pi", "55555555-pi", "Pi asked to reword the sample")
     s = Session(f, width, "ambiguous")
     try:
-        first_screen(s)
-        s.keys("Enter")
-        text = s.capture("two sessions match equally: one question", r"Several agent sessions", r"Claude session 44444444", r"Pi session 55555555", r"Type the intent myself")
-        if text.index("Pi session 55555555") > text.index("Claude session 44444444"):
-            s.keys("Down")
-        s.capture("the Pi session is focused", r"▸ Pi session 55555555")
-        s.keys("Enter")
-        state = review_started(s)
-        assert "Pi session 55555555" in state["run"]["intent"], state["run"]["intent"]
-        f.settle()
+        state = zero_config_review(s)
+        assert state["run"]["status"] == "outstanding-findings", state["run"]["status"]
+        selected = [label for label in ("Claude session 44444444", "Pi session 55555555") if label in state["run"]["intent"]]
+        assert len(selected) == 1, state["run"]["intent"]
+        s.capture("zero-config launch uses one matching session", r"Open findings", r"(Claude|Pi) session")
         s.keys("q")
         s.close()
         g = Fixture(f"moved-{width}")
@@ -509,7 +543,7 @@ try:
         ambiguous_and_moved(100)
         sharded_review(80)
         line_mode()
-        print(f"PASS: TUI at 56, 80 and 100 columns by 24 rows: missing agent, one Run collecting intent from a synthetic agent session with history isolation, no-match question, ambiguity choice, edited intent with Esc, moved head, live progress, resize while running, cancel versus detach and reattach, findings selection, repair and handback, details and help, settings draft with Apply and Save, decision, daemon loss and resync, three-shard review at 80 columns, NO_COLOR, piped stdin and TERM=dumb line mode; fixture {root}")
+        print(f"PASS: TUI at 56, 80 and 100 columns by 24 rows: missing agent, automatic zero-config review, explicit new-run intent collection, deterministic matching-session selection, edited intent with Esc, moved head, live progress, resize while running, cancel versus detach and reattach, findings selection, repair and handback, details and help, settings draft with Apply and Save, decision, daemon loss and resync, three-shard review at 80 columns, NO_COLOR, piped stdin and TERM=dumb line mode; fixture {root}")
 finally:
     try:
         tmux("kill-server", check=False)

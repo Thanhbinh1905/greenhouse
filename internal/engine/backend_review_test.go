@@ -99,7 +99,7 @@ func TestOnePassReviewThroughClaudeAndCodex(t *testing.T) {
 					t.Errorf("%s reviewer input lacks %q", c.backend, definition)
 				}
 			}
-			args := strs(calls[0]["args"])
+			args := stringsOf(calls[0]["args"])
 			joined := strings.Join(args, " ")
 			for _, required := range map[string][]string{
 				"claude": {"-p", "--output-format stream-json", "--json-schema", "--model " + c.model, "--tools Read,Grep,Glob", "--session-id", "--safe-mode", "--strict-mcp-config", "--setting-sources", "--permission-mode dontAsk"},
@@ -109,7 +109,7 @@ func TestOnePassReviewThroughClaudeAndCodex(t *testing.T) {
 					t.Errorf("%s argv lacks %q: %v", c.backend, required, args)
 				}
 			}
-			for _, key := range strs(calls[0]["env"]) {
+			for _, key := range stringsOf(calls[0]["env"]) {
 				if strings.HasPrefix(key, "CLAUDECODE") || strings.HasPrefix(key, "CLAUDE_CODE_") || strings.HasPrefix(key, "CODEX_THREAD") {
 					t.Errorf("author session variable %s reached the %s reviewer", key, c.backend)
 				}
@@ -152,7 +152,7 @@ func TestNativeBackendRecoversInvalidVerdict(t *testing.T) {
 			if len(calls) != 2 {
 				t.Fatalf("want one recovery turn: %v", calls)
 			}
-			first, last := strs(calls[0]["args"]), strs(calls[1]["args"])
+			first, last := stringsOf(calls[0]["args"]), stringsOf(calls[1]["args"])
 			if c.backend == "claude" {
 				id := ""
 				for i, a := range first {
