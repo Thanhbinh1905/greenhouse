@@ -57,22 +57,11 @@ type LineRange struct {
 var hiddenTestName = regexp.MustCompile(`(?m)^func (Test\w+)\(`)
 
 func LoadFixCorpus(root string) (*FixCorpus, error) {
-	b, err := os.ReadFile(filepath.Join(root, "corpus.json"))
+	manifest, err := loadManifest(root)
 	if err != nil {
 		return nil, err
 	}
-	var manifest struct {
-		Version  int      `json:"version"`
-		Revision int      `json:"revision"`
-		Cases    []string `json:"cases"`
-	}
-	if err := strictDecode(b, &manifest); err != nil {
-		return nil, fmt.Errorf("corpus.json: %w", err)
-	}
-	if manifest.Version != 1 {
-		return nil, errors.New("corpus.json: unsupported version")
-	}
-	listed := map[string]bool{}
+	listed := make(map[string]bool, len(manifest.Cases))
 	for _, id := range manifest.Cases {
 		listed[id] = true
 	}

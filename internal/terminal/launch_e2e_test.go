@@ -36,11 +36,7 @@ func TestLineLaunchReviewsCommittedBranchWithoutInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	binary := filepath.Join(root, "greenhouse")
-	build := exec.Command("go", "build", "-o", binary, "../../cmd/greenhouse")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build greenhouse: %v\n%s", err, output)
-	}
+	binary := testBinary(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = repo
 	cmd.Env = testEnvironment("PATH="+binDir+":"+os.Getenv("PATH"), "HOME="+home,
@@ -106,11 +102,7 @@ func TestLineLaunchExplainsMissingCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitTest(t, repo, "init", "-q", "-b", "feature")
-	binary := filepath.Join(root, "greenhouse")
-	build := exec.Command("go", "build", "-o", binary, "../../cmd/greenhouse")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build greenhouse: %v\n%s", err, output)
-	}
+	binary := testBinary(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = repo
 	cmd.Env = testEnvironment("PATH="+binDir, "HOME="+home, "GREENHOUSE_HOME="+stateHome, "TERM=dumb")
@@ -157,10 +149,7 @@ func TestLineLaunchRefusesAnEmptyDiffEvenWithAnOpenPullRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	binary := filepath.Join(root, "greenhouse")
-	if output, err := exec.Command("go", "build", "-o", binary, "../../cmd/greenhouse").CombinedOutput(); err != nil {
-		t.Fatalf("build greenhouse: %v\n%s", err, output)
-	}
+	binary := testBinary(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = repo
 	cmd.Env = testEnvironment("PATH="+binDir, "HOME="+home, "GREENHOUSE_HOME="+stateHome, "TERM=dumb")
@@ -215,11 +204,7 @@ func explainMissingAgent(t *testing.T, pi string) {
 	gitTest(t, repo, "checkout", "-qb", "feature")
 	writeTestFile(t, repo, "sample.txt", "changed\n")
 	gitTest(t, repo, "commit", "-qam", "Improve sample handling")
-	binary := filepath.Join(root, "greenhouse")
-	build := exec.Command("go", "build", "-o", binary, "../../cmd/greenhouse")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build greenhouse: %v\n%s", err, output)
-	}
+	binary := testBinary(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = repo
 	cmd.Env = testEnvironment("PATH="+binDir, "HOME="+home, "GREENHOUSE_HOME="+stateHome, "TERM=dumb")

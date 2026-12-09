@@ -82,13 +82,23 @@ func wrapMenuEntries(entries []string, width int) string {
 	return strings.Join(lines, "\n")
 }
 func displayID(id string, width int) string {
-	runes := []rune(id)
-	available := width - 1
-	if len(runes) <= available {
-		return id
+	return truncateMiddle(id, width-1)
+}
+
+func truncateMiddle(text string, width int) string {
+	if width <= 0 {
+		return ""
 	}
-	left := (available - 1) / 2
-	return string(runes[:left]) + "…" + string(runes[len(runes)-(available-1-left):])
+	runes := []rune(text)
+	if len(runes) <= width {
+		return text
+	}
+	if width == 1 {
+		return "…"
+	}
+	remaining := width - 1
+	left := remaining / 2
+	return string(runes[:left]) + "…" + string(runes[len(runes)-(remaining-left):])
 }
 func terminalText(text string) string {
 	width := terminalWidth()
@@ -107,16 +117,10 @@ func terminalText(text string) string {
 func ruleDigestLine(digest string, width int) string {
 	const label = "Digest: "
 	available := width - len(label)
-	runes := []rune(digest)
-	if len(runes) <= available {
-		return label + digest
+	if available <= 0 {
+		return label
 	}
-	if available <= 1 {
-		return label + "…"
-	}
-	remaining := available - 1
-	left := remaining / 2
-	return label + string(runes[:left]) + "…" + string(runes[len(runes)-(remaining-left):])
+	return label + truncateMiddle(digest, available)
 }
 
 func statePage(v engine.Response, live string, details bool) string {
@@ -335,6 +339,16 @@ func lineTerminal(h, path string) error {
 		input = line
 		return ok
 	}
+	promptScan := func(format string, args ...any) bool {
+		terminalPrompt(format, args...)
+		return scan()
+	}
+	confirm := func(expected, format string, args ...any) (bool, bool) {
+		if !promptScan(format, args...) {
+			return false, false
+		}
+		return input == expected, true
+	}
 	updates := make(chan liveUpdate, 1)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -395,24 +409,33 @@ func lineTerminal(h, path string) error {
 				continue
 			}
 			screen(transcriptPage(r.ID, logged.Transcript))
-			terminalPrompt("Press Enter to return\n> ")
-			if !scan() {
+			if !promptScan("Press Enter to return\n> ") {
 				return nil
 			}
 			continue
 		}
-		if op == "c" {
+		switch op {
+		case "c":
 			details = !details
-		}
-		if op == "v" {
+		case "v":
 			q.Op = "review"
-		}
-		if op == "x" {
+		case "x":
 			q.Op = "cancel"
+		case "h":
+			q.Op = "handback"
+		case "g":
+			q.Op = "pipeline"
+		case "m":
+			q.Op = "resolve-conflict"
+		case "l":
+			q.Op = "resolve-rules"
+		case "r":
+			q.Op = "rerun"
+		case "a":
+			q.Op = "cancel-auto-resume"
 		}
 		if op == "f" {
-			terminalPrompt("Finding IDs as shown (separated by commas or spaces):\n> ")
-			if !scan() {
+			if !promptScan("Finding IDs as shown (separated by commas or spaces):\n> ") {
 				return nil
 			}
 			var reviewed []string
@@ -430,16 +453,12 @@ func lineTerminal(h, path string) error {
 			q.Selected = selected
 			q.Op = "repair"
 		}
-		if op == "h" {
-			q.Op = "handback"
-		}
 		if op == "d" {
 			if v.Decision == nil {
 				message = "No open decision"
 				continue
 			}
-			terminalPrompt("Choice (%s):\n> ", strings.Join(v.Decision.Options, ", "))
-			if !scan() {
+			if !promptScan("Choice (%s):\n> ", strings.Join(v.Decision.Options, ", ")) {
 				return nil
 			}
 			q.Choice = input
@@ -448,8 +467,7 @@ func lineTerminal(h, path string) error {
 				continue
 			}
 			if q.Choice == "repair" && v.Decision.Kind == "findings" {
-				terminalPrompt("Finding IDs as shown (separated by commas or spaces; an empty line selects the whole group):\n> ")
-				if !scan() {
+				if !promptScan("Finding IDs as shown (separated by commas or spaces; an empty line selects the whole group):\n> ") {
 					return nil
 				}
 				selected, _, err := engine.ParseSelection(input, v.Decision.Findings)
@@ -460,8 +478,7 @@ func lineTerminal(h, path string) error {
 				q.Selected = selected
 			}
 			if q.Choice == "increase-cap" {
-				terminalPrompt("New limit:\n> ")
-				if !scan() {
+				if !promptScan("New limit:\n> ") {
 					return nil
 				}
 				if q.Limit, e = engine.ParseCount(input); e != nil {
@@ -469,8 +486,7 @@ func lineTerminal(h, path string) error {
 					continue
 				}
 			}
-			terminalPrompt("Reason:\n> ")
-			if !scan() {
+			if !promptScan("Reason:\n> ") {
 				return nil
 			}
 			q.Reason = input
@@ -481,8 +497,7 @@ func lineTerminal(h, path string) error {
 				message = "No open recovery"
 				continue
 			}
-			terminalPrompt("Recovery (%s):\n> ", strings.Join(r.Recovery.Options, ", "))
-			if !scan() {
+			if !promptScan("Recovery (%s):\n> ", strings.Join(r.Recovery.Options, ", ")) {
 				return nil
 			}
 			q.Choice = input
@@ -490,18 +505,11 @@ func lineTerminal(h, path string) error {
 				message = "unknown choice " + strconv.Quote(q.Choice) + "; enter an option exactly as listed; nothing submitted"
 				continue
 			}
-			terminalPrompt("Reason:\n> ")
-			if !scan() {
+			if !promptScan("Reason:\n> ") {
 				return nil
 			}
 			q.Reason = input
 			q.Op = "recover"
-		}
-		if op == "g" {
-			q.Op = "pipeline"
-		}
-		if op == "m" {
-			q.Op = "resolve-conflict"
 		}
 		if op == "p" {
 			agents := engine.SignedInAgents()
@@ -509,8 +517,7 @@ func lineTerminal(h, path string) error {
 				message = "No supported agent installed. Install pi, claude or codex on PATH and use its native login."
 				continue
 			}
-			terminalPrompt("Installed agents: %s\nReviewer agent [%s] (Enter keeps current):\n> ", strings.Join(agents, ", "), s.Settings.ReviewerBackend)
-			if !scan() {
+			if !promptScan("Installed agents: %s\nReviewer agent [%s] (Enter keeps current):\n> ", strings.Join(agents, ", "), s.Settings.ReviewerBackend) {
 				return nil
 			}
 			if input != "" && input != s.Settings.ReviewerBackend {
@@ -545,14 +552,12 @@ func lineTerminal(h, path string) error {
 				q.Expected = r.Token
 				q.Gate = v.Gate
 			}
-			terminalPrompt("Intent:\n> ")
-			if !scan() {
+			if !promptScan("Intent:\n> ") {
 				return nil
 			}
 			q.Intent = input
 			suggestion := repository.SuggestTarget(path)
-			terminalPrompt("Review committed changes against Git target [%s]:\n> ", suggestion)
-			if !scan() {
+			if !promptScan("Review committed changes against Git target [%s]:\n> ", suggestion) {
 				return nil
 			}
 			q.Target = input
@@ -561,23 +566,13 @@ func lineTerminal(h, path string) error {
 			}
 			q.Op = "prepare"
 		}
-		if op == "l" {
-			q.Op = "resolve-rules"
-		}
-		if op == "r" {
-			q.Op = "rerun"
-		}
-		if op == "a" {
-			q.Op = "cancel-auto-resume"
-		}
 		if op == "s" {
 			models, modelErr := call(h, engine.Request{Version: engine.MaxVersion, Op: "models", Path: path})
 			modelsText := strings.Join(models.Models, ", ")
 			if modelErr != nil {
 				modelsText = "catalog unavailable: " + modelErr.Error()
 			}
-			terminalPrompt("Current values and sources:\n%s\nSettings draft (current %s %s %d)\nEnter mode preset limit, e.g. ask one-pass 6:\n> ", engine.SettingsTable(s), s.Settings.Mode, s.Settings.Preset, s.Settings.Limit)
-			if !scan() {
+			if !promptScan("Current values and sources:\n%s\nSettings draft (current %s %s %d)\nEnter mode preset limit, e.g. ask one-pass 6:\n> ", engine.SettingsTable(s), s.Settings.Mode, s.Settings.Preset, s.Settings.Limit) {
 				return nil
 			}
 			draft := s.Settings
@@ -585,15 +580,13 @@ func lineTerminal(h, path string) error {
 				message = "Invalid draft: " + e.Error()
 				continue
 			}
-			terminalPrompt("Reviewer backend (pi, claude, codex) [%s]:\n> ", draft.ReviewerBackend)
-			if !scan() {
+			if !promptScan("Reviewer backend (pi, claude, codex) [%s]:\n> ", draft.ReviewerBackend) {
 				return nil
 			}
 			if value := input; value != "" {
 				draft.ReviewerBackend = value
 			}
-			terminalPrompt("Pi models: %s\nEnter default to use the native model. Claude and Codex also accept an exact model ID.\nReviewer model [%s]:\n> ", modelsText, draft.ReviewerModel)
-			if !scan() {
+			if !promptScan("Pi models: %s\nEnter default to use the native model. Claude and Codex also accept an exact model ID.\nReviewer model [%s]:\n> ", modelsText, draft.ReviewerModel) {
 				return nil
 			}
 			if value := input; value != "" {
@@ -602,15 +595,13 @@ func lineTerminal(h, path string) error {
 					draft.ReviewerModel = ""
 				}
 			}
-			terminalPrompt("Fixer backend (pi, claude, codex) [%s]:\n> ", draft.FixerBackend)
-			if !scan() {
+			if !promptScan("Fixer backend (pi, claude, codex) [%s]:\n> ", draft.FixerBackend) {
 				return nil
 			}
 			if value := input; value != "" {
 				draft.FixerBackend = value
 			}
-			terminalPrompt("Pi models: %s\nFixer model [%s]:\n> ", modelsText, draft.FixerModel)
-			if !scan() {
+			if !promptScan("Pi models: %s\nFixer model [%s]:\n> ", modelsText, draft.FixerModel) {
 				return nil
 			}
 			if value := input; value != "" {
@@ -619,8 +610,7 @@ func lineTerminal(h, path string) error {
 					draft.FixerModel = ""
 				}
 			}
-			terminalPrompt("Selected rules (comma-separated; ? means optional; file:/absolute/path):\n> ")
-			if !scan() {
+			if !promptScan("Selected rules (comma-separated; ? means optional; file:/absolute/path):\n> ") {
 				return nil
 			}
 			draft.Rules = []string{}
@@ -629,15 +619,13 @@ func lineTerminal(h, path string) error {
 					draft.Rules = append(draft.Rules, name)
 				}
 			}
-			terminalPrompt("Auto-resume (on, off; empty keeps %s):\n> ", engine.AutoResumeLabel(draft))
-			if !scan() {
+			if !promptScan("Auto-resume (on, off; empty keeps %s):\n> ", engine.AutoResumeLabel(draft)) {
 				return nil
 			}
 			if value := input; value != "" {
 				draft.AutoResume = value
 			}
-			terminalPrompt("[a] Apply to run  [d] Save user defaults\n[r] Save repository override  [c] Cancel\n> ")
-			if !scan() {
+			if !promptScan("[a] Apply to run  [d] Save user defaults\n[r] Save repository override  [c] Cancel\n> ") {
 				return nil
 			}
 			switch input {
@@ -661,38 +649,38 @@ func lineTerminal(h, path string) error {
 			if o.Status != "ignored" && o.PipelineStatus == "ignored" && o.PipelineDigest != "absent" {
 				digest, name = o.PipelineDigest, ".greenhouse-pipeline.json"
 			}
-			terminalPrompt("Trust %s of this repository (digest %.12s)? It applies to new runs. Type trust:\n> ", name, digest)
-			if !scan() {
+			accepted, scanned := confirm("trust", "Trust %s of this repository (digest %.12s)? It applies to new runs. Type trust:\n> ", name, digest)
+			if !scanned {
 				return nil
 			}
-			if input != "trust" {
+			if !accepted {
 				continue
 			}
 			q.Op, q.Digest, q.Reason = "trust", digest, "terminal trust"
 		} else if op == "u" {
-			terminalPrompt("Migrate older configuration files? Each keeps a backup. Type migrate:\n> ")
-			if !scan() {
+			accepted, scanned := confirm("migrate", "Migrate older configuration files? Each keeps a backup. Type migrate:\n> ")
+			if !scanned {
 				return nil
 			}
-			if input != "migrate" {
+			if !accepted {
 				continue
 			}
 			q.Op, q.Reason = "migrate", "terminal migrate"
 		} else if op == "b" {
-			terminalPrompt("Keep this run and start a linked rerun from start? Type rerun:\n> ")
-			if !scan() {
+			accepted, scanned := confirm("rerun", "Keep this run and start a linked rerun from start? Type rerun:\n> ")
+			if !scanned {
 				return nil
 			}
-			if input != "rerun" {
+			if !accepted {
 				continue
 			}
 			q.Op = "rerun-from-start"
 		} else if op == "n" {
-			terminalPrompt("Retain evidence and start New run? Type new:\n> ")
-			if !scan() {
+			accepted, scanned := confirm("new", "Retain evidence and start New run? Type new:\n> ")
+			if !scanned {
 				return nil
 			}
-			if input != "new" {
+			if !accepted {
 				continue
 			}
 			q.Op = "new"

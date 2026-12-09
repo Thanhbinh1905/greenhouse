@@ -40,7 +40,7 @@ func TestQuotaPausesOnePassReviewWithoutSpendingBudgetAndResumes(t *testing.T) {
 	if len(attempts) != 1 || attempts[0].(map[string]any)["reason"] != "quota" || attempts[0].(map[string]any)["outcome"] != "paused" {
 		t.Fatalf("paused attempt must be recorded: %v", attempts)
 	}
-	if !strings.Contains(v["explanation"].(string), "Codex quota exhausted") || !has(strs(v["actions"]), "resume") || !has(strs(v["actions"]), "rerun") {
+	if !strings.Contains(v["explanation"].(string), "Codex quota exhausted") || !has(stringsOf(v["actions"]), "resume") || !has(stringsOf(v["actions"]), "rerun") {
 		t.Fatalf("paused envelope needs an explanation and resume/rerun actions: %v %v", v["explanation"], v["actions"])
 	}
 	firstInput := run["review"].(map[string]any)["input_digest"]

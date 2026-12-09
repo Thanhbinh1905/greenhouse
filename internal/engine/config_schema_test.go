@@ -79,7 +79,7 @@ func TestLegacyConfigurationMigratesExplicitlyWithBackup(t *testing.T) {
 	if entry := configEntry(t, v, "pipeline.json"); entry["status"] != "older" || entry["version"] != 1.0 || entry["current"] != 2.0 {
 		t.Fatalf("legacy pipeline.json not reported as older: %v", entry)
 	}
-	if !has(strs(v["actions"]), "migrate") || !strings.Contains(strings.Join(strs(v["blocked"]), "\n"), "pipeline.json uses schema version 1") {
+	if !has(stringsOf(v["actions"]), "migrate") || !strings.Contains(strings.Join(stringsOf(v["blocked"]), "\n"), "pipeline.json uses schema version 1") {
 		t.Fatalf("migration not offered: %v %v", v["actions"], v["blocked"])
 	}
 	v = mutate(t, bin, repo, home, v, "apply", "full", map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"})
@@ -139,7 +139,7 @@ func TestLegacyConfigurationMigratesExplicitlyWithBackup(t *testing.T) {
 		t.Fatalf("replay changed the recorded migration: %v", replay)
 	}
 	v = axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
-	if configEntry(t, v, "pipeline.json")["status"] != "current" || has(strs(v["actions"]), "migrate") {
+	if configEntry(t, v, "pipeline.json")["status"] != "current" || has(stringsOf(v["actions"]), "migrate") {
 		t.Fatalf("migrated configuration still reported as older: %v", v["config"])
 	}
 	if prepared := axi(t, bin, repo, home, prepareRequest(v, "prepare-current", target)); prepared["outcome"] != "ok" {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,9 +38,9 @@ func openPTY(t *testing.T, cmd *exec.Cmd, cols, rows uint16) *ptyScreen {
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), unix.TIOCGPTN, uintptr(unsafe.Pointer(&number))); e != 0 {
 		t.Fatal(e)
 	}
-	slave, err := os.OpenFile("/dev/pts/"+itoa(number), os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err := os.OpenFile("/dev/pts/"+strconv.Itoa(int(number)), os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("no pty slave: %v", err)
 	}
 	size := unix.Winsize{Row: rows, Col: cols}
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &size); err != nil {
@@ -72,17 +73,6 @@ func openPTY(t *testing.T, cmd *exec.Cmd, cols, rows uint16) *ptyScreen {
 		_ = master.Close()
 	})
 	return screen
-}
-
-func itoa(n uint32) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits []byte
-	for ; n > 0; n /= 10 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-	}
-	return string(digits)
 }
 
 func (s *ptyScreen) mark() int {
@@ -152,10 +142,7 @@ func TestTUIEditedIntentReachesTheNextReview(t *testing.T) {
 	if err := os.Symlink(gitPath, filepath.Join(binDir, "git")); err != nil {
 		t.Fatal(err)
 	}
-	binary := filepath.Join(root, "greenhouse")
-	if output, err := exec.Command("go", "build", "-o", binary, "../../cmd/greenhouse").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, output)
-	}
+	binary := testBinary(t)
 	cmd := exec.Command(binary)
 	cmd.Dir = repo
 	cmd.Env = testEnvironment("PATH="+binDir+":/usr/bin", "HOME="+home, "GREENHOUSE_HOME="+stateHome, "TERM=xterm-256color")

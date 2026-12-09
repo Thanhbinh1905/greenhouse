@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,5 +39,72 @@ jobs:
           args: ./...
       - run: go build ./...
       - run: go vet ./...
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set TMPDIR
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Remove runner Git LFS filters
+        run: sudo git lfs uninstall --system
       - run: go test ./...
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set TMPDIR
+        run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Remove runner Git LFS filters
+        run: sudo git lfs uninstall --system
       - run: go test -race ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set short TMPDIR
+        run: |
+          mkdir -p "$RUNNER_TEMP/t"
+          echo "TMPDIR=$RUNNER_TEMP/t" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Build greenhouse
+        run: go build -o "$TMPDIR/greenhouse" ./cmd/greenhouse
+      - name: Run PTY and tmux checks
+        run: |
+          python3 tools/terminal_check.py "$TMPDIR/greenhouse" docs/evidence
+          python3 tools/native_start_check.py "$TMPDIR/greenhouse" docs/evidence/native
+          python3 tools/recovery_check.py "$TMPDIR/greenhouse" docs/evidence/recovery
+          python3 tools/events_check.py "$TMPDIR/greenhouse" docs/evidence/events
+          python3 tools/tui_check.py "$TMPDIR/greenhouse" docs/evidence/tui
+          python3 tools/notices.py "$TMPDIR/greenhouse" --check
+          GREENHOUSE_TEST_BINARY="$TMPDIR/greenhouse" python3 tools/daemon_cleanup_test.py
+      - name: Upload check transcripts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pty-check-evidence
+          path: docs/evidence
+
+  test:
+    if: always()
+    needs: [validate, unit, race, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all CI gates to pass
+        if: ${{ ! (needs.validate.result == 'success' && needs.unit.result == 'success' && needs.race.result == 'success' && needs.integration.result == 'success') }}
+        run: exit 1

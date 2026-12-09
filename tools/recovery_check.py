@@ -112,6 +112,7 @@ def fixture(width):
     git("init", "-b", "main")
     git("commit", "--allow-empty", "-m", "initial")
     target = git("rev-parse", "HEAD")
+    git("switch", "-c", "feature")
     (repo / "sample.txt").write_text("review me\n")
     git("add", "sample.txt")
     git("commit", "-m", "candidate")

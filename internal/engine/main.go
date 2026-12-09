@@ -296,7 +296,7 @@ func persist(h string, s *Store) error {
 }
 
 func persistSnapshot(h string, s *Store) ([]byte, error) {
-	return persistSnapshotWithWriter(h, s, writeFileDurably)
+	return persistSnapshotWithWriter(h, s, runner.WriteFileDurably)
 }
 
 func persistWithWriter(h string, s *Store, write func(string, []byte) error) error {
@@ -925,12 +925,6 @@ func handleRequest(s *Store, q Request) Response {
 					return fail("host validation requires a trusted local-only pipeline plan", r)
 				}
 			}
-			if r.Target != "" {
-				target, err := repository.CommittedTarget(r.Submitted.Worktree, q.Target)
-				if err != nil || target != r.Target {
-					return fail("target is immutable after preparation", r)
-				}
-			}
 		}
 		if q.Intent != "" && !ValidText(q.Intent) {
 			return fail("invalid intent", r)
@@ -940,11 +934,11 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		if q.Target != "" && r.Target != "" {
 			target, err := repository.CommittedTarget(r.Submitted.Worktree, q.Target)
-			if err != nil {
+			if err != nil || target != r.Target {
+				if q.Op == "validate" || err == nil {
+					return fail("target is immutable after preparation", r)
+				}
 				return fail(err.Error(), r)
-			}
-			if target != r.Target {
-				return fail("target is immutable after preparation", r)
 			}
 		}
 		if q.Intent != "" && r.Pipeline == nil && ownReviews(r) == 0 {
@@ -1006,10 +1000,6 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		if custodyHeld(s, r) {
 			return fail(custodyError(r).Error(), r)
-		}
-		actor := q.Client
-		if actor != "terminal" {
-			actor = "axi"
 		}
 		next, err := applyChoice(s, r, d, Answer{Choice: q.Choice, Actor: actor, Reason: q.Reason, Action: q.Action, Selected: q.Selected, Limit: q.Limit})
 		if err != nil {
@@ -1120,10 +1110,7 @@ func handleRequest(s *Store, q Request) Response {
 		cancelAutoResume(paused, actor)
 	}
 	v := view(s, r)
-	b, _ := json.Marshal(v)
-	var frozen Response
-	_ = json.Unmarshal(b, &frozen)
-	s.Receipts[q.Action] = Receipt{d, frozen}
+	s.Receipts[q.Action] = Receipt{d, frozen(v)}
 	return v
 }
 func frozen(v Response) Response {
@@ -1176,7 +1163,7 @@ func Daemon(h string) (retErr error) {
 		}
 	}()
 	pid, _ := json.Marshal(os.Getpid())
-	if e = writeFileDurably(filepath.Join(h, "pid"), pid); e != nil {
+	if e = runner.WriteFileDurably(filepath.Join(h, "pid"), pid); e != nil {
 		return e
 	}
 	defer func() { _ = os.Remove(filepath.Join(h, "pid")) }() // Best-effort cleanup of daemon pid file.
@@ -1227,16 +1214,9 @@ func Daemon(h string) (retErr error) {
 		}()
 	}
 	type completion struct {
-		finalization                bool
-		run, execution, status, log string
-		result                      *Verdict
-		repair                      *Repair
-		failure                     *BackendFailure
-		answer                      agentAnswer
-		snapshot                    string
-		confinement                 *runner.Confinement
-		shards                      *ShardReview
-		inputDigests                map[string]string
+		reviewOutcome
+		run, execution string
+		repair         *Repair
 	}
 	type repairProgress struct {
 		run, id string
@@ -1519,7 +1499,7 @@ func Daemon(h string) (retErr error) {
 				reviewed := executeReview(ctx, &x, shards)
 				cancel()
 				select {
-				case completed <- completion{finalization: reviewed.Finalization, run: runID, execution: x.ID, status: reviewed.Status, log: reviewed.Log, result: reviewed.Result, failure: reviewed.Failure, answer: reviewed.Answer, snapshot: reviewed.Snapshot, confinement: reviewed.Confinement, shards: reviewed.Shards, inputDigests: reviewed.InputDigests}:
+				case completed <- completion{reviewOutcome: reviewed, run: runID, execution: x.ID}:
 				case <-stopped:
 				}
 			}()
@@ -1673,8 +1653,8 @@ func Daemon(h string) (retErr error) {
 				return errors.New("execution identity mismatch")
 			}
 			delete(active, r.ID)
-			recordReviewEvidence(r.Review, done.snapshot, done.confinement)
-			finishReview(r, reviewOutcome{Finalization: done.finalization, InputDigests: done.inputDigests, Status: done.status, Log: done.log, Result: done.result, Failure: done.failure, Answer: done.answer, Shards: done.shards})
+			recordReviewEvidence(r.Review, done.Snapshot, done.Confinement)
+			finishReview(r, done.reviewOutcome)
 			if err := commit(s); err != nil {
 				return err
 			}

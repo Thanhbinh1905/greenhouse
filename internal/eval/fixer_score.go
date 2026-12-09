@@ -5,9 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -188,12 +189,7 @@ func scopeViolations(head, repaired map[string]string, scope []LineRange) []stri
 }
 
 func sortedKeys(m map[string]bool) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(m))
 }
 
 // ScoreFix scores one repair. responses maps each selected finding label to
@@ -233,12 +229,7 @@ func ScoreFix(k FixCase, responses map[string]string, repaired map[string]string
 }
 
 func sortedTests(t TestOutcomes) []string {
-	out := make([]string, 0, len(t))
-	for k := range t {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(t))
 }
 
 func SummarizeFix(scores []FixScore) FixSummary {
