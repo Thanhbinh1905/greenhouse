@@ -41,15 +41,34 @@ Overlap means the same file and intersecting line ranges. A confirmation pass ca
 
 Every finding in `findings` that went through a pass carries `confirmation` with `status`, `reported_priority` and `evidence`; `run.review.result` and `host_result` show it. Dropped findings appear in `run.review.result.dismissed` and `host_result.dismissed_findings` with the same object, so a host can audit what Greenhouse discarded. A dropped finding also leaves the run's finding ledger, so it does not block later reviews. If the controller restarts after the review verdict but before its confirmation passes complete, [recovery](recovery.md) adopts the verdict and marks each unconfirmed blocking finding `unconfirmed`; it keeps blocking. A cancelled confirmation pass cancels the review.
 
-## Review parts
+## Feature shards
 
-A change that exceeds the prompt budget is packed deterministically into at most 12 parts. Greenhouse sorts paths by directory and applies first-fit packing under the measured prompt budget. Changes that fit one prompt keep the single-review path and make no extra model call.
+Feature sharding is disabled by default. Set `"review_shards": true` in the private per-user `backends.json` to enable it. Without that setting, reviews make no planner call and store no shard state.
 
-Each part reviews its paths against the complete read-only candidate snapshot. Its `ChangeMap` lists all changed paths, hunk ranges, and added and removed line counts without diff bodies. Greenhouse merges part findings, coverage, uncovered paths and usage into one review verdict. `host_result.parts` reports each part's index, paths, status and verdict. Paths beyond the cap use the `part_budget` uncovered reason.
+A sharded review of three or more changed paths starts with a shard planner. The planner is one call to the configured reviewer backend and model, with low effort and no tools. It receives the run intent, the changed paths and their added and removed line counts, and returns named shards, each with a one-line feature summary and its paths. Hosts and users supply no input for this step.
 
-Each part prompt must fit the reviewer's prompt-token limit. A refused or inconclusive part prevents a clean verdict. A path remains uncovered only when no part reviewed it. Rereviews run all parts again.
+Greenhouse validates the plan: every changed path is in exactly one shard, no shard is empty or unnamed, and there are at most 6 shards. An invalid plan, a planner failure or a one-shard plan runs the review unsplit, exactly as a review of one or two paths does.
 
-`run.review.input_digests` maps reviewer execution IDs to SHA-256 digests of their initial stdin. A finalization turn retains the initial digest for its execution ID.
+With a valid plan of two or more shards:
+
+1. Each shard is reviewed with the normal review input, limited to its paths. The input adds `Shard` with the shard's `Name`, `Summary` and `OtherShards`. The review budget, tool-call budget, `review_passes`, [confirmation](#blocking-finding-confirmation) and follow-up passes for [skipped paths](#generated-and-uncovered-paths) apply to each shard separately. At most 2 shards run at a time.
+2. After every shard settles, a boundary pass reviews the full diff. Its `Shard` carries `Boundary: true` and the shard `Plan`, and it reports only defects in interactions between shards. A cancelled, paused or stale shard skips the boundary pass.
+3. The run gets one verdict. It is `findings` when any shard or the boundary pass has a blocking finding or settles with findings. Otherwise it is inconclusive when any part is inconclusive, then `partial` when any part is partial, then `clean`. A cancelled, paused, unconfigured or stale part settles the whole review that way. Findings, coverage and uncovered paths are merged across parts.
+
+`run.review.shards` stores the plan and each part's result in the same review record:
+
+- `head`: candidate that produced the shard results.
+- `planner`: `planned`, or why the review ran unsplit, for example `invalid plan: a.go is in no shard`.
+- `shards[]`: `name`, `summary`, `paths`, `status`, `result`, `usage`, `executions` and per-execution `input_digests`.
+- `boundary`: the boundary pass, with the same fields as a shard.
+
+`run.review.input_digests` maps reviewer execution IDs to SHA-256 digests of their initial stdin. It includes planner, shard, boundary and confirmation executions; a finalization turn retains the initial digest for its execution ID. These digests let evaluators verify each saved input against the execution that received it.
+
+On rereview, Greenhouse compares the new head with the prior reviewed head. Shards whose paths did not change keep their prior results; changed shards and the boundary pass rerun. New paths are assigned by the planner, with a separate shard as fallback. Reused findings are carried forward with the new reviewed head.
+
+The planner's usage counts in `run.review.usage`. `host_result.shards` lists each shard and the boundary pass with `name`, `summary`, `paths`, `boundary`, `status` and `verdict`. The field is omitted for an unsplit review. A host keeps reading the overall `status`, `verdict` and `findings`.
+
+The initial 33-case benchmark reported 5/54 expected claims for sharded review versus 6/54 without sharding, with 8 and 7 clean-case blocks in the sharded passes versus 8 and 3 without sharding. Those runs used a shared capture directory for concurrent shard processes, so their per-case captures, usage and timing are not reliable. The merged verdicts still provide the reported claim and blocking counts, but do not treat the old cost or latency comparison as validated. The evaluator now isolates captures by reviewer execution; rerun the benchmark before relying on the full trade-off. Keep sharding disabled meanwhile; see [issue 111](https://github.com/Thanhbinh1905/greenhouse/issues/111).
 
 ## Host identity
 
@@ -120,10 +139,10 @@ Run inspection includes `run.started_at` and `run.stage_started_at` for new runs
 
 - `cache_write_tokens`: tokens written to cache.
 - `cost_source`: `provider` when the backend reports cost, `estimate` when Greenhouse estimates cost, or `unknown` otherwise.
-- `model_calls`: model invocations, including finalization and confirmation calls.
+- `model_calls`: model invocations, including finalization, confirmation and planner calls.
 - `wall_ms`: elapsed time from review start to settlement.
 
-`usage_breakdown` is omitted when empty. Otherwise, it lists each stage that ran, with `backend`, `model`, its own `usage`, and optional `name`. Stage names are `review`, `finalization`, `follow_up`, `confirmation` and `pass`. Both `host_result` and `run.review` include these fields for terminal reviews, including failed and inconclusive reviews.
+`usage_breakdown` is omitted when empty. Otherwise, it lists each stage that ran, with `backend`, `model`, its own `usage`, and optional `name`. A sharded review uses the shard name; a pass uses its index. A sharded pass combines both, such as `Alpha/1`; a boundary pass uses `boundary/1`. Stage names are `review`, `finalization`, `follow_up`, `confirmation`, `planner`, `shard`, `boundary` and `pass`. Both `host_result` and `run.review` include these fields for terminal reviews, including failed and inconclusive reviews.
 
 `verdict` is `clean`, `findings`, `inconclusive` or `partial`, and is empty until the review settles. Status and verdict agree: inconclusive has no verdict, clean uses `clean-review`, findings uses `outstanding-findings`, and partial uses `partial-review`. `partial` comes with `status: "partial-review"`; see [generated and uncovered paths](#generated-and-uncovered-paths). `current` is false once the worktree branch or head moved, or the review went stale; a host must not record a verdict whose `current` is false as evidence for any head. Every finding carries the head it was reviewed on. Translate findings by `id`.
 
@@ -141,7 +160,7 @@ A backend pause, such as an exhausted quota, keeps the review's grant and gives 
 
 The reviewer receives a JSON metadata header followed by plain-text `Diff`, `Files`, and optional submodule log and diff sections. Submodule pin metadata remains in the JSON header. The file bodies are not JSON-string escaped: source quotes and backslashes remain as written in the candidate. `Diff` contains the complete admitted diff, and `Paths` contains every changed path, including deletions and gitlinks. Coverage must include every path. [Generated and uncovered paths](#generated-and-uncovered-paths) are the exceptions. `Files` contains candidate content for paths that still exist. Each included line retains its candidate line number.
 
-Small files are numbered before applying the review context window. Larger files use the union of candidate hunk ranges with three extra context lines, clamped to the file. `...` marks omitted lines. Each file receives at most 64 KiB. If the complete review exceeds the prompt budget, paths are packed into review parts, each measured against the model's prompt limit. Paths that cannot fit a part or exceed the 12-part cap are uncovered with a typed reason, and the review cannot be clean. The 768 KiB aggregate and 64 MiB candidate-blob limits do not refuse a review. A candidate blob above 64 MiB or a diff above 64 MiB is uncovered or refused with a typed reason. A finding's `start` and `end` may extend beyond changed hunks if its range overlaps at least one changed hunk. Greenhouse clamps the reported range to the overlapping hunk ranges; a range spanning multiple hunks is clamped to the outer bounds of the overlaps. A finding with no overlap is rejected. Rejections appear in `run.review.result.rejected_findings` and `host_result.rejected_findings`, with the submitted finding and reason, as well as in review diagnostics. The read-only snapshot supplies additional context.
+Small files are numbered before applying the review context window. Larger files use the union of candidate hunk ranges with three extra context lines, clamped to the file. `...` marks omitted lines. Each file receives at most 64 KiB. If their combined content exceeds 768 KiB, Greenhouse uses hunk windows for all files. A file whose windows still exceed 64 KiB becomes an uncovered path. Windows that still exceed the combined limit are refused. A finding's `start` and `end` may extend beyond changed hunks if its range overlaps at least one changed hunk. Greenhouse clamps the reported range to the overlapping hunk ranges; a range spanning multiple hunks is clamped to the outer bounds of the overlaps. A finding with no overlap is rejected. Rejections appear in `run.review.result.rejected_findings` and `host_result.rejected_findings`, with the submitted finding and reason, as well as in review diagnostics. The read-only snapshot supplies additional context. Candidate blob reads stop at 16 MiB; a blob above that limit or hunk windows that cannot fit are refused.
 
 A gitlink has a synthetic `Files` entry: `1: Subproject commit <new pin>`. Findings on that path use line 1. Finding identities normalize this synthetic content using the same `code-v1` calculation as text. `Submodules` contains `Path`, `Old`, `New`, `Log`, `Diff`, and `Truncated`. Pins come from the review base and candidate trees. Logs and diffs each retain at most 128 KiB; `Truncated` and an omission marker identify shortened ranges. Added or removed gitlinks have no two-pin range.
 
@@ -151,7 +170,7 @@ The complete rendered reviewer input, including the JSON metadata header and pla
 
 | `error_code` | Meaning |
 |---|---|
-| `review_input_too_large` | A fixed prompt component or rendered part cannot fit its model prompt limit. For a complete diff up to 64 MiB, when its size exceeds 1 MiB Greenhouse keeps changed paths whose diffs fit within 1 MiB and lists the rest in `uncovered`. Their reason is `diff_bound`. Generated paths count in short form. A diff above 64 MiB is not reviewable and settles partial with typed uncovered paths. A refusal names the limit and underlying cause. Rendered-input errors list byte contributors: `diff`, `files`, `criteria`, `responses`, and `total`, plus the largest available paths. The `diff` and `files` values count their literal plain-text representation, including file headings and numbering. Earlier read or window refusals name the path and limit, and identify sizes not yet measured. The check also reports encoded `submodules` metadata and plain-text range bytes when present. |
+| `review_input_too_large` | The rendered bundle, a candidate blob, or combined hunk windows exceed a limit. For a complete diff up to 64 MiB, when its size exceeds 1 MiB Greenhouse keeps changed paths whose diffs fit within 1 MiB and lists the rest in `uncovered`. Their reason is `diff_bound`. Generated paths count in short form. A diff above 64 MiB is refused with its limit and cause. A refusal names the limit and underlying cause. Rendered-input errors list byte contributors: `diff`, `files`, `criteria`, `responses`, and `total`, plus the largest available paths. The `diff` and `files` values count their literal plain-text representation, including file headings and numbering. Earlier read or window refusals name the path and limit, and identify sizes not yet measured. The check also reports encoded `submodules` metadata and plain-text range bytes when present. |
 | `prepare_failed` | Preparation could not capture or validate its input. The error includes the underlying cause. |
 | `unsupported_binary_diff` | A binary patch cannot be reviewed. The error names the path. |
 | `submodule_unavailable` | A submodule pin is unavailable locally. The error names the path and both pins. |
@@ -208,7 +227,7 @@ A backend can still overflow its context while it explores. When pi exits non-ze
 Greenhouse enforces a wall-time budget for each reviewer attempt, including its finalization turn. The default is `30m`. Set `review_budget` in the private per-user `backends.json` to a positive Go duration at most `1h`:
 
 ```json
-{"version": 2, "review_budget": "30m", "review_passes": 1}
+{"version": 2, "review_budget": "30m", "review_passes": 1, "review_shards": false}
 ```
 
 Set `review_passes` in the same private `backends.json` to run 1-3 independent first passes concurrently; the default is 1, which preserves the existing single-pass behavior. Each pass uses the same input and its own review budget. Greenhouse unions path coverage and findings, collapsing findings in the same file whose line ranges overlap, and sends the merged blocking findings through the existing confirmation step. More passes increase reviewer cost and may increase provider load and latency; parallel execution limits wall-time growth when the backend allows concurrent calls.

@@ -280,30 +280,31 @@ func targetDisplay(worktree, commit, preferred string) string {
 	return name + " @ " + targetLabel(commit)
 }
 
-func reviewPartProgressLines(r *engine.Run) []string {
-	if r != nil && r.Review != nil && len(r.Review.Parts) > 1 {
-		parts := r.Review.Parts
-		settled := 0
-		lines := make([]string, 0, len(parts)+1)
-		for _, part := range parts {
-			if part.Status != "" && part.Status != "pending" && part.Status != "running" {
-				settled++
-			}
-		}
-		lines = append(lines, fmt.Sprintf("Review (%d/%d)", settled, len(parts)))
-		for _, part := range parts {
-			verdict := (*engine.Verdict)(nil)
-			if part.Verdict != "" {
-				verdict = &engine.Verdict{Verdict: part.Verdict}
-			}
-			lines = append(lines, fmt.Sprintf("Part %d · %s", part.Index, partStatus(part.Status, verdict)))
-		}
-		return lines
+func shardProgressLines(r *engine.Run) []string {
+	if r == nil || r.Review == nil || r.Review.Shards == nil || len(r.Review.Shards.Shards) < 2 {
+		return nil
 	}
-	return nil
+	shards := r.Review.Shards
+	settled := 0
+	lines := make([]string, 0, len(shards.Shards)+2)
+	for _, shard := range shards.Shards {
+		if shard.Status != "" && shard.Status != "pending" && shard.Status != "running" {
+			settled++
+		}
+	}
+	lines = append(lines, fmt.Sprintf("Review (%d/%d)", settled, len(shards.Shards)))
+	for _, shard := range shards.Shards {
+		status := shardStatus(shard.Status, shard.Result)
+		lines = append(lines, shard.Name+" · "+status)
+	}
+	if shards.Boundary != nil {
+		status := shardStatus(shards.Boundary.Status, shards.Boundary.Result)
+		lines = append(lines, "Boundary pass · "+status)
+	}
+	return lines
 }
 
-func partStatus(status string, result *engine.Verdict) string {
+func shardStatus(status string, result *engine.Verdict) string {
 	if result != nil && result.Verdict != "" {
 		return result.Verdict
 	}

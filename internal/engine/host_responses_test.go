@@ -280,30 +280,6 @@ else:
 	}
 }
 
-func TestFinishReviewClearsResultForInconclusiveOutcome(t *testing.T) {
-	_, repo, _ := fixture(t)
-	submitted, err := repository.Resolve(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &Run{
-		Status:    "running",
-		Host:      &Host{Name: "host", ID: "review"},
-		Submitted: submitted,
-		Configs:   []Snapshot{{Settings: Settings{Limit: 1}}},
-		Review:    &Execution{ID: "review", Status: "running"},
-	}
-	done := reviewOutcome{
-		Status: "inconclusive",
-		Result: &Verdict{Head: "head", Verdict: "partial", Coverage: []string{"a.go"}, Findings: []Finding{{ID: "partial-finding"}}},
-	}
-	finishReview(r, done)
-	host := hostResult(r, true)
-	if r.Status != "inconclusive" || r.Review.Result != nil || host.Status != "inconclusive" || host.Verdict != "" {
-		t.Fatalf("stored status=%q result=%+v host=%+v; want inconclusive without a verdict", r.Status, r.Review.Result, host)
-	}
-}
-
 func TestCleanHostRereviewSettlesInheritedFindings(t *testing.T) {
 	_, repo, _ := fixture(t)
 	submitted, err := repository.Resolve(repo)

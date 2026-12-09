@@ -368,14 +368,14 @@ type RetryPolicy struct {
 	MaxSeconds  int `json:"max_seconds"`
 }
 type BackendsConfig struct {
-	ReviewBudget       string                     `json:"review_budget,omitempty"`
-	ReviewPasses       int                        `json:"review_passes,omitempty"`
-	LegacyReviewShards json.RawMessage            `json:"review_shards,omitempty"`
-	Claude             *AgentCLI                  `json:"claude,omitempty"`
-	Codex              *AgentCLI                  `json:"codex,omitempty"`
-	Fallback           map[string][]BackendChoice `json:"fallback,omitempty"`
-	AutoResume         *RetryPolicy               `json:"auto_resume,omitempty"`
-	Writable           map[string][]string        `json:"writable,omitempty"`
+	ReviewBudget string                     `json:"review_budget,omitempty"`
+	ReviewPasses int                        `json:"review_passes,omitempty"`
+	ReviewShards bool                       `json:"review_shards,omitempty"`
+	Claude       *AgentCLI                  `json:"claude,omitempty"`
+	Codex        *AgentCLI                  `json:"codex,omitempty"`
+	Fallback     map[string][]BackendChoice `json:"fallback,omitempty"`
+	AutoResume   *RetryPolicy               `json:"auto_resume,omitempty"`
+	Writable     map[string][]string        `json:"writable,omitempty"`
 }
 
 func trustedBackends() (BackendsConfig, error) {

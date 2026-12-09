@@ -1223,15 +1223,15 @@ func Daemon(h string) (retErr error) {
 		value   Repair
 		ack     chan bool
 	}
-	type reviewPartProgress struct {
+	type shardProgress struct {
 		run, id string
-		part    ReviewPart
+		value   *ShardReview
 		ack     chan bool
 	}
 	completed := make(chan completion, 16)
 	repairCompleted := make(chan completion)
 	repairProgresses := make(chan repairProgress)
-	reviewPartProgresses := make(chan reviewPartProgress)
+	shardProgresses := make(chan shardProgress)
 	connections := make(chan net.Conn)
 	pending := make(chan net.Conn, 64)
 	defer func() {
@@ -1294,11 +1294,11 @@ func Daemon(h string) (retErr error) {
 	}
 	events := newFeed(s)
 	defer events.close()
-	checkpointReviewPart := func(runID, id string) func(ReviewPart) bool {
-		return func(part ReviewPart) bool {
+	shardCheckpoint := func(runID, id string) func(*ShardReview) bool {
+		return func(value *ShardReview) bool {
 			ack := make(chan bool, 1)
 			select {
-			case reviewPartProgresses <- reviewPartProgress{run: runID, id: id, part: part, ack: ack}:
+			case shardProgresses <- shardProgress{run: runID, id: id, value: value, ack: ack}:
 			case <-stopped:
 				return false
 			}
@@ -1365,8 +1365,12 @@ func Daemon(h string) (retErr error) {
 			ctx = observeProcesses(ctx, r.ID, logStep, emit)
 			pc, target, candidate, source := *p, r.Target, r.Candidate, r.Submitted
 			var review Execution
+			var shards *shardSource
 			if r.Review != nil {
 				review = *r.Review
+				if step.Kind == "review" {
+					shards = newShardSource(r)
+				}
 				if step.Kind == "delivery" && step.Stage == "pr" && review.Result != nil {
 					pc.addReview(&review)
 				}
@@ -1402,8 +1406,11 @@ func Daemon(h string) (retErr error) {
 						emit(event)
 					}
 				case "review":
-					reviewed := executeReviewWithProgress(ctx, &review, checkpointReviewPart(o.Run, review.ID))
-					o.Finalization, o.InputDigests = reviewed.Finalization, reviewed.InputDigests
+					if shards != nil {
+						shards.progress = shardCheckpoint(o.Run, review.ID)
+					}
+					reviewed := executeReview(ctx, &review, shards)
+					o.Finalization, o.Shards, o.InputDigests = reviewed.Finalization, reviewed.Shards, reviewed.InputDigests
 					o.Status, o.Result, o.Log, o.Failure, o.Answer, o.Snapshot, o.Confinement = reviewed.Status, reviewed.Result, reviewed.Log, reviewed.Failure, reviewed.Answer, reviewed.Snapshot, reviewed.Confinement
 				case "repair":
 					executeRepair(ctx, &repair, source, checkpoint(o.Run, repair.ID))
@@ -1484,9 +1491,12 @@ func Daemon(h string) (retErr error) {
 			active[r.ID] = cancel
 			ctx = runner.WithProcessTimeout(ctx, executorTimeout(r.Configs[len(r.Configs)-1].Settings))
 			ctx = observeProcesses(ctx, r.ID, "review", emit)
-			runID, x := r.ID, *r.Review
+			runID, x, shards := r.ID, *r.Review, newShardSource(r)
+			if shards != nil {
+				shards.progress = shardCheckpoint(runID, x.ID)
+			}
 			go func() {
-				reviewed := executeReviewWithProgress(ctx, &x, checkpointReviewPart(runID, x.ID))
+				reviewed := executeReview(ctx, &x, shards)
 				cancel()
 				select {
 				case completed <- completion{reviewOutcome: reviewed, run: runID, execution: x.ID}:
@@ -1578,27 +1588,22 @@ func Daemon(h string) (retErr error) {
 				return err
 			}
 			continue
-		case progress := <-reviewPartProgresses:
-			r := s.Runs[progress.run]
-			ok := r != nil && r.Review != nil && r.Review.ID == progress.id && r.Status == "running"
-			if ok {
-				index := progress.part.Index - 1
-				ok = index >= 0 && index < len(r.Review.Parts)
-				if ok {
-					r.Review.Parts[index].Status = progress.part.Status
-					r.Review.Parts[index].Verdict = progress.part.Verdict
-					if err := commit(s); err != nil {
-						progress.ack <- false
-						return err
-					}
-				}
-			}
-			progress.ack <- ok
-			continue
 		case progress := <-repairProgresses:
 			r := s.Runs[progress.run]
 			ok := acceptRepairProgress(r, progress.id, progress.value)
 			if ok {
+				if err := commit(s); err != nil {
+					progress.ack <- false
+					return err
+				}
+			}
+			progress.ack <- ok
+			continue
+		case progress := <-shardProgresses:
+			r := s.Runs[progress.run]
+			ok := r != nil && r.Review != nil && r.Review.ID == progress.id && r.Status == "running"
+			if ok {
+				r.Review.Shards = progress.value
 				if err := commit(s); err != nil {
 					progress.ack <- false
 					return err
@@ -1912,7 +1917,7 @@ func finishReview(r *Run, done reviewOutcome) {
 	if err != nil || id != r.Submitted {
 		status = "stale"
 	}
-	if status == "cancelled" || status == "stale" || status == "inconclusive" {
+	if status == "inconclusive" || status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
 	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {

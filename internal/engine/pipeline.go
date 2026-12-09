@@ -891,12 +891,9 @@ func completeStep(r *Run, o stepOutcome) error {
 		if x == nil || x.ID != o.Step {
 			return errors.New("review identity mismatch")
 		}
-		if o.Status == "inconclusive" {
-			o.Result = nil
-		}
 		x.Status, x.Log, x.Result = o.Status, o.Log, o.Result
 		recordReviewEvidence(x, o.Snapshot, o.Confinement)
-		retainReviewMetadata(x, reviewOutcome{Status: o.Status, Answer: o.Answer, Finalization: o.Finalization, InputDigests: o.InputDigests})
+		retainReviewMetadata(x, reviewOutcome{Status: o.Status, Answer: o.Answer, Finalization: o.Finalization, Shards: o.Shards, InputDigests: o.InputDigests})
 		x.Thinking = o.Answer.Thinking
 		recordAttempt(r, Attempt{Execution: x.ID, Stage: st.Name, Kind: "review", Role: "reviewer", Backend: x.Config.Backend, Model: x.Config.Model, Outcome: o.Status, Reason: failureReason(o.Failure), Message: failureMessage(o.Failure), CostUSD: o.Answer.CostUSD, Tokens: o.Answer.Tokens, Thinking: o.Answer.Thinking})
 		if o.Failure != nil && !cancelling {

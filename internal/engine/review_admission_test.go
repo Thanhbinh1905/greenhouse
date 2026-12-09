@@ -218,25 +218,28 @@ func TestReviewAdmissionOverDiffLimitLeavesLargePathUncovered(t *testing.T) {
 	v = waitReview(t, bin, repo, home)
 	review := runOf(t, v)["review"].(map[string]any)
 	result := review["result"].(map[string]any)
-	if review["status"] != "clean-review" || result["verdict"] != "clean" {
-		t.Fatalf("large path should be split and fully reviewed: status=%v verdict=%v", review["status"], result["verdict"])
+	if review["status"] != "partial-review" || result["verdict"] != "partial" {
+		t.Fatalf("large path should settle partial: status=%v verdict=%v", review["status"], result["verdict"])
 	}
-	coverage := result["coverage"].([]any)
-	if len(coverage) != 2 || coverage[0] != "docs/evidence/large.txt" || coverage[1] != "sample.txt" {
-		t.Fatalf("review coverage = %v", coverage)
+	uncovered := review["uncovered"].([]any)
+	if len(uncovered) != 1 || uncovered[0].(map[string]any)["path"] != "docs/evidence/large.txt" || uncovered[0].(map[string]any)["reason"] == "" {
+		t.Fatalf("large path needs an uncovered reason: %v", uncovered)
 	}
-	parts, _ := review["parts"].([]any)
-	if len(parts) < 2 {
-		t.Fatalf("large diff was not split into review parts: %v", parts)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(home), "captured.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	partPaths := map[string]bool{}
-	for _, item := range parts {
-		for _, path := range item.(map[string]any)["paths"].([]any) {
-			partPaths[path.(string)] = true
+	var captured struct {
+		Input struct {
+			Paths []string
+			Diff  string
 		}
 	}
-	if !partPaths["docs/evidence/large.txt"] || !partPaths["sample.txt"] {
-		t.Fatalf("review parts omitted changed paths: %v", parts)
+	if err := json.Unmarshal(b, &captured); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(captured.Input.Paths, ",") != "sample.txt" || !strings.Contains(captured.Input.Diff, "[uncovered: hunks omitted; see Uncovered]") {
+		t.Fatalf("review did not retain small path and omit the large path: %+v", captured.Input)
 	}
 }
 
@@ -553,23 +556,7 @@ func TestReviewAdmissionOmitsUncoveredFilesFromReviewerInput(t *testing.T) {
 	if v["outcome"] != "ok" {
 		t.Fatalf("large diff admission: code=%v error=%v", v["error_code"], v["error"])
 	}
-	settled := runOf(t, waitReview(t, bin, repo, home))
-	review := settled["review"].(map[string]any)
-	result := review["result"].(map[string]any)
-	seen := map[string]bool{}
-	for _, path := range result["coverage"].([]any) {
-		seen[path.(string)] = true
-	}
-	if uncovered, ok := result["uncovered"].([]any); ok {
-		for _, item := range uncovered {
-			seen[item.(map[string]any)["path"].(string)] = true
-		}
-	}
-	for _, path := range names {
-		if !seen[path] {
-			t.Fatalf("path %s is neither reviewed nor uncovered: %v", path, result)
-		}
-	}
+	_ = waitReview(t, bin, repo, home)
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(home), "captured.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -591,11 +578,16 @@ func TestReviewAdmissionOmitsUncoveredFilesFromReviewerInput(t *testing.T) {
 	for _, path := range captured.Input.Uncovered {
 		uncovered[path.Path] = true
 	}
+	if len(uncovered) == 0 {
+		t.Fatal("large diff did not leave any paths uncovered")
+	}
 	hasDiffBound := false
 	for _, path := range captured.Input.Uncovered {
 		hasDiffBound = hasDiffBound || path.Reason == "diff_bound"
 	}
-	_ = hasDiffBound
+	if !hasDiffBound {
+		t.Fatalf("diff-bound paths were not listed: %+v", captured.Input.Uncovered)
+	}
 	for _, path := range captured.Input.Paths {
 		if uncovered[path] {
 			t.Fatalf("uncovered path %s was included in reviewer Paths", path)
@@ -842,50 +834,5 @@ sys.exit(0)
 				t.Fatalf("added gitlink lost candidate content: %+v", capture.Input.Files)
 			}
 		})
-	}
-}
-
-func TestCandidateFilesDoesNotRefuseAggregateAbove768KiB(t *testing.T) {
-	_, repo, _ := fixture(t)
-	var names []string
-	for i := 0; i < 20; i++ {
-		path := fmt.Sprintf("pkg%02d/file.go", i)
-		names = append(names, path)
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("package p\nvar Value = 1\n", 1200)), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	head := commitReviewFixture(t, repo, "large aggregate")
-	diff := git(t, repo, "show", "--format=", head)
-	files, uncovered, err := candidateFiles(repo, head, names, diff, nil)
-	if err != nil || len(uncovered) != 0 || len(files) != len(names) {
-		t.Fatalf("candidateFiles returned files=%d uncovered=%v err=%v", len(files), uncovered, err)
-	}
-	total := 0
-	for _, file := range files {
-		total += len(file.Lines)
-	}
-	if total <= 768*1024 {
-		t.Fatalf("Files aggregate = %d bytes, want over 768 KiB", total)
-	}
-}
-
-func TestCandidateFilesReadsBlobAbove16MiB(t *testing.T) {
-	_, repo, _ := fixture(t)
-	path := "large/blob.txt"
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, path), []byte(strings.Repeat("x", 17*1024*1024)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	head := commitReviewFixture(t, repo, "large blob")
-	diff := git(t, repo, "show", "--format=", head)
-	_, _, err := candidateFiles(repo, head, []string{path}, diff, nil)
-	if err != nil {
-		t.Fatalf("candidateFiles refused a 17 MiB blob: %v", err)
 	}
 }

@@ -97,11 +97,11 @@ func TestMergeReviewPassesDropsUncoveredAnotherPassCovered(t *testing.T) {
 	}
 }
 
-func TestMergeReviewPassesAllInconclusiveHasNoVerdict(t *testing.T) {
-	pass := reviewOutcome{Status: "inconclusive", Result: &Verdict{Verdict: "partial", Head: "head", Coverage: []string{"a.go"}, Findings: []Finding{}}}
+func TestMergeReviewPassesAllInconclusiveStaysInconclusive(t *testing.T) {
+	pass := reviewOutcome{Status: "inconclusive", Result: &Verdict{Verdict: "inconclusive", Head: "head", Coverage: []string{"a.go"}, Findings: []Finding{}}}
 	got := mergeReviewPasses([]reviewOutcome{pass, pass}, []string{"a.go"})
-	if got.Status != "inconclusive" || got.Result != nil {
-		t.Fatalf("status %s result %+v, want inconclusive without a verdict", got.Status, got.Result)
+	if got.Status != "inconclusive" || got.Result.Verdict != "inconclusive" {
+		t.Fatalf("status %s verdict %s, want inconclusive", got.Status, got.Result.Verdict)
 	}
 }
 

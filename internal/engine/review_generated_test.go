@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -102,11 +101,8 @@ func TestReviewTrustedGeneratedFile(t *testing.T) {
 	if len(c.Raw) > 64*1024 {
 		t.Fatalf("generated content sent in full: %d bytes", len(c.Raw))
 	}
-	if strings.Contains(c.Input.Diff, "VALUES (5000,") || !strings.Contains(c.Input.Diff, "diff --git a/migrations/baseline.sql b/migrations/baseline.sql") || strings.Contains(c.Input.Diff, "+review me") {
-		t.Fatalf("Diff should keep generated metadata but avoid duplicating added-file content: %d bytes", len(c.Input.Diff))
-	}
-	if lines, ok := reviewFileLines(c, "sample.txt"); !ok || lines != "1: review me\n" {
-		t.Fatalf("added-file content must remain in numbered Files: %v", c.Input.Files)
+	if strings.Contains(c.Input.Diff, "VALUES (5000,") || !strings.Contains(c.Input.Diff, "diff --git a/migrations/baseline.sql b/migrations/baseline.sql") || !strings.Contains(c.Input.Diff, "+review me") {
+		t.Fatalf("diff must keep the generated header and drop its hunks: %d bytes", len(c.Input.Diff))
 	}
 	excerpt, ok := reviewFileLines(c, "migrations/baseline.sql")
 	if !ok || len(excerpt) > 5*1024 || !strings.HasPrefix(excerpt, "1: INSERT INTO baseline (id, name) VALUES (0, 'row 0');\n") || !strings.HasSuffix(excerpt, "...\n") {
@@ -123,58 +119,35 @@ func TestReviewTrustedGeneratedFile(t *testing.T) {
 	}
 }
 
-func assertReviewedLargeFile(t *testing.T, v map[string]any, home, path string) {
+func assertPartialReview(t *testing.T, v map[string]any, home, path, covered string) {
 	t.Helper()
 	result := v["host_result"].(map[string]any)
-	if result["status"] != "clean-review" || result["verdict"] != "clean" || result["current"] != true {
-		t.Fatalf("oversized hunk should be split and reviewed fully: %v", result)
+	reason := "hunk windows exceed 65536 bytes"
+	if result["status"] != "partial-review" || result["verdict"] != "partial" || result["current"] != true {
+		t.Fatalf("oversized file must give a non-clean partial outcome: %v", result)
 	}
-	if result["uncovered"] != nil {
-		t.Fatalf("review left an oversized hunk uncovered: %v", result["uncovered"])
+	uncovered := mustJSON(t, result["uncovered"])
+	if !strings.HasPrefix(uncovered, `[{"path":"`+path+`","reason":"`+reason) || strings.Count(uncovered, `"path"`) != 1 {
+		t.Fatalf("host result must name the uncovered path and reason: %s", uncovered)
 	}
-	parts, _ := result["parts"].([]any)
-	if len(parts) < 2 {
-		t.Fatalf("oversized file did not produce multiple parts: %v", parts)
+	if got := mustJSON(t, runOf(t, v)["review"].(map[string]any)["uncovered"]); got != uncovered {
+		t.Fatalf("run review and host result disagree: %s vs %s", got, uncovered)
 	}
-	covered := map[string]bool{}
-	for _, raw := range parts {
-		for _, file := range raw.(map[string]any)["paths"].([]any) {
-			covered[file.(string)] = true
-		}
+	c := readCapturedReview(t, home)
+	if _, ok := reviewFileLines(c, path); ok || strings.Contains(c.Input.Diff, "VALUES (5000,") || strings.Join(c.Input.Paths, ",") != covered {
+		t.Fatalf("uncovered content reached the reviewer or coverage still requires it: paths=%v", c.Input.Paths)
 	}
-	if !covered[path] || !covered["sample.txt"] {
-		t.Fatalf("parts did not cover changed paths: %v", parts)
+	if lines, ok := reviewFileLines(c, "sample.txt"); !ok || lines != "1: review me\n" {
+		t.Fatalf("other files must still be reviewed: %v", c.Input.Files)
 	}
-	sizes, err := os.ReadFile(filepath.Join(filepath.Dir(home), "prompt-sizes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, line := range strings.Fields(string(sizes)) {
-		n, err := strconv.Atoi(line)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if promptTokens(make([]byte, n)) > promptTokenLimit(ReviewerConfig{Backend: BackendPi}) {
-			t.Fatalf("part prompt exceeds model cap: %d bytes", n)
-		}
+	if len(c.Input.Uncovered) != 1 || c.Input.Uncovered[0].Path != path || !strings.HasPrefix(c.Input.Uncovered[0].Reason, reason) {
+		t.Fatalf("reviewer input must name the uncovered path: %+v", c.Input.Uncovered)
 	}
 }
 
 func hostReviewLargeFile(t *testing.T, bin, repo, home, target string) map[string]any {
 	t.Helper()
 	installFake(t, home, cleanFakeReview)
-	fake := filepath.Join(filepath.Dir(home), "fake-pi")
-	script, err := os.ReadFile(fake)
-	if err != nil {
-		t.Fatal(err)
-	}
-	instrumented := strings.Replace(string(script), "raw=sys.stdin.read()", "raw=sys.stdin.read()\nwith open(root+'/prompt-sizes','a') as f: f.write(str(len(raw))+'\\n')", 1)
-	if instrumented == string(script) {
-		t.Fatal("fake reviewer input hook not found")
-	}
-	if err := os.WriteFile(fake, []byte(instrumented), 0700); err != nil {
-		t.Fatal(err)
-	}
 	v := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
 	v = hostPrepare(t, bin, repo, home, v, target, "-large")
 	v = hostCall(t, bin, repo, home, v, "review", "review-large", map[string]any{"grant": "round-large"})
@@ -191,7 +164,7 @@ func TestReviewUndeclaredLargeFileIsPartial(t *testing.T) {
 	writeFixtureFile(t, repo, "migrations/baseline.sql", largeMigration())
 	writeFixtureFile(t, repo, "sample.txt", "review me\n")
 	commitReviewFixture(t, repo, "squash migrations")
-	assertReviewedLargeFile(t, hostReviewLargeFile(t, bin, repo, home, target), home, "migrations/baseline.sql")
+	assertPartialReview(t, hostReviewLargeFile(t, bin, repo, home, target), home, "migrations/baseline.sql", "sample.txt")
 }
 
 func TestReviewCandidateCannotDeclareItsOwnFileGenerated(t *testing.T) {
@@ -204,8 +177,12 @@ func TestReviewCandidateCannotDeclareItsOwnFileGenerated(t *testing.T) {
 			writeFixtureFile(t, repo, "migrations/baseline.sql", largeMigration())
 			writeFixtureFile(t, repo, "sample.txt", "review me\n")
 			commitReviewFixture(t, repo, "declare own migrations generated")
+			covered := "sample.txt"
+			if declaration == ".gitattributes" {
+				covered = ".gitattributes,sample.txt"
+			}
 			v := hostReviewLargeFile(t, bin, repo, home, target)
-			assertReviewedLargeFile(t, v, home, "migrations/baseline.sql")
+			assertPartialReview(t, v, home, "migrations/baseline.sql", covered)
 			if generated := v["host_result"].(map[string]any)["generated"]; generated != nil {
 				t.Fatalf("candidate-declared path was exempted: %v", generated)
 			}

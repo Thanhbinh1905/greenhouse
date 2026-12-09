@@ -88,8 +88,7 @@ func TestReviewFailedFinalizationSettlesPartial(t *testing.T) {
  print('still not a verdict')
  sys.exit(0)
 coverage=b['Paths'][:1]
-start=b['ChangedHunks'][coverage[0]][0][0]
-finding={'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':start,'end':start,'explanation':'A valid exploration finding','action':'Fix it','rule':'','head':b['Head']}
+finding={'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':1,'end':1,'explanation':'A valid exploration finding','action':'Fix it','rule':'','head':b['Head']}
 verdict={'head':b['Head'],'verdict':'findings','coverage':coverage,'findings':[finding]}
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(verdict)}]}}),flush=True)
 print(json.dumps({'type':'agent_settled','aborted':False}),flush=True)
@@ -100,7 +99,7 @@ sys.exit(0)
 			mutate(t, bin, repo, home, v, "review", "partial-recovery", nil)
 			review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
 			result, _ := review["result"].(map[string]any)
-			if (review["status"] != "partial-review" && review["status"] != "inconclusive") || result == nil || result["verdict"] != "partial" || len(result["coverage"].([]any)) == 0 || len(result["findings"].([]any)) == 0 {
+			if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["coverage"].([]any)) == 0 || len(result["findings"].([]any)) == 0 {
 				t.Fatalf("failed finalization must retain exploration coverage and findings: status=%v result=%v reason=%v finalization=%v log=%v", review["status"], result, review["reason"], review["finalization"], review["log"])
 			}
 			paths := make(map[string]string, 42)
@@ -185,15 +184,12 @@ if '--no-tools' not in sys.argv:
 	mutate(t, bin, repo, home, v, "review", "large-tool-output", nil)
 	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
 	result, _ := review["result"].(map[string]any)
-	if review["status"] != "clean-review" || result == nil || result["verdict"] != "clean" {
-		t.Fatalf("packed parts did not retain valid verdicts: status=%v reason=%v result=%v log=%v", review["status"], review["reason"], result, review["log"])
+	if review["status"] != "partial-review" || result == nil || result["verdict"] != "partial" || len(result["uncovered"].([]any)) != 1 {
+		t.Fatalf("tool output overflow prevented the valid partial verdict: status=%v reason=%v result=%v log=%v", review["status"], review["reason"], result, review["log"])
 	}
-	uncovered, _ := result["uncovered"].([]any)
-	if len(uncovered) != 0 {
-		t.Fatalf("clean result has uncovered paths: %v", uncovered)
-	}
-	if len(result["coverage"].([]any)) != 42 {
-		t.Fatalf("review did not cover every path: %v", result)
+	uncovered := result["uncovered"].([]any)
+	if len(result["coverage"].([]any)) != 41 || uncovered[0].(map[string]any)["path"] != "large-00.txt" {
+		t.Fatalf("review did not retain the usable verdict: %v", result)
 	}
 	log := review["log"].(string)
 	marker := strings.Index(log, "stdout streamed=")
@@ -236,9 +232,7 @@ func TestReviewBudgetAfterPartialCoverageSettlesPartial(t *testing.T) {
 	commitReviewFixture(t, repo, "large change")
 	v := prepareReviewAdmission(t, bin, repo, home, target)
 	installFake(t, home, `coverage=b['Paths'][:1]
-match=__import__('re').search(r'@@ -\d+(?:,\d+)? \+(\d+)', b['Diff'])
-start=int(match.group(1)) if match else 1
-findings=[{'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':start,'end':start,'explanation':'A reported issue','action':'Correct it','rule':'','head':b['Head']}] if coverage else []
+findings=[{'id':'reported','priority':'P2','origin':'correctness','file':coverage[0],'start':1,'end':1,'explanation':'A reported issue','action':'Correct it','rule':'','head':b['Head']}] if coverage else []
 v={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':coverage,'findings':findings}
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))
 print(json.dumps({'type':'agent_settled','aborted':False}))
@@ -266,27 +260,31 @@ time.sleep(30)
 	if result["verdict"] != "partial" {
 		t.Fatalf("budget exhaustion must yield a partial verdict: %v", result)
 	}
-	if findings := result["findings"].([]any); len(findings) == 0 {
+	if findings := result["findings"].([]any); len(findings) != 1 {
 		t.Fatalf("findings raised before budget exhaustion must be retained: %v", findings)
 	}
 	uncovered := result["uncovered"].([]any)
-	if len(uncovered) == 0 {
-		t.Fatalf("unreviewed changed paths must be listed: %v", uncovered)
+	if len(uncovered) != 12 {
+		t.Fatalf("every unreviewed changed path must be listed: %v", uncovered)
 	}
 	reasons := map[string]bool{}
 	for _, item := range uncovered {
 		entry := item.(map[string]any)
 		reason := entry["reason"].(string)
 		reasons[reason] = true
-		if reason != "hunk windows exceed 65536 bytes" && !strings.HasPrefix(reason, "prompt exceeds model context (") && reason != "review_budget" && reason != "part_budget" {
+		if reason != "hunk windows exceed 65536 bytes" && !strings.HasPrefix(reason, "prompt exceeds model context (") && reason != "review_budget" {
 			t.Fatalf("unexpected uncovered reason: %v", entry)
 		}
 	}
-	if !reasons["review_budget"] {
-		t.Fatalf("uncovered paths must include the exhausted review budget: %v", uncovered)
+	if !reasons["review_budget"] || !reasons["hunk windows exceed 65536 bytes"] {
+		t.Fatalf("uncovered paths must include the budget and hunk-window reasons: %v", uncovered)
 	}
-	if len(reasons) == 0 {
-		t.Fatalf("uncovered paths must retain typed reasons: %v", uncovered)
+	promptReason := false
+	for reason := range reasons {
+		promptReason = promptReason || strings.HasPrefix(reason, "prompt exceeds model context (")
+	}
+	if !promptReason {
+		t.Fatalf("large input must leave paths uncovered by the prompt budget: %v", uncovered)
 	}
 }
 
@@ -686,17 +684,37 @@ func TestReviewPassConfiguration(t *testing.T) {
 	}
 }
 
-func TestLegacyReviewShardsConfigurationIsIgnored(t *testing.T) {
+func TestReviewShardConfiguration(t *testing.T) {
 	_, _, home := fixture(t)
 	t.Setenv("GREENHOUSE_HOME", home)
 	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []any{true, false, "legacy"} {
-		writePrivateJSON(t, filepath.Join(home, "backends.json"), map[string]any{"review_shards": value})
-		if _, err := trustedBackends(); err != nil {
-			t.Fatalf("legacy review_shards=%v rejected: %v", value, err)
-		}
+	for _, test := range []struct {
+		name  string
+		value any
+		want  bool
+		valid bool
+	}{
+		{name: "default", value: nil, want: false, valid: true},
+		{name: "enabled", value: true, want: true, valid: true},
+		{name: "disabled", value: false, want: false, valid: true},
+		{name: "invalid type", value: "true", valid: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := map[string]any{}
+			if test.value != nil {
+				config["review_shards"] = test.value
+			}
+			writePrivateJSON(t, filepath.Join(home, "backends.json"), config)
+			got, err := trustedBackends()
+			if (err == nil) != test.valid {
+				t.Fatalf("trustedBackends() error = %v, valid %t", err, test.valid)
+			}
+			if err == nil && got.ReviewShards != test.want {
+				t.Fatalf("ReviewShards = %t, want %t", got.ReviewShards, test.want)
+			}
+		})
 	}
 }
 

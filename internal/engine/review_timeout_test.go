@@ -47,17 +47,6 @@ func TestTimeoutReviewMetadata(t *testing.T) {
 	}
 }
 
-func TestInconclusivePipelineReviewClearsResult(t *testing.T) {
-	r := &Run{Status: "running", Configs: []Snapshot{{Settings: Settings{Limit: 1}}}, Review: &Execution{ID: "review"}, Pipeline: &Pipeline{Stages: []StageResult{{Name: "review"}}, Active: &Step{ID: "review", Kind: "review", Stage: "review"}}}
-	result := &Verdict{Head: "head", Verdict: "partial", Coverage: []string{"a.go"}, Findings: []Finding{{ID: "partial-finding"}}}
-	if err := completeStep(r, stepOutcome{Step: "review", reviewOutcome: reviewOutcome{Status: "inconclusive", Result: result}}); err != nil {
-		t.Fatal(err)
-	}
-	if r.Review.Status != "inconclusive" || r.Review.Result != nil {
-		t.Fatalf("stored status=%q result=%+v; want inconclusive without result", r.Review.Status, r.Review.Result)
-	}
-}
-
 func TestTimeoutPipelineMetadata(t *testing.T) {
 	want := TokenUsage{Tokens: 120, InputTokens: 100, OutputTokens: 20, CostSource: "unknown", ModelCalls: 1}
 	r := &Run{Status: "running", Review: &Execution{ID: "review"}, Pipeline: &Pipeline{Stages: []StageResult{{Name: "review"}}, Active: &Step{ID: "review", Kind: "review", Stage: "review"}}}

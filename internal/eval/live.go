@@ -21,21 +21,22 @@ import (
 )
 
 type runOptions struct {
-	cleanup    func(string) error
-	Split      string
-	JudgeModel string
-	Corpus     string
-	Out        string
-	Model      string
-	Pi         string
-	Backend    string
-	Agent      string
-	BaseURL    string
-	Label      string
-	Cases      []string
-	Parallel   int
-	Passes     int
-	Settle     time.Duration
+	cleanup      func(string) error
+	Split        string
+	JudgeModel   string
+	Corpus       string
+	Out          string
+	Model        string
+	Pi           string
+	Backend      string
+	Agent        string
+	BaseURL      string
+	Label        string
+	Cases        []string
+	Parallel     int
+	Passes       int
+	ReviewShards bool
+	Settle       time.Duration
 }
 
 type RunConfig struct {
@@ -57,6 +58,7 @@ type RunConfig struct {
 	Cases             []string  `json:"cases"`
 	Parallel          int       `json:"parallel"`
 	ReviewPasses      int       `json:"review_passes"`
+	ReviewShards      bool      `json:"review_shards,omitempty"`
 	MaxSpan           int       `json:"max_span"`
 	BarHighRecall     float64   `json:"bar_high_recall"`
 }
@@ -84,6 +86,7 @@ type CaseRecord struct {
 	ThinkingLevel    string            `json:"thinking_level"`
 	Usage            Usage             `json:"usage"`
 	LatencyMillis    int64             `json:"latency_ms"`
+	ShardCount       int               `json:"shard_count,omitempty"`
 	ModelAnswer      string            `json:"model_answer"`
 	ModelAnswers     map[string]string `json:"model_answers,omitempty"`
 	ModelFindings    json.RawMessage   `json:"model_findings"`
@@ -314,6 +317,15 @@ func compactEvents(b []byte) []byte {
 	return out.Bytes()
 }
 
+func reviewShardCount(review map[string]any) int {
+	shardRecord, _ := review["shards"].(map[string]any)
+	shards, _ := shardRecord["shards"].([]any)
+	if len(shards) == 0 {
+		return 1
+	}
+	return len(shards)
+}
+
 func modelFindings(answer string) json.RawMessage {
 	var v struct {
 		Findings json.RawMessage `json:"findings"`
@@ -385,6 +397,9 @@ func runCase(o runOptions, bin, shimBin, work string, k Case, capture string) (r
 	if o.Passes > 0 {
 		backends["review_passes"] = o.Passes
 	}
+	if o.ReviewShards {
+		backends["review_shards"] = true
+	}
 	if o.Backend == "claude" {
 		executable = o.Agent
 	}
@@ -454,6 +469,7 @@ func runCase(o runOptions, bin, shimBin, work string, k Case, capture string) (r
 		}
 		time.Sleep(time.Second)
 	}
+	rec.ShardCount = reviewShardCount(review)
 	var x struct {
 		Status      string   `json:"status"`
 		Log         string   `json:"log"`
@@ -718,7 +734,7 @@ func runLive(o runOptions) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Report{Config: RunConfig{Split: split, Label: o.Label, Started: time.Now().UTC(), Model: o.Model, Backend: backend, PiVersion: piVersion, BaseURL: o.BaseURL, GreenhouseVersion: version, GoVersion: runtime.Version(), CorpusVersion: c.Version, CorpusRevision: c.Revision, CorpusDigest: c.Digest, ScoredRevision: c.Revision, ScoredDigest: c.Digest, Parallel: o.Parallel, ReviewPasses: o.Passes, MaxSpan: maxSpan, BarHighRecall: barHighRecall}}
+	r := &Report{Config: RunConfig{Split: split, Label: o.Label, Started: time.Now().UTC(), Model: o.Model, Backend: backend, PiVersion: piVersion, BaseURL: o.BaseURL, GreenhouseVersion: version, GoVersion: runtime.Version(), CorpusVersion: c.Version, CorpusRevision: c.Revision, CorpusDigest: c.Digest, ScoredRevision: c.Revision, ScoredDigest: c.Digest, Parallel: o.Parallel, ReviewPasses: o.Passes, ReviewShards: o.ReviewShards, MaxSpan: maxSpan, BarHighRecall: barHighRecall}}
 	secrets := secretValues()
 	records := runParallel(o.Parallel, len(cases), func(i int) CaseRecord {
 		k := cases[i]
@@ -847,11 +863,15 @@ func writeReport(dir string, r *Report) error {
 	fmt.Fprintf(&md, "| Inconclusive reviews | %d/%d |\n", s.Inconclusive, s.Cases)
 	fmt.Fprintf(&md, "| Cost (%s) | $%.4f |\n", pricing, r.CostUSD)
 	fmt.Fprintf(&md, "| Latency total / mean / max | %.1fs / %.1fs / %.1fs |\n\n", float64(r.LatencyMillis.Total)/1000, float64(r.LatencyMillis.Mean)/1000, float64(r.LatencyMillis.Max)/1000)
-	fmt.Fprintf(&md, "| Case | Status | Detected | False positives | Blocking | Priority | Cost | Latency |\n|---|---|---:|---:|---:|---:|---:|---:|\n")
+	fmt.Fprintf(&md, "| Case | Status | Shards | Detected | False positives | Blocking | Priority | Cost | Latency |\n|---|---|---:|---|---|---|---|---|---|\n")
 	recs := append([]CaseRecord(nil), r.Cases...)
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].ID < recs[j].ID })
 	for _, c := range recs {
-		fmt.Fprintf(&md, "| %s | %s | %d/%d | %d | %d | %d/%d | $%.4f | %.1fs |\n", c.ID, c.Status, c.Score.Detected, c.Score.Expected, c.Score.FalsePositives, c.Score.Blocking, c.Score.PriorityCorrect, c.Score.PriorityJudged, c.Usage.CostUSD, float64(c.LatencyMillis)/1000)
+		shards := "unknown"
+		if c.ShardCount > 0 {
+			shards = fmt.Sprint(c.ShardCount)
+		}
+		fmt.Fprintf(&md, "| %s | %s | %s | %d/%d | %d | %d | %d/%d | $%.4f | %.1fs |\n", c.ID, c.Status, shards, c.Score.Detected, c.Score.Expected, c.Score.FalsePositives, c.Score.Blocking, c.Score.PriorityCorrect, c.Score.PriorityJudged, c.Usage.CostUSD, float64(c.LatencyMillis)/1000)
 	}
 	fmt.Fprintf(&md, "\nPer-execution `reviews/<execution-id>/input.json` holds the exact bytes Greenhouse delivered to the reviewer on stdin; `argv.json`, `events.jsonl` and `timing.json` are isolated by reviewer execution through `%s`. Unsplit cases also keep compatibility copies at the case root.\n", r.Config.Backend)
 	return os.WriteFile(filepath.Join(dir, "report.md"), []byte(md.String()), 0o644)
