@@ -1,5 +1,9 @@
 # Development
 
+## Historical research
+
+The [original project brief](https://github.com/Thanhbinh1905/greenhouse/blob/84df1410c76a51d0ba5d5a8e59f18cf4acb61c3a/LEAD_BRIEF.md) and research notes on [runtime behavior](https://github.com/Thanhbinh1905/greenhouse/blob/84df1410c76a51d0ba5d5a8e59f18cf4acb61c3a/docs/research/no-mistakes-runtime.md) and [reviewer rules](https://github.com/Thanhbinh1905/greenhouse/blob/84df1410c76a51d0ba5d5a8e59f18cf4acb61c3a/docs/research/no-mistakes-reviewer-rules.md) remain available at their original revision. Current development and evaluation guidance appears in this document and the linked live docs.
+
 ## Verification
 
 Set `TMPDIR` to an isolated scratch directory, then run:
