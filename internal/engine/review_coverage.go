@@ -109,18 +109,41 @@ func boundedExcerpt(lines string, limit int) string {
 }
 
 func omitDiffHunks(worktree, base, candidate, diff, path, note string) (string, error) {
+	for _, marker := range []string{"[uncovered: hunks omitted; see Uncovered]", "[generated: hunks omitted; see Generated]"} {
+		if strings.Contains(diff, fmt.Sprintf("diff --git a/%s b/%s\n%s\n", path, path, marker)) {
+			return diff, nil
+		}
+	}
 	section, err := repository.ReadBounded(worktree, reviewDiffLimit, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--no-color", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--binary", base, candidate, "--", path)
 	if err != nil {
 		return "", err
 	}
-	if len(section) == 0 || !strings.Contains(diff, string(section)) {
+	if len(section) == 0 {
 		return "", fmt.Errorf("cannot isolate the diff of %s", path)
 	}
 	header, _, found := strings.Cut(string(section), "\n@@ ")
 	if !found {
 		return diff, nil
 	}
-	return strings.Replace(diff, string(section), header+"\n"+note+"\n", 1), nil
+	for _, marker := range []string{"[uncovered: hunks omitted; see Uncovered]", "[generated: hunks omitted; see Generated]"} {
+		if strings.Contains(diff, header+"\n"+marker) {
+			return diff, nil
+		}
+	}
+	if strings.Contains(diff, string(section)) {
+		return strings.Replace(diff, string(section), header+"\n"+note+"\n", 1), nil
+	}
+	start := strings.Index(diff, header)
+	if start < 0 {
+		return diff, nil
+	}
+	end := strings.Index(diff[start+len(header):], "\ndiff --git ")
+	if end < 0 {
+		end = len(diff)
+	} else {
+		end += start + len(header)
+	}
+	return diff[:start] + header + "\n" + note + "\n" + diff[end:], nil
 }
 
 func generatorFiles(worktree, candidate string, generated []GeneratedPath, files []reviewFile) ([]reviewFile, error) {
