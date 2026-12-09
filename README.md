@@ -70,8 +70,6 @@ Work doesn't stop when you close the terminal. A small local daemon keeps your r
 
 There is also a [compatibility policy](docs/compatibility.md) and a page on [v1 status and known limits](docs/implementation-plan.md).
 
-Historical planning context is preserved at [84df141](https://github.com/Thanhbinh1905/greenhouse/tree/84df141), including [`LEAD_BRIEF.md`](https://github.com/Thanhbinh1905/greenhouse/blob/84df141/LEAD_BRIEF.md) and [`docs/research`](https://github.com/Thanhbinh1905/greenhouse/tree/84df141/docs/research).
-
 ## Good to know
 
 On Linux, agents run inside a Landlock sandbox that keeps them from writing to your repository or anywhere outside the directories Greenhouse gives them. It doesn't block outbound network access, since agents need to reach their providers, so Greenhouse records the confinement as `degraded`. If the kernel has no Landlock at all, the agent runs unconfined and the run's record says so. The [confinement notes](docs/agents.md#os-confinement) have the details.

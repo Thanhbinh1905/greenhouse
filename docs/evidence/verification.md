@@ -25,7 +25,7 @@ The remaining lifecycle checks were added after the initial implementation and p
 
 All Git fixtures and state homes are isolated beneath the Task scratch directory. Synthetic persisted `writing` state and nonzero usage exercise recovery/accounting without invoking an agent. No review, test-stage executor, repair, push, PR, CI, or acceptance evidence is fabricated.
 
-Source observations use read-only Git commands. No product command creates a worktree, changes refs, edits source files, or invokes a backend. This Task creates local commits only; SPEC.md remains unchanged. No remote, installed tool, Posse configuration, or other Project was changed.
+Source observations use read-only Git commands. No product command creates a worktree, changes refs, edits source files, or invokes a backend. This Task creates local commits only; SPEC.md and LEAD_BRIEF.md remain unchanged. No remote, installed tool, Posse configuration, or other Project was changed.
 
 Independent Review round 1 requested changes at `17a2b6c95a455976d7f615e03d30b45db4fe099a`. The follow-up below addresses both findings and requires exact-head rereview before admission. This document records author verification, not an independent verdict.
 
