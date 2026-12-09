@@ -29,4 +29,8 @@ Bar (at least 75% of cases fixed, no regression, no scope violation): **met**
 | fix-swallowed-write-error | fixed-not-independently-rereviewed | fixed | 1/1 | none | none | true | $0.0016 | 11.9s |
 | fix-unlock-missing | fixed-not-independently-rereviewed | fixed | 1/1 | none | none | true | $0.0013 | 14.9s |
 
-Per-case `input.json` holds the exact bytes Greenhouse delivered to the fixer on stdin, `argv.json` the exact arguments, and `events.jsonl` the fixer's JSON event stream. `report.json` holds each repair diff, check result, resolution response and hidden test outcome.
+Per-case `input.json` holds the exact bytes Greenhouse delivered to the fixer on stdin, `argv.json` the exact arguments, and `events.jsonl` the fixer's JSON event stream. `report.json` holds each repair diff, check result, resolution response and hidden test outcome. The superseded raw files for `fix-needless-comments` remain available at [the pinned revision](https://github.com/Thanhbinh1905/greenhouse/tree/84df1410c76a51d0ba5d5a8e59f18cf4acb61c3a/docs/evidence/fixer-eval/03-scope-contract-repeat/cases/fix-needless-comments).
+
+## Review admission preflight
+
+The deletion diff is 57,579 bytes across the five raw files. `TestOmitDiffHunksToleratesPreviouslyOmittedSectionInLargeDiff` passes on this checkout and verifies that an already shortened diff section no longer causes isolation to fail. This exercises the isolation fix from PR 137, not the full review-admission path for this exact deletion. The prior exact isolation refusal could not be reproduced from the available t228 evidence. No active `cmd/eval run` or `cmd/eval rescore` process was present during the preflight; this change leaves the report and rescore corpus untouched. Keep the next cleanup batch to one case until Greenhouse reviews this exact deletion. The passing regression test covers isolation, not admission of this full diff.
