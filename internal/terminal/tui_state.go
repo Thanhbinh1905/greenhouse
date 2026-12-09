@@ -97,6 +97,10 @@ func pipelineStarted(p *engine.Pipeline) bool {
 
 // primaryAction picks the one next step Enter runs on the home screen. It is
 // derived from the controller's allowed actions and run state only.
+func wrapCursor(cursor, count, step int) int {
+	return (cursor + count + step) % count
+}
+
 func primaryAction(v engine.Response, agents []string) tuiAction {
 	r := v.Run
 	if r == nil || busy(r) || followOnly(v) {
@@ -123,8 +127,6 @@ func primaryAction(v engine.Response, agents []string) tuiAction {
 			return tuiAction{}
 		}
 		return labelled("run", r)
-	case !v.RulesReady && rulesFailed(v) && allowed("apply"):
-		return labelled("fix-rules", r)
 	case allowed("handback"):
 		return labelled("handback", r)
 	case !v.RulesReady && allowed("resolve-rules") && r.Repair == nil:

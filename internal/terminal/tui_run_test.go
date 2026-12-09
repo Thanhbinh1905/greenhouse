@@ -42,7 +42,7 @@ func TestInferCommitIntentUsesMessagesAndBranch(t *testing.T) {
 
 func TestInferCommitIntentUsesSignedInGHCLI(t *testing.T) {
 	repo := intentRepo(t)
-	gitCommand(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
+	gitTest(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
 	bin := t.TempDir()
 	gh := filepath.Join(bin, "gh")
 	if err := os.WriteFile(gh, []byte("#!/bin/sh\n[ \"$*\" = \"pr view --json body,state\" ] || exit 2\nprintf '%s\\n' '{\"body\":\"Plan the file handling changes.\",\"state\":\"OPEN\"}'\n"), 0700); err != nil {
@@ -63,7 +63,7 @@ func TestInferCommitIntentUsesSignedInGHCLI(t *testing.T) {
 
 func TestInferCommitIntentPrefersOpenPullRequestBody(t *testing.T) {
 	repo := intentRepo(t)
-	gitCommand(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
+	gitTest(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.RawQuery, "head=acme%3Afeature") {
 			t.Errorf("query = %q", r.URL.RawQuery)
@@ -90,29 +90,21 @@ func TestInferCommitIntentPrefersOpenPullRequestBody(t *testing.T) {
 func intentRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
-	gitCommand(t, repo, "init", "-q", "-b", "main")
-	gitCommand(t, repo, "config", "user.name", "Test")
-	gitCommand(t, repo, "config", "user.email", "test@example.invalid")
-	gitCommand(t, repo, "config", "maintenance.auto", "false")
+	gitTest(t, repo, "init", "-q", "-b", "main")
+	gitTest(t, repo, "config", "user.name", "Test")
+	gitTest(t, repo, "config", "user.email", "test@example.invalid")
+	gitTest(t, repo, "config", "maintenance.auto", "false")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("base\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gitCommand(t, repo, "add", "file.txt")
-	gitCommand(t, repo, "commit", "-qm", "Base")
-	gitCommand(t, repo, "checkout", "-qb", "feature")
+	gitTest(t, repo, "add", "file.txt")
+	gitTest(t, repo, "commit", "-qm", "Base")
+	gitTest(t, repo, "checkout", "-qb", "feature")
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("change\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gitCommand(t, repo, "commit", "-qam", "Improve file handling")
+	gitTest(t, repo, "commit", "-qam", "Improve file handling")
 	return repo
-}
-
-func gitCommand(t *testing.T, repo string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, output)
-	}
 }
 
 func TestSetupStepsNameTheResolvedTarget(t *testing.T) {
@@ -215,7 +207,7 @@ func TestInferCommitIntentRejectsOptionLikeTarget(t *testing.T) {
 
 func TestInferCommitIntentIgnoresClosedPullRequestFromGHCLI(t *testing.T) {
 	repo := intentRepo(t)
-	gitCommand(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
+	gitTest(t, repo, "remote", "add", "origin", "git@github.com:acme/garden.git")
 	bin := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s\\n' '{\"body\":\"Old merged work.\",\"state\":\"MERGED\"}'\n"
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0700); err != nil {
@@ -248,7 +240,7 @@ func TestGitHubRepositoryParsesRemoteForms(t *testing.T) {
 func TestInferCommitIntentStaysWithinTheIntentLimit(t *testing.T) {
 	repo := intentRepo(t)
 	for i := 0; i < 400; i++ {
-		gitCommand(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("Change %03d %s", i, strings.Repeat("x", 40)))
+		gitTest(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf("Change %03d %s", i, strings.Repeat("x", 40)))
 	}
 	intent, source, err := inferCommitIntent(repo, "main", "HEAD")
 	if err != nil || len(intent) > sessionintent.Limit || !engine.ValidText(intent) {
@@ -269,8 +261,8 @@ func TestHasCommittedChange(t *testing.T) {
 	if !hasCommittedChange(repo, "main", head) {
 		t.Fatal("a branch with a committed change reported none")
 	}
-	gitCommand(t, repo, "checkout", "-q", "main")
-	gitCommand(t, repo, "checkout", "-qb", "same")
+	gitTest(t, repo, "checkout", "-q", "main")
+	gitTest(t, repo, "checkout", "-qb", "same")
 	same := strings.TrimSpace(gitOutput(t, repo, "rev-parse", "HEAD"))
 	if hasCommittedChange(repo, "main", same) {
 		t.Fatal("a branch equal to its target reported a change")

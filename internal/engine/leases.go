@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
+	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
 type RefLease struct {
@@ -28,7 +29,7 @@ func leaseOwner() (string, string, error) {
 	path := filepath.Join(h, "instance")
 	id, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		if err = writeFileDurably(path, []byte(opaque())); err != nil {
+		if err = runner.WriteFileDurably(path, []byte(opaque())); err != nil {
 			return "", "", err
 		}
 		id, err = os.ReadFile(path)
@@ -64,7 +65,7 @@ func writeLease(repository string, l RefLease) error {
 		return err
 	}
 	data, _ := json.Marshal(l)
-	return writeFileDurably(leasePath(repository, l.Ref), data)
+	return runner.WriteFileDurably(leasePath(repository, l.Ref), data)
 }
 
 func checkLease(repository, ref string, epoch int) error {

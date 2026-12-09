@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
 func TestLargeLegacyHistoryDoesNotEnterHotState(t *testing.T) {
@@ -102,7 +104,7 @@ func TestHistorySaveCostIsBounded(t *testing.T) {
 		if err := persistWithWriter(home, s, func(path string, data []byte) error {
 			writes++
 			bytes += len(data)
-			return writeFileDurably(path, data)
+			return runner.WriteFileDurably(path, data)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +311,7 @@ func TestFailedStateCommitPreservesCommittedHistory(t *testing.T) {
 				}
 			}
 		}
-		return writeFileDurably(path, data)
+		return runner.WriteFileDurably(path, data)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +338,7 @@ func TestFailedStateCommitDoesNotExposeRunArchive(t *testing.T) {
 		if filepath.Base(path) == "state.json" {
 			return failure
 		}
-		return writeFileDurably(path, data)
+		return runner.WriteFileDurably(path, data)
 	}); err != failure {
 		t.Fatalf("expected state write failure, got %v", err)
 	}

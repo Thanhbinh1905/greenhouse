@@ -32,7 +32,7 @@ func TestGateRepairAddingFileNeedsExplicitRunGrant(t *testing.T) {
 	mutate(t, bin, repo, home, v, "pipeline", "start", nil)
 	parked := waitPipeline(t, bin, repo, home)
 	d := decisionIn(t, parked)
-	if d["kind"] != "authority" || d["category"] != "add-files" || d["user_only"] != true || strings.Join(strs(d["options"]), ",") != "grant,rethink,discard" {
+	if d["kind"] != "authority" || d["category"] != "add-files" || d["user_only"] != true || strings.Join(stringsOf(d["options"]), ",") != "grant,rethink,discard" {
 		t.Fatalf("adding a file did not park a grantable authority decision: %v", d)
 	}
 	run := runOf(t, parked)
@@ -56,11 +56,11 @@ func TestGateRepairAddingFileNeedsExplicitRunGrant(t *testing.T) {
 	}
 	grants := p["grants"].([]any)
 	grant := grants[0].(map[string]any)
-	if len(grants) != 1 || grant["authority"] != "add-files" || strings.Join(strs(grant["stages"]), ",") != "test" || strings.Join(strs(grant["paths"]), ",") != "fixtures/added.txt" || grant["source"] != "run" || grant["actor"] != "axi" || grant["decision"] != d["id"] {
+	if len(grants) != 1 || grant["authority"] != "add-files" || strings.Join(stringsOf(grant["stages"]), ",") != "test" || strings.Join(stringsOf(grant["paths"]), ",") != "fixtures/added.txt" || grant["source"] != "run" || grant["actor"] != "axi" || grant["decision"] != d["id"] {
 		t.Fatalf("grant not scoped and audited: %v", grants)
 	}
 	last := p["repairs"].([]any)[len(p["repairs"].([]any))-1].(map[string]any)
-	if strings.Join(strs(last["granted"]), ",") != "add-files:fixtures/added.txt" || last["head"] != run["candidate"] {
+	if strings.Join(stringsOf(last["granted"]), ",") != "add-files:fixtures/added.txt" || last["head"] != run["candidate"] {
 		t.Fatalf("repair does not record the granted change: %v", last)
 	}
 	if got := git(t, repo, "show", run["candidate"].(string)+":fixtures/added.txt"); got != "added\n" {
@@ -101,7 +101,7 @@ func TestTrustedConfigurationGrantIsScoped(t *testing.T) {
 		t.Fatalf("configured grant not recorded: %v", grants)
 	}
 	repair := p["repairs"].([]any)[0].(map[string]any)
-	if strings.Join(strs(repair["granted"]), ",") != "delete-files:README.md" {
+	if strings.Join(stringsOf(repair["granted"]), ",") != "delete-files:README.md" {
 		t.Fatalf("deletion not recorded against the grant: %v", repair)
 	}
 	if out := git(t, repo, "ls-tree", "--name-only", run["candidate"].(string)); strings.Contains(out, "README.md") {

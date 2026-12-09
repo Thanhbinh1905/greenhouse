@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
 const historyLimit = 128
@@ -16,7 +18,7 @@ func historyPath(home, kind, id string) string {
 }
 
 func archive(home, kind, id string, value any) error {
-	return archiveWithWriter(home, kind, id, value, writeFileDurably)
+	return archiveWithWriter(home, kind, id, value, runner.WriteFileDurably)
 }
 
 func archiveWithWriter(home, kind, id string, value any, write func(string, []byte) error) error {

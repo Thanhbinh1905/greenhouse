@@ -159,7 +159,7 @@ func adoptRecorded(r *Run, observed []runner.ObservedExecutor) bool {
 			finishReview(r, done)
 		} else {
 			r.Pipeline.Active = &Step{ID: x.ID, Stage: rec.Stage, Kind: "review"}
-			if completeStep(r, stepOutcome{Run: r.ID, Step: x.ID, Finalization: done.Finalization, InputDigests: done.InputDigests, Status: done.Status, Log: done.Log, Result: done.Result, Failure: done.Failure, Answer: done.Answer}) != nil {
+			if completeStep(r, stepOutcome{reviewOutcome: reviewOutcome{Finalization: done.Finalization, InputDigests: done.InputDigests, Status: done.Status, Log: done.Log, Result: done.Result, Failure: done.Failure, Answer: done.Answer}, Run: r.ID, Step: x.ID}) != nil {
 				return false
 			}
 		}

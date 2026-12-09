@@ -50,7 +50,7 @@ func TestTimeoutReviewMetadata(t *testing.T) {
 func TestInconclusivePipelineReviewClearsResult(t *testing.T) {
 	r := &Run{Status: "running", Configs: []Snapshot{{Settings: Settings{Limit: 1}}}, Review: &Execution{ID: "review"}, Pipeline: &Pipeline{Stages: []StageResult{{Name: "review"}}, Active: &Step{ID: "review", Kind: "review", Stage: "review"}}}
 	result := &Verdict{Head: "head", Verdict: "partial", Coverage: []string{"a.go"}, Findings: []Finding{{ID: "partial-finding"}}}
-	if err := completeStep(r, stepOutcome{Step: "review", Status: "inconclusive", Result: result}); err != nil {
+	if err := completeStep(r, stepOutcome{Step: "review", reviewOutcome: reviewOutcome{Status: "inconclusive", Result: result}}); err != nil {
 		t.Fatal(err)
 	}
 	if r.Review.Status != "inconclusive" || r.Review.Result != nil {
@@ -62,7 +62,7 @@ func TestTimeoutPipelineMetadata(t *testing.T) {
 	want := TokenUsage{Tokens: 120, InputTokens: 100, OutputTokens: 20, CostSource: "unknown", ModelCalls: 1}
 	r := &Run{Status: "running", Review: &Execution{ID: "review"}, Pipeline: &Pipeline{Stages: []StageResult{{Name: "review"}}, Active: &Step{ID: "review", Kind: "review", Stage: "review"}}}
 	answer := agentAnswer{Reason: "timeout", Diagnostic: "review executor limit 45m0s exceeded: context deadline exceeded", Model: "reported", Usage: want}
-	if err := completeStep(r, stepOutcome{Step: "review", Status: "cancelled", Answer: answer}); err != nil {
+	if err := completeStep(r, stepOutcome{reviewOutcome: reviewOutcome{Status: "cancelled", Answer: answer}, Step: "review"}); err != nil {
 		t.Fatal(err)
 	}
 	if r.Review.Reason != "timeout" || r.Review.Diagnostic != answer.Diagnostic || r.Review.ReportedModel != "reported" || r.Review.Usage != want || len(r.Attempts) != 1 || r.Attempts[0].Reason != "timeout" || r.Attempts[0].Usage != want {

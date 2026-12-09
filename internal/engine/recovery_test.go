@@ -362,7 +362,7 @@ func TestRecoveryNewRunKeepsFinalFixGrantAcrossPrepare(t *testing.T) {
 	if d := decisionIn(t, func() map[string]any {
 		mutate(t, bin, repo, home, prepared, "pipeline", "successor-start", nil)
 		return waitPipeline(t, bin, repo, home)
-	}()); has(strs(d["options"]), "final-fix") {
+	}()); has(stringsOf(d["options"]), "final-fix") {
 		t.Fatalf("the successor was offered a second final-fix grant: %v", d)
 	}
 }

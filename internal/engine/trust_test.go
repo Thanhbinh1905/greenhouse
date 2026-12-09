@@ -9,13 +9,11 @@ import (
 )
 
 func act(t *testing.T, bin, repo, home string, v map[string]any, op, action string, extra map[string]any) map[string]any {
-	t.Helper()
-	q := map[string]any{"version": 1, "op": op, "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": action, "reason": "test " + op}
+	fields := map[string]any{"reason": "test " + op}
 	for key, value := range extra {
-		q[key] = value
+		fields[key] = value
 	}
-	b, _ := json.Marshal(q)
-	return axi(t, bin, repo, home, string(b))
+	return tokenRequest(t, bin, repo, home, v, 1, op, action, fields)
 }
 
 func repositoryOf(t *testing.T, v map[string]any) map[string]any {

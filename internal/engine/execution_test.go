@@ -99,18 +99,9 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 	return filepath.Join(filepath.Dir(home), "invocations")
 }
 func waitReview(t *testing.T, bin, repo, home string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	for time.Now().Before(deadline) {
-		v := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		status := runOf(t, v)["status"]
-		if status != "running" && status != "cancelling" {
-			return v
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("review did not settle")
-	return nil
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(run map[string]any) bool {
+		return run["status"] != "running" && run["status"] != "cancelling"
+	}, "review did not settle")
 }
 
 func reviewSettledWithFindings(run map[string]any) bool {
@@ -193,33 +184,14 @@ func TestReviewSettledWithFindings(t *testing.T) {
 }
 
 func waitReviewWithFindings(t *testing.T, bin, repo, home string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	for time.Now().Before(deadline) {
-		v := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		if reviewSettledWithFindings(runOf(t, v)) {
-			return v
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("review did not settle with findings")
-	return nil
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, reviewSettledWithFindings, "review did not settle with findings")
 }
 
 func waitReviewWithFindingsForID(t *testing.T, bin, repo, home, reviewID string) map[string]any {
-	t.Helper()
-	deadline := testWaitDeadline(t)
-	for time.Now().Before(deadline) {
-		v := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
-		run := runOf(t, v)
+	return waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(run map[string]any) bool {
 		review, _ := run["review"].(map[string]any)
-		if review["id"] == reviewID && reviewSettledWithFindings(run) {
-			return v
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("requested review did not settle with findings")
-	return nil
+		return review["id"] == reviewID && reviewSettledWithFindings(run)
+	}, "requested review did not settle with findings")
 }
 
 func TestReviewMissingCoverageBecomesPartial(t *testing.T) {

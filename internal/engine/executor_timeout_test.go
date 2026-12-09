@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
@@ -145,7 +146,9 @@ func TestExecutorTimeoutSavedAndInherited(t *testing.T) {
 	if v["outcome"] != "ok" || v["defaults"].(map[string]any)["executor_timeout"] != "1h" {
 		t.Fatalf("timeout was not saved: %v", v)
 	}
-	killRepairDaemon(t, home)
+	if err := daemonutil.KillDaemon(home); err != nil {
+		t.Fatal(err)
+	}
 	v = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
 	if v["defaults"].(map[string]any)["executor_timeout"] != "1h" {
 		t.Fatalf("saved timeout lost after restart: %v", v)

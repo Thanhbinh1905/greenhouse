@@ -22,7 +22,7 @@ func TestRerunFailedGateKeepsEarlierStagesAndBudget(t *testing.T) {
 	}
 	mutate(t, bin, repo, home, v, "pipeline", "start", nil)
 	v = waitPipeline(t, bin, repo, home)
-	if stageOf(t, v, "test")["status"] != "failed" || !has(strs(v["actions"]), "rerun") || !has(strs(v["actions"]), "rerun-from-start") {
+	if stageOf(t, v, "test")["status"] != "failed" || !has(stringsOf(v["actions"]), "rerun") || !has(stringsOf(v["actions"]), "rerun-from-start") {
 		t.Fatalf("a failed stage offers rerun and rerun from start: %v %v", stageOf(t, v, "test"), v["actions"])
 	}
 	used := runOf(t, v)["review_used"]
@@ -60,7 +60,7 @@ func TestRerunAfterCancelAndRefusalWhileLive(t *testing.T) {
 	}
 	mutate(t, bin, repo, home, v, "cancel", "abort", nil)
 	v = waitPipeline(t, bin, repo, home)
-	if runOf(t, v)["status"] != "cancelled" || !has(strs(v["actions"]), "rerun") {
+	if runOf(t, v)["status"] != "cancelled" || !has(stringsOf(v["actions"]), "rerun") {
 		t.Fatalf("cancel is an abort that leaves the run rerunnable: %v %v", runOf(t, v)["status"], v["actions"])
 	}
 	if err := os.Remove(filepath.Join(root, "sleep-test")); err != nil {
@@ -101,7 +101,7 @@ func TestRerunFromStartCreatesLinkedRunAndKeepsOldOne(t *testing.T) {
 	if previous["successor"] != run["id"] || previous["status"] != "restarted" || previous["review_used"] != oldRun["review_used"] || len(previous["pipeline"].(map[string]any)["stages"].([]any)) == 0 {
 		t.Fatalf("old run must stay intact and linked: %v", previous)
 	}
-	if !strings.Contains(strings.Join(strs(v["actions"]), " "), "pipeline") {
+	if !strings.Contains(strings.Join(stringsOf(v["actions"]), " "), "pipeline") {
 		t.Fatalf("the new run must be ready to run: %v", v["actions"])
 	}
 }
@@ -175,7 +175,7 @@ func TestRerunStoppedSelectedRepairKeepsEvidenceAndCounters(t *testing.T) {
 			t.Parallel()
 			bin, repo, home, root, v := stoppedRepairFixture(t, stop)
 			first := runOf(t, v)["repair"].(map[string]any)
-			if !has(strs(v["actions"]), "rerun") {
+			if !has(stringsOf(v["actions"]), "rerun") {
 				t.Fatalf("a stopped selected repair must offer rerun: %v", v["actions"])
 			}
 			if err := os.Remove(filepath.Join(root, "fix-mode")); err != nil {

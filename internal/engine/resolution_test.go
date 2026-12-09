@@ -152,7 +152,7 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 			}
 			actionable := 0
 			for _, f := range run["findings"].([]any) {
-				if !strings.Contains(jsonText(p["resolutions"]), f.(map[string]any)["id"].(string)) {
+				if !strings.Contains(mustJSON(t, p["resolutions"]), f.(map[string]any)["id"].(string)) {
 					actionable++
 				}
 			}

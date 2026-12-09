@@ -243,13 +243,7 @@ func reapChildTree() bool {
 			return false
 		}
 		if len(descendants) == 0 {
-			var status syscall.WaitStatus
-			for {
-				pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
-				if err != nil || pid <= 0 {
-					break
-				}
-			}
+			reapExitedChildren()
 			return true
 		}
 		for pid := range descendants {
@@ -257,13 +251,7 @@ func reapChildTree() bool {
 				return false
 			}
 		}
-		var status syscall.WaitStatus
-		for {
-			pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
-			if err != nil || pid <= 0 {
-				break
-			}
-		}
+		reapExitedChildren()
 		time.Sleep(time.Millisecond)
 	}
 	return false

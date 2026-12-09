@@ -106,7 +106,7 @@ func (c *capturedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func writeFileDurably(path string, data []byte) error {
+func WriteFileDurably(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".record-")
 	if err != nil {
 		return err
@@ -270,7 +270,7 @@ func runChild(args []string) (result int) {
 			return 254
 		}
 		data, _ := json.Marshal(ExecutorRecord{InputDigest: BytesDigest(input), Exit: code, Stopped: stopped, StopReason: stopReason, Reaped: reaped, Stdout: out.total, Stderr: errOut.total, Signal: signalName})
-		if writeFileDurably(record+".json", data) != nil {
+		if WriteFileDurably(record+".json", data) != nil {
 			return 254
 		}
 	}

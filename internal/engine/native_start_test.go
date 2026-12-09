@@ -128,7 +128,6 @@ func TestFreshMissingAgentAndLogin(t *testing.T) {
 }
 
 func TestNativeClaudeAndCodexDefaultModels(t *testing.T) {
-	t.Parallel()
 	for _, backend := range []string{BackendClaude, BackendCodex} {
 		t.Run(backend+"-review", func(t *testing.T) {
 			bin, repo, state, root, v := onePassWith(t, backend, "")
@@ -138,7 +137,7 @@ func TestNativeClaudeAndCodexDefaultModels(t *testing.T) {
 				t.Fatal(v)
 			}
 			calls := agentCalls(t, root, backend)
-			if len(calls) != 1 || has(strs(calls[0]["args"]), "--model") || has(strs(calls[0]["args"]), "-m") {
+			if len(calls) != 1 || has(stringsOf(calls[0]["args"]), "--model") || has(stringsOf(calls[0]["args"]), "-m") {
 				t.Fatalf("native default was overridden: %v", calls)
 			}
 		})
@@ -156,7 +155,7 @@ func TestNativeClaudeAndCodexDefaultModels(t *testing.T) {
 				t.Fatal(v)
 			}
 			calls := agentCalls(t, root, backend)
-			if len(calls) != 1 || has(strs(calls[0]["args"]), "--model") || has(strs(calls[0]["args"]), "-m") {
+			if len(calls) != 1 || has(stringsOf(calls[0]["args"]), "--model") || has(stringsOf(calls[0]["args"]), "-m") {
 				t.Fatalf("native fixer default was overridden: %v", calls)
 			}
 		})

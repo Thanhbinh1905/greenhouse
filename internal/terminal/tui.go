@@ -761,9 +761,9 @@ func (m *tuiModel) menuKey(key string) tea.Cmd {
 	case "esc", "a":
 		m.home("")
 	case "down", "tab", "j":
-		m.cursor = (m.cursor + 1) % len(items)
+		m.cursor = wrapCursor(m.cursor, len(items), 1)
 	case "up", "shift+tab", "k":
-		m.cursor = (m.cursor + len(items) - 1) % len(items)
+		m.cursor = wrapCursor(m.cursor, len(items), -1)
 	case "enter":
 		if m.cursor < len(items) {
 			item := items[m.cursor]
@@ -870,9 +870,9 @@ func (m *tuiModel) findingsKey(key string) tea.Cmd {
 		}
 		m.home("")
 	case "down", "j", "tab":
-		m.cursor = (m.cursor + 1) % n
+		m.cursor = wrapCursor(m.cursor, n, 1)
 	case "up", "k", "shift+tab":
-		m.cursor = (m.cursor + n - 1) % n
+		m.cursor = wrapCursor(m.cursor, n, -1)
 	case "enter", "right", "l":
 		m.expanded = !m.expanded
 	case " ":
@@ -951,9 +951,9 @@ func (m *tuiModel) decisionKey(key string) tea.Cmd {
 		case "esc":
 			m.decision.step = 0
 		case "down", "j", "tab":
-			m.cursor = (m.cursor + 1) % len(d.Findings)
+			m.cursor = wrapCursor(m.cursor, len(d.Findings), 1)
 		case "up", "k", "shift+tab":
-			m.cursor = (m.cursor + len(d.Findings) - 1) % len(d.Findings)
+			m.cursor = wrapCursor(m.cursor, len(d.Findings), -1)
 		case " ":
 			id := d.Findings[m.cursor]
 			m.selected[id] = !m.selected[id]
@@ -1168,9 +1168,9 @@ func (m *tuiModel) settingsKey(key string) tea.Cmd {
 			m.message = "Settings draft kept; it is not applied or saved."
 		}
 	case "down", "j", "tab":
-		m.cursor = (m.cursor + 1) % rows
+		m.cursor = wrapCursor(m.cursor, rows, 1)
 	case "up", "k", "shift+tab":
-		m.cursor = (m.cursor + rows - 1) % rows
+		m.cursor = wrapCursor(m.cursor, rows, -1)
 	case "left", "right", " ", "h", "l":
 		choices, ok := settingChoices[m.cursor]
 		if !ok {

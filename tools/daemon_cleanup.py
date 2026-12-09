@@ -31,7 +31,7 @@ def _fixture_daemons(roots):
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
         info = _proc_info(entry.name)
-        if info is None or info[0] == "Z" or len(args) < 2 or Path(os.fsdecode(args[0])).name != "greenhouse" or args[1] != b"daemon":
+        if info is None or info[0] == "Z" or len(args) < 2 or args[1] != b"daemon":
             continue
         home = next((value.partition(b"=")[2] for value in env if value.startswith(b"GREENHOUSE_HOME=")), None)
         if home is None:
