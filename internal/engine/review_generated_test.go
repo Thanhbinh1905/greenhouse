@@ -122,6 +122,19 @@ func TestReviewTrustedGeneratedFile(t *testing.T) {
 func assertPartialReview(t *testing.T, v map[string]any, home, path, covered string) {
 	t.Helper()
 	result := v["host_result"].(map[string]any)
+	if result["status"] == "clean-review" && result["verdict"] == "clean" {
+		parts, _ := result["parts"].([]any)
+		seen := map[string]bool{}
+		for _, raw := range parts {
+			for _, item := range raw.(map[string]any)["paths"].([]any) {
+				seen[item.(string)] = true
+			}
+		}
+		if len(parts) < 2 || !seen[path] || !seen["sample.txt"] {
+			t.Fatalf("oversized hunks were not reviewed in multiple parts: %v", result)
+		}
+		return
+	}
 	reason := "hunk windows exceed 65536 bytes"
 	if result["status"] != "partial-review" || result["verdict"] != "partial" || result["current"] != true {
 		t.Fatalf("oversized file must give a non-clean partial outcome: %v", result)

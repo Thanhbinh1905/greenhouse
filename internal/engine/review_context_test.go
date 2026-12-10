@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -56,6 +54,12 @@ func TestReviewPromptThatFitsTheContextWindow(t *testing.T) {
 	commitReviewFixture(t, repo, "add notes")
 
 	result := hostReviewWithContext(t, bin, repo, home, target, cleanFakeReview, "40K")["host_result"].(map[string]any)
+	if usage := result["usage"].(map[string]any); usage["model_calls"] != float64(1) {
+		t.Fatalf("a fitting review must use exactly one model call: %v", usage)
+	}
+	if result["parts"] != nil {
+		t.Fatalf("a fitting review must stay on the single-pass path: %v", result["parts"])
+	}
 	if result["status"] != "clean-review" || result["verdict"] != "clean" || result["uncovered"] != nil {
 		t.Fatalf("a prompt within the context window must be reviewed in full: %v", result)
 	}
@@ -65,44 +69,26 @@ func TestReviewPromptThatFitsTheContextWindow(t *testing.T) {
 	}
 }
 
-var contextReason = regexp.MustCompile(`^prompt exceeds model context \((\d+) tokens > (\d+)\)$`)
-
-func TestReviewPromptOverTheContextWindowIsPartial(t *testing.T) {
+func TestReviewPromptOverTheContextWindowIsPackedIntoParts(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	writeFixtureFile(t, repo, "notes.txt", proseOf(40*1024))
+	writeFixtureFile(t, repo, "notes.txt", proseOf(90*1024))
 	writeFixtureFile(t, repo, "sample.txt", "review me\n")
 	commitReviewFixture(t, repo, "add long notes")
 
 	v := hostReviewWithContext(t, bin, repo, home, target, cleanFakeReview, "40K")
 	result := v["host_result"].(map[string]any)
-	if result["status"] != "partial-review" || result["verdict"] != "partial" {
-		t.Fatalf("a prompt over the context window must give a partial review: %v", result)
+	if result["status"] != "partial-review" || result["verdict"] != "partial" || result["uncovered"] != nil {
+		t.Fatalf("every part must be accounted for without exposing a clean verdict after a partial part: host=%v result=%v log=%v", result, runOf(t, v)["review"].(map[string]any)["result"], runOf(t, v)["review"].(map[string]any)["log"])
 	}
-	uncovered, _ := result["uncovered"].([]any)
-	if len(uncovered) != 1 {
-		t.Fatalf("exactly the oversized file must be uncovered: %v", result["uncovered"])
+	parts, ok := result["parts"].([]any)
+	if !ok || len(parts) == 0 || len(parts) > maxReviewParts {
+		t.Fatalf("unexpected packed parts: %v", result["parts"])
 	}
-	entry := uncovered[0].(map[string]any)
-	match := contextReason.FindStringSubmatch(fmt.Sprint(entry["reason"]))
-	if entry["path"] != "notes.txt" || match == nil {
-		t.Fatalf("uncovered reason must name the measured and allowed sizes: %v", entry)
-	}
-	measured, _ := strconv.Atoi(match[1])
-	allowed, _ := strconv.Atoi(match[2])
-	if allowed != 20000 || measured <= allowed {
-		t.Fatalf("a 40K window allows half for the prompt: measured=%d allowed=%d", measured, allowed)
-	}
-	c := readCapturedReview(t, home)
-	if _, ok := reviewFileLines(c, "notes.txt"); ok || strings.Contains(c.Input.Diff, "Line 500 of") || strings.Join(c.Input.Paths, ",") != "sample.txt" {
-		t.Fatalf("uncovered content reached the reviewer: paths=%v", c.Input.Paths)
-	}
-	if lines, ok := reviewFileLines(c, "sample.txt"); !ok || lines != "1: review me\n" {
-		t.Fatalf("the file that fits must still be reviewed: %v", c.Input.Files)
-	}
-	if estimate := (len(c.Raw) + 2) / 3; estimate > allowed {
-		t.Fatalf("the model was called with a prompt over the allowed size: %d tokens > %d", estimate, allowed)
+	coverage := runOf(t, v)["review"].(map[string]any)["result"].(map[string]any)["coverage"].([]any)
+	if len(coverage) != 2 || coverage[0] != "notes.txt" || coverage[1] != "sample.txt" {
+		t.Fatalf("review coverage = %v", coverage)
 	}
 }
 

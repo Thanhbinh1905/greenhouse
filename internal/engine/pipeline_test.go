@@ -259,6 +259,10 @@ func installPipelineProvider(t *testing.T, home string) {
 }
 
 func pipelineFixture(t *testing.T, plan func(root string) map[string]any) (string, string, string, map[string]any) {
+	return pipelineFixtureWithChanges(t, plan, nil)
+}
+
+func pipelineFixtureWithChanges(t *testing.T, plan func(root string) map[string]any, change func(repo string)) (string, string, string, map[string]any) {
 	t.Helper()
 	bin, repo, home := fixture(t)
 	root := filepath.Dir(home)
@@ -269,7 +273,10 @@ func pipelineFixture(t *testing.T, plan func(root string) map[string]any) (strin
 	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Sample\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, repo, "add", "sample.txt", "README.md")
+	if change != nil {
+		change(repo)
+	}
+	git(t, repo, "add", "-A")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
 	if err := os.MkdirAll(home, 0700); err != nil {
 		t.Fatal(err)
