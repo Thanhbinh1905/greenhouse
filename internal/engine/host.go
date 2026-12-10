@@ -60,7 +60,8 @@ type HostResult struct {
 	ReviewBase       string           `json:"review_base,omitempty"`
 	ReviewBaseReason string           `json:"review_base_reason,omitempty"`
 
-	Shards []HostShard `json:"shards,omitempty"`
+	Shards []HostShard  `json:"shards,omitempty"`
+	Parts  []ReviewPart `json:"parts,omitempty"`
 }
 
 type HostShard struct {
@@ -324,6 +325,7 @@ func hostResult(r *Run, current bool) *HostResult {
 	v.Reason, v.Diagnostic, v.Usage, v.UsageBreakdown = x.Reason, x.Diagnostic, x.Usage, x.UsageBreakdown
 	v.Generated, v.Uncovered = x.Generated, x.Uncovered
 	v.Shards = hostShards(x.Shards)
+	v.Parts = x.Parts
 	v.Carried = append([]CarriedFinding(nil), r.HostCarried...)
 	if v.Model == "" {
 		v.Model = x.ReportedModel

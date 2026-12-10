@@ -218,28 +218,13 @@ func TestReviewAdmissionOverDiffLimitLeavesLargePathUncovered(t *testing.T) {
 	v = waitReview(t, bin, repo, home)
 	review := runOf(t, v)["review"].(map[string]any)
 	result := review["result"].(map[string]any)
-	if review["status"] != "partial-review" || result["verdict"] != "partial" {
-		t.Fatalf("large path should settle partial: status=%v verdict=%v", review["status"], result["verdict"])
+	if review["status"] != "clean-review" || result["verdict"] != "clean" {
+		t.Fatalf("budget-packed large diff did not settle clean: status=%v result=%v", review["status"], result)
 	}
-	uncovered := review["uncovered"].([]any)
-	if len(uncovered) != 1 || uncovered[0].(map[string]any)["path"] != "docs/evidence/large.txt" || uncovered[0].(map[string]any)["reason"] == "" {
-		t.Fatalf("large path needs an uncovered reason: %v", uncovered)
-	}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(home), "captured.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var captured struct {
-		Input struct {
-			Paths []string
-			Diff  string
-		}
-	}
-	if err := json.Unmarshal(b, &captured); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(captured.Input.Paths, ",") != "sample.txt" || !strings.Contains(captured.Input.Diff, "[uncovered: hunks omitted; see Uncovered]") {
-		t.Fatalf("review did not retain small path and omit the large path: %+v", captured.Input)
+	coverage, _ := result["coverage"].([]any)
+	uncovered, _ := result["uncovered"].([]any)
+	if len(coverage) != 2 || coverage[0] != "docs/evidence/large.txt" || coverage[1] != "sample.txt" || len(uncovered) != 0 {
+		t.Fatalf("budget-packed review left changed paths uncovered: %v", result)
 	}
 }
 
@@ -578,15 +563,8 @@ func TestReviewAdmissionOmitsUncoveredFilesFromReviewerInput(t *testing.T) {
 	for _, path := range captured.Input.Uncovered {
 		uncovered[path.Path] = true
 	}
-	if len(uncovered) == 0 {
-		t.Fatal("large diff did not leave any paths uncovered")
-	}
-	hasDiffBound := false
-	for _, path := range captured.Input.Uncovered {
-		hasDiffBound = hasDiffBound || path.Reason == "diff_bound"
-	}
-	if !hasDiffBound {
-		t.Fatalf("diff-bound paths were not listed: %+v", captured.Input.Uncovered)
+	if len(uncovered) != 0 {
+		t.Fatalf("budget-packed review unexpectedly left paths uncovered: %+v", captured.Input.Uncovered)
 	}
 	for _, path := range captured.Input.Paths {
 		if uncovered[path] {

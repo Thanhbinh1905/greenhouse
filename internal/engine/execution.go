@@ -144,7 +144,11 @@ type Execution struct {
 	ToolCallBudget  int    `json:"tool_call_budget,omitempty"`
 	Finalization    bool   `json:"finalization,omitempty"`
 
-	Shards *ShardReview `json:"shards,omitempty"`
+	Parts          []ReviewPart     `json:"parts,omitempty"`
+	Shards         *ShardReview     `json:"shards,omitempty"`
+	ChangeMap      []ChangeMapEntry `json:"-"`
+	Split          bool             `json:"-"`
+	PartExecutions []*Execution     `json:"-"`
 }
 
 func trustedReviewer() (ReviewerConfig, error) {
@@ -228,6 +232,10 @@ func reviewExecutionPaths(r *Run, snapshot *RuleSnapshot, full bool, selected []
 }
 
 func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected []string, shard *shardContext) (*Execution, error) {
+	return reviewExecutionHunks(r, snapshot, full, selected, nil, shard)
+}
+
+func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []string, selectedHunks map[string][][2]int, shard *shardContext) (*Execution, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
 	cfg, e := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel)
 	if e != nil {
@@ -243,7 +251,19 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	diff, e := repository.ReadBounded(r.Submitted.Worktree, reviewDiffLimit, reviewDiffArgs(base, r.Candidate)...)
 	if e != nil {
 		if errors.Is(e, repository.ErrReadLimit) {
-			return nil, &reviewRefusal{"review_input_too_large", fmt.Sprintf("review diff exceeds %d bytes: %v", reviewDiffLimit, e)}
+			paths, err := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--no-relative", "--name-only", "-z", base, r.Candidate, "--")
+			if err != nil {
+				return nil, fmt.Errorf("cannot list paths in oversized review diff: %w", err)
+			}
+			var allPaths []string
+			var uncovered []UncoveredPath
+			for _, path := range strings.Split(string(paths), "\x00") {
+				if path != "" {
+					allPaths = append(allPaths, path)
+					uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "diff_bound"})
+				}
+			}
+			return &Execution{Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Rules: InputIdentity{Candidate: r.Candidate}, Paths: allPaths, AllPaths: slices.Clone(allPaths), Uncovered: uncovered, Split: true, Status: "running", Log: "diff exceeds the review hard limit", ReviewBase: base, ReviewBaseReason: baseReason, Run: r.ID}, nil
 		}
 		return nil, fmt.Errorf("cannot capture review diff: %w", e)
 	}
@@ -274,6 +294,10 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if len(names) == 0 {
 		return nil, errors.New("empty committed diff")
 	}
+	changeMap := buildChangeMap(string(diff))
+	if selected != nil && r.Review != nil && len(r.Review.ChangeMap) > 0 {
+		changeMap = r.Review.ChangeMap
+	}
 	allNames := slices.Clone(names)
 	if selected != nil {
 		if r.Review != nil && len(r.Review.AllPaths) > 0 {
@@ -286,6 +310,9 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		args := reviewDiffArgs(base, r.Candidate)
 		args = append(args, names...)
 		diff, e = repository.ReadBounded(r.Submitted.Worktree, reviewDiffLimit, args...)
+		if e == nil && selectedHunks != nil {
+			diff = []byte(selectDiffHunks(string(diff), selectedHunks))
+		}
 		if e != nil {
 			return nil, fmt.Errorf("cannot capture follow-up review diff: %w", e)
 		}
@@ -317,12 +344,13 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if e != nil {
 		return nil, e
 	}
+	uncovered = slices.DeleteFunc(uncovered, func(item UncoveredPath) bool { return strings.HasPrefix(item.Reason, "hunk windows exceed ") })
 	files = hunkContext(files, changedRanges(string(diff)))
 	if files, e = generatorFiles(r.Submitted.Worktree, r.Candidate, generated, files); e != nil {
 		return nil, e
 	}
 	reviewedDiff := string(diff)
-	if len(diff) > 1024*1024 {
+	if len(diff) > 1024*1024 && selected != nil {
 		reviewedDiff, uncovered, e = boundedReviewDiff(r.Submitted.Worktree, base, r.Candidate, names, generated, uncovered)
 		if e != nil {
 			return nil, e
@@ -431,14 +459,17 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		covered, filteredFiles, filteredSubmodules, filteredGenerated := excludeUncoveredReviewInput(names, files, submodules, generated, uncovered)
 		inputFiles, inputSubmodules, inputGenerated = filteredFiles, filteredSubmodules, filteredGenerated
 		instructions := contract
+		if selected != nil {
+			instructions += " ChangeMap uses p for path, h for hunk ranges, a for additions and d for deletions."
+		}
+		if shard != nil {
+			instructions += shard.contract()
+		}
 		if len(inputGenerated) > 0 {
 			instructions += generatedContract
 		}
 		if len(uncovered) > 0 {
 			instructions += uncoveredContract
-		}
-		if shard != nil {
-			instructions += shard.contract()
 		}
 		changedHunks := changedRanges(string(diff))
 		coveredPaths := make(map[string]bool, len(covered))
@@ -461,13 +492,19 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 			Generated                  []GeneratedPath   `json:",omitempty"`
 			Uncovered                  []UncoveredPath   `json:",omitempty"`
 			Snapshot                   struct{ Commit, Tree, Digest string }
-			Responses                  []reviewResponse `json:",omitempty"`
-			PriorFindings              []PriorFinding   `json:",omitempty"`
-			AcceptedHeads              []string         `json:",omitempty"`
-			Shard                      *shardContext    `json:",omitempty"`
+			Responses                  []reviewResponse        `json:",omitempty"`
+			PriorFindings              []PriorFinding          `json:",omitempty"`
+			AcceptedHeads              []string                `json:",omitempty"`
+			Shard                      *shardContext           `json:",omitempty"`
+			ChangeMap                  []compactChangeMapEntry `json:",omitempty"`
 			Criteria                   json.RawMessage
 			Contract                   string
-		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, acceptedHeads, shard, rules.Bytes(), instructions + resolution}
+		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, acceptedHeads, shard, func() []compactChangeMapEntry {
+			if selected != nil {
+				return compactChangeMap(changeMap)
+			}
+			return nil
+		}(), rules.Bytes(), instructions + resolution}
 		return renderReviewInput(bundle, reviewedDiff, inputFiles, inputSubmodules)
 	}
 	input, e := render()
@@ -475,7 +512,102 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 		return nil, e
 	}
 	allowed := promptTokenLimit(cfg)
-	if measured := promptTokens(input); measured > allowed {
+	measured := promptTokens(input)
+	if measured > allowed {
+		reviewedDiff = trimAddedFileDiffBodies(reviewedDiff, files)
+		if input, e = render(); e != nil {
+			return nil, e
+		}
+		measured = promptTokens(input)
+	}
+	var partSelections []reviewPartSelection
+	split := selected == nil && measured > allowed
+	if split {
+		weights := make([]reviewPartPath, 0, len(names))
+		packingDiff := trimAddedFileDiffBodies(reviewedDiff, files)
+		for _, name := range names {
+			if isUncovered(name) {
+				continue
+			}
+			weight := 0
+			if packingDiff != "" {
+				rest, err := omitDiffHunks(r.Submitted.Worktree, base, r.Candidate, packingDiff, name, "")
+				if err != nil {
+					return nil, err
+				}
+				weight += len(packingDiff) - len(rest)
+			}
+			if i := slices.IndexFunc(files, func(f reviewFile) bool { return f.Path == name }); i >= 0 {
+				weight += len(files[i].Lines) + len(name) + 16
+			}
+			weights = append(weights, reviewPartPath{Path: name, Bytes: weight})
+		}
+		fixed := len(input) - len(reviewedDiff)
+		for _, file := range files {
+			fixed -= len(file.Lines) + len("--- ") + len(file.Path) + len(" ---\n")
+		}
+		changeMapJSON, _ := json.Marshal(compactChangeMap(changeMap))
+		fixed += len(changeMapJSON) + len(`"ChangeMap":`)
+		budget := allowed*promptBytesPerToken - fixed
+		var packed [][]reviewPartPath
+		if budget <= 0 {
+			return nil, &reviewRefusal{"prompt_exceeds_context", fmt.Sprintf("prompt exceeds model context (%d tokens > %d) after fixed review input", measured, allowed)}
+		} else {
+			var units []reviewPartPath
+			allRanges := changedRanges(string(diff))
+			for _, path := range weights {
+				ranges := allRanges[path.Path]
+				if len(ranges) == 0 {
+					path.Hunks = slices.Clone(ranges)
+					units = append(units, path)
+					continue
+				}
+				lineCount := 0
+				for _, span := range ranges {
+					lineCount += span[1] - span[0] + 1
+				}
+				if lineCount <= 0 {
+					lineCount = 1
+				}
+				bytesPerLine := max(1, path.Bytes/lineCount)
+				groupRanges := [][][2]int{slices.Clone(ranges)}
+				if path.Bytes > budget {
+					maxLines := max(1, (budget-8192)/(bytesPerLine*4))
+					groupRanges = splitHunkRanges(ranges, maxLines)
+				}
+				for _, group := range groupRanges {
+					groupLines := 0
+					for _, span := range group {
+						groupLines += span[1] - span[0] + 1
+					}
+					units = append(units, reviewPartPath{Path: path.Path, Bytes: max(1, path.Bytes*groupLines/lineCount+64), Hunks: group})
+				}
+			}
+			var partUncovered []UncoveredPath
+			packed, partUncovered = packReviewParts(units, budget, maxReviewParts)
+			uncovered = append(uncovered, partUncovered...)
+			uncoveredNames := map[string]bool{}
+			for _, item := range partUncovered {
+				uncoveredNames[item.Path] = true
+			}
+			for _, part := range packed {
+				selection := reviewPartSelection{Hunks: map[string][][2]int{}}
+				for _, item := range part {
+					if uncoveredNames[item.Path] {
+						continue
+					}
+					if !slices.Contains(selection.Paths, item.Path) {
+						selection.Paths = append(selection.Paths, item.Path)
+					}
+					selection.Hunks[item.Path] = append(selection.Hunks[item.Path], item.Hunks...)
+				}
+				if len(selection.Paths) > 0 {
+					partSelections = append(partSelections, selection)
+				}
+			}
+		}
+	}
+	if measured > allowed && selected != nil {
 		weight := map[string]int{}
 		var candidates []string
 		for _, name := range names {
@@ -513,8 +645,10 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 			}
 		}
 	}
-	if e := checkReviewInput(input, reviewedDiff, inputFiles, rules.Bytes(), checked, inputSubmodules); e != nil {
-		return nil, e
+	if selected != nil || !split {
+		if e := checkReviewInput(input, reviewedDiff, inputFiles, rules.Bytes(), checked, inputSubmodules); e != nil {
+			return nil, e
+		}
 	}
 	current, err := repository.Resolve(r.Submitted.Worktree)
 	if err != nil || current != r.Submitted {
@@ -533,7 +667,36 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 	if passes == 0 {
 		passes = 1
 	}
-	return &Execution{ReviewBudget: budget, ReviewPasses: passes, ReviewShards: passConfig.ReviewShards, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}, nil
+	partRecords := make([]ReviewPart, len(partSelections))
+	for i, selection := range partSelections {
+		hunks := make(map[string][][2]int, len(selection.Hunks))
+		for path, ranges := range selection.Hunks {
+			hunks[path] = slices.Clone(ranges)
+		}
+		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(selection.Paths), ChangedHunks: hunks, Status: "pending"}
+	}
+	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
+	if split && len(partSelections) > 0 {
+		for _, selection := range partSelections {
+			run := *r
+			run.Review = &Execution{AllPaths: slices.Clone(allNames), ChangeMap: changeMap}
+			part, err := reviewExecutionHunks(&run, snapshot, full, selection.Paths, selection.Hunks, nil)
+			if err != nil {
+				var refusal *reviewRefusal
+				if !errors.As(err, &refusal) {
+					return nil, err
+				}
+				x.Log = refusal.Error()
+				for _, path := range selection.Paths {
+					x.Uncovered = append(x.Uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
+				}
+				x.PartExecutions = append(x.PartExecutions, nil)
+				continue
+			}
+			x.PartExecutions = append(x.PartExecutions, part)
+		}
+	}
+	return x, nil
 }
 
 type reviewFile struct {
@@ -689,7 +852,8 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 			}
 			if e != nil {
 				if errors.Is(e, repository.ErrReadLimit) {
-					return nil, nil, &reviewRefusal{"review_input_too_large", fmt.Sprintf("review input too large: candidate blob %s exceeds %d bytes; diff=%d; files, criteria, responses and total not yet measured", path, reviewBlobLimit, len(diff))}
+					uncovered = append(uncovered, UncoveredPath{path, "file exceeds review input limit"})
+					continue
 				}
 				return nil, nil, errors.New("cannot read candidate file")
 			}
@@ -714,17 +878,15 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 			}
 			files = append(files, reviewFile{path, lines})
 			total += len(lines)
-			if total > reviewFilesLimit {
+			if total > reviewFilesLimit && !windowsOnly {
 				break
 			}
 		}
-		if total <= reviewFilesLimit {
+		if total <= reviewFilesLimit || windowsOnly {
 			return files, uncovered, nil
 		}
 	}
-	err := inputTooLarge(len(diff), reviewFilesLimit+1, 0, 0, 0, files)
-	err.Message += "; aggregate Files exceeds 768 KiB; criteria, responses and total not yet measured"
-	return nil, nil, err
+	return files, uncovered, nil
 }
 
 func reviewerArgs(model string) []string {
@@ -779,11 +941,106 @@ type reviewOutcome struct {
 	Shards       *ShardReview
 }
 
-func executeReview(ctx context.Context, x *Execution, source *shardSource) reviewOutcome {
-	if source == nil {
-		return executeReviewPasses(ctx, x)
+func executeReview(ctx context.Context, x *Execution, source ...*shardSource) reviewOutcome {
+	if len(source) > 0 && source[0] != nil && !x.Split && x.ReviewShards {
+		return executeShardedReview(ctx, x, source[0])
 	}
-	return executeShardedReview(ctx, x, source)
+	return executeReviewWithProgress(ctx, x, nil)
+}
+
+func executeReviewWithProgress(ctx context.Context, x *Execution, progress func(ReviewPart) bool) reviewOutcome {
+	if x.Split && len(x.PartExecutions) == 0 {
+		uncovered := append([]UncoveredPath(nil), x.Uncovered...)
+		for _, path := range x.Paths {
+			if !slices.ContainsFunc(uncovered, func(item UncoveredPath) bool { return item.Path == path }) {
+				uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
+			}
+		}
+		return reviewOutcome{Status: "partial-review", Result: &Verdict{Head: x.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}, Log: "no review part fit the prompt budget"}
+	}
+	if len(x.PartExecutions) > 0 {
+		parts := make([]reviewOutcome, len(x.PartExecutions))
+		for i, part := range x.PartExecutions {
+			if part == nil {
+				parts[i] = reviewOutcome{Status: "inconclusive", Log: "review part admission refused"}
+				x.Parts[i].Status = "inconclusive"
+				if progress != nil && !progress(x.Parts[i]) {
+					return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
+				}
+				continue
+			}
+			x.Parts[i].Status = "running"
+			if progress != nil && !progress(x.Parts[i]) {
+				return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
+			}
+			parts[i] = executeReviewPasses(ctx, part)
+			if parts[i].Result == nil && part.Result != nil {
+				preserved := *part.Result
+				preserved.Verdict = "partial"
+				parts[i].Result = &preserved
+				parts[i].Status = "partial-review"
+			}
+			if parts[i].Result == nil && parts[i].Status == "inconclusive" {
+				uncovered := make([]UncoveredPath, len(part.Paths))
+				for j, path := range part.Paths {
+					uncovered[j] = UncoveredPath{Path: path, Reason: "part_inconclusive"}
+				}
+				parts[i].Result = &Verdict{Head: part.Rules.Candidate, Verdict: "partial", Coverage: []string{}, Findings: []Finding{}, Uncovered: uncovered}
+			}
+			part.Status, part.Result = parts[i].Status, parts[i].Result
+			part.Usage, part.UsageBreakdown = parts[i].Answer.Usage, parts[i].Answer.UsageBreakdown
+			x.Parts[i].Status = parts[i].Status
+			if parts[i].Result != nil {
+				x.Parts[i].Verdict = parts[i].Result.Verdict
+			}
+			if progress != nil && !progress(x.Parts[i]) {
+				return reviewOutcome{Status: "inconclusive", Log: "review part progress checkpoint failed"}
+			}
+		}
+		done := aggregateReviewParts(parts, x.AllPaths)
+		if done.Result != nil {
+			covered := make(map[string]bool, len(done.Result.Coverage))
+			for _, path := range done.Result.Coverage {
+				covered[path] = true
+			}
+			for _, item := range x.Uncovered {
+				if covered[item.Path] {
+					continue
+				}
+				if i := slices.IndexFunc(done.Result.Uncovered, func(existing UncoveredPath) bool { return existing.Path == item.Path }); i >= 0 {
+					done.Result.Uncovered[i] = item
+				} else {
+					done.Result.Uncovered = append(done.Result.Uncovered, item)
+				}
+			}
+			if len(done.Result.Uncovered) > 0 {
+				done.Result.Verdict, done.Status = "partial", "partial-review"
+			}
+		}
+		if done.Answer.Usage.CostSource == "" && done.Answer.Usage.ModelCalls > 0 {
+			done.Answer.Usage.CostSource = "unknown"
+		}
+		return done
+	}
+	done := executeReviewPasses(ctx, x)
+	if done.Result != nil && len(x.Uncovered) > 0 {
+		covered := make(map[string]bool, len(done.Result.Coverage))
+		for _, path := range done.Result.Coverage {
+			covered[path] = true
+		}
+		for _, item := range x.Uncovered {
+			if covered[item.Path] {
+				done.Result.Coverage = slices.DeleteFunc(done.Result.Coverage, func(path string) bool { return path == item.Path })
+			}
+			if !slices.ContainsFunc(done.Result.Uncovered, func(existing UncoveredPath) bool { return existing.Path == item.Path }) {
+				done.Result.Uncovered = append(done.Result.Uncovered, item)
+			}
+		}
+		if done.Status == "clean-review" {
+			done.Status, done.Result.Verdict = "partial-review", "partial"
+		}
+	}
+	return done
 }
 
 func executeReviewPasses(ctx context.Context, x *Execution) reviewOutcome {
@@ -1332,6 +1589,7 @@ func mergeInputDigests(into, from map[string]string) map[string]string {
 }
 
 func retainReviewMetadata(x *Execution, done reviewOutcome) {
+	x.Shards = done.Shards
 	x.Finalization = done.Finalization
 	x.InputDigests = done.InputDigests
 	x.Reason, x.Diagnostic, x.ReportedModel, x.Usage = done.Answer.Reason, done.Answer.Diagnostic, done.Answer.Model, done.Answer.Usage
@@ -1353,7 +1611,6 @@ func retainReviewMetadata(x *Execution, done reviewOutcome) {
 		}
 		x.UsageBreakdown = []UsageBreakdown{{Stage: stage, Backend: x.Config.Backend, Model: model, Usage: x.Usage}}
 	}
-	x.Shards = done.Shards
 	if x.Reason == "" && (done.Status == "inconclusive" || done.Status == "unconfigured") {
 		x.Reason = "execution_failed"
 		x.Diagnostic = diagnosticExcerpt(done.Log, false)
