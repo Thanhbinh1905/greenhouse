@@ -28,6 +28,7 @@ type BackendFailure struct {
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
 	ResetAt string `json:"reset_at,omitempty"`
+	Kind    string `json:"kind,omitempty"`
 
 	diagnosticOnly bool
 }
@@ -144,7 +145,7 @@ func classifyBackend(backend string, exit int, stdout, stderr []byte, now time.T
 	case BackendCodex:
 		failure = classifyCodex(stdout, now)
 	case BackendPi:
-		failure = classifyPi(exit, stdout, stderr)
+		failure = classifyPi(exit, stdout, stderr, now)
 	}
 	structured := backendDiagnostics(stdout, nil)
 	if failure == nil && (exit != 0 || structured != "") {
@@ -215,6 +216,12 @@ func classifyClaude(stdout []byte) *BackendFailure {
 			}
 			if reason != "" {
 				failure = &BackendFailure{Reason: reason, Message: safeMessage(result.Result)}
+			}
+			if reason == "quota" {
+				failure.Kind = "rate_limited"
+				if result.APIError == "usage_limit_reached" || strings.Contains(text, "hit your") {
+					failure.Kind = "quota_exhausted"
+				}
 			}
 		}
 	})
@@ -296,13 +303,17 @@ func classifyCodex(stdout []byte, now time.Time) *BackendFailure {
 	}
 	if failure != nil && failure.Reason == "quota" {
 		failure.ResetAt = codexResetAt(failure.Message, now)
+		failure.Kind = "rate_limited"
+		if text := strings.ToLower(failure.Message); strings.Contains(text, "usage limit") || strings.Contains(text, "quota") {
+			failure.Kind = "quota_exhausted"
+		}
 	}
 	return failure
 }
 
-var piStatus = regexp.MustCompile(`^(\d{3}):`)
+var piStatus = regexp.MustCompile(`^(?:[^(:]*\()?(\d{3})\)?:`)
 
-func classifyPi(exit int, stdout, stderr []byte) *BackendFailure {
+func classifyPi(exit int, stdout, stderr []byte, now time.Time) *BackendFailure {
 	if exit != 0 && bytes.Contains(stderr, []byte("No API key found")) {
 		return &BackendFailure{Reason: "auth", Message: safeMessage(strings.SplitN(string(stderr), "\n", 2)[0])}
 	}
@@ -332,14 +343,15 @@ func classifyPi(exit int, stdout, stderr []byte) *BackendFailure {
 	if message == "" {
 		return nil
 	}
-	status := 0
+	status, body := 0, ""
 	if match := piStatus.FindStringSubmatch(message); match != nil {
 		status, _ = strconv.Atoi(match[1])
+		body = message[len(match[0]):]
 	}
 	reason := ""
 	switch {
 	case status == 429:
-		reason = "quota"
+		return piQuota(message, body, now)
 	case status == 401 || status == 403:
 		reason = "auth"
 	case status >= 500 || strings.Contains(strings.ToLower(message), "connection error"):
@@ -348,6 +360,34 @@ func classifyPi(exit int, stdout, stderr []byte) *BackendFailure {
 		return nil
 	}
 	return &BackendFailure{Reason: reason, Message: safeMessage(message)}
+}
+
+func piQuota(message, body string, now time.Time) *BackendFailure {
+	failure := &BackendFailure{Reason: "quota", Kind: "rate_limited", Message: safeMessage(message)}
+	var e struct {
+		Code         string          `json:"code"`
+		Type         string          `json:"type"`
+		Upstream     string          `json:"last_upstream_error"`
+		ResetSeconds json.RawMessage `json:"reset_seconds"`
+		ResetTime    string          `json:"reset_time"`
+	}
+	if json.Unmarshal([]byte(body), &e) != nil {
+		return failure
+	}
+	for _, code := range []string{e.Code, e.Type, strings.SplitN(e.Upstream, ":", 2)[0]} {
+		if code == "usage_limit_reached" || code == "insufficient_quota" {
+			failure.Kind = "quota_exhausted"
+		}
+	}
+	wait, err := time.ParseDuration(e.ResetTime)
+	var seconds uint32
+	if json.Unmarshal(e.ResetSeconds, &seconds) == nil {
+		wait, err = time.Duration(seconds)*time.Second, nil
+	}
+	if err == nil && wait > 0 {
+		failure.ResetAt = now.Add(wait).UTC().Format(time.RFC3339)
+	}
+	return failure
 }
 
 const (

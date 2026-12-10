@@ -36,27 +36,30 @@ func TestClassifyRecordedBackendOutputs(t *testing.T) {
 	bangkok := time.FixedZone("+07", 7*3600)
 	recordedAt := time.Date(2026, 11, 8, 20, 47, 17, 0, bangkok)
 	for _, c := range []struct {
-		backend, name, reason, reset string
+		backend, name, reason, reset, kind string
 	}{
-		{"claude", "success", "", ""},
-		{"claude", "auth", "auth", ""},
-		{"claude", "quota", "quota", "2026-11-08T14:50:46Z"},
-		{"claude", "api-rate-limit", "quota", ""},
-		{"claude", "unavailable", "unavailable", ""},
-		{"claude", "connection-refused", "unavailable", ""},
-		{"codex", "success", "", ""},
-		{"codex", "auth", "auth", ""},
-		{"codex", "quota", "quota", "2026-11-08T14:47:00Z"},
-		{"codex", "quota-date", "quota", "2026-11-11T13:47:00Z"},
-		{"codex", "insufficient-quota", "quota", ""},
-		{"codex", "rate-limit", "quota", ""},
-		{"codex", "unavailable", "unavailable", ""},
-		{"codex", "waiting-for-network", "unavailable", ""},
-		{"pi", "auth", "auth", ""},
-		{"pi", "quota", "quota", ""},
-		{"pi", "rate-limit", "quota", ""},
-		{"pi", "unavailable", "unavailable", ""},
-		{"pi", "connection-refused", "unavailable", ""},
+		{"claude", "success", "", "", ""},
+		{"claude", "auth", "auth", "", ""},
+		{"claude", "quota", "quota", "2026-11-08T14:50:46Z", "quota_exhausted"},
+		{"claude", "api-rate-limit", "quota", "", "rate_limited"},
+		{"claude", "unavailable", "unavailable", "", ""},
+		{"claude", "connection-refused", "unavailable", "", ""},
+		{"codex", "success", "", "", ""},
+		{"codex", "auth", "auth", "", ""},
+		{"codex", "quota", "quota", "2026-11-08T14:47:00Z", "quota_exhausted"},
+		{"codex", "quota-date", "quota", "2026-11-11T13:47:00Z", "quota_exhausted"},
+		{"codex", "insufficient-quota", "quota", "", "quota_exhausted"},
+		{"codex", "rate-limit", "quota", "", "rate_limited"},
+		{"codex", "unavailable", "unavailable", "", ""},
+		{"codex", "waiting-for-network", "unavailable", "", ""},
+		{"pi", "auth", "auth", "", ""},
+		{"pi", "quota", "quota", "", "quota_exhausted"},
+		{"pi", "rate-limit", "quota", "", "rate_limited"},
+		{"pi", "usage-limit-responses", "quota", "2026-11-09T11:14:43Z", "quota_exhausted"},
+		{"pi", "usage-limit-reset-malformed", "quota", "", "quota_exhausted"},
+		{"pi", "rate-limit-responses", "quota", "", "rate_limited"},
+		{"pi", "unavailable", "unavailable", "", ""},
+		{"pi", "connection-refused", "unavailable", "", ""},
 	} {
 		stdout, stderr, code := recorded(t, c.backend, c.name)
 		failure := classifyBackend(c.backend, code, stdout, stderr, recordedAt)
@@ -66,8 +69,8 @@ func TestClassifyRecordedBackendOutputs(t *testing.T) {
 			}
 			continue
 		}
-		if failure == nil || failure.Reason != c.reason || failure.ResetAt != c.reset {
-			t.Errorf("%s/%s: got %+v, want reason %s reset %q", c.backend, c.name, failure, c.reason, c.reset)
+		if failure == nil || failure.Reason != c.reason || failure.ResetAt != c.reset || failure.Kind != c.kind || failure.diagnosticOnly {
+			t.Errorf("%s/%s: got %+v, want reason %s reset %q kind %q", c.backend, c.name, failure, c.reason, c.reset, c.kind)
 			continue
 		}
 		if failure.Message == "" || strings.Contains(failure.Message, "sk-") || len(failure.Message) > 300 {
