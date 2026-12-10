@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"fixture","cwd":"/scratch/probe/piw"}
+{"type":"agent_start"}
+{"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-responses","provider":"fixture","model":"model","stopReason":"error","errorMessage":"OpenAI API error (429): {\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit reached for requests\",\"type\":\"requests\"}"}}
+{"type":"agent_end","messages":[{"role":"assistant","content":[],"api":"openai-responses","provider":"fixture","model":"model","stopReason":"error","errorMessage":"OpenAI API error (429): {\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit reached for requests\",\"type\":\"requests\"}"}],"willRetry":false}
+{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"OpenAI API error (429): {\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit reached for requests\",\"type\":\"requests\"}"}
+{"type":"agent_settled","aborted":false}
