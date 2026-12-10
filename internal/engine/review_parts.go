@@ -140,7 +140,7 @@ type compactChangeMapEntry struct {
 func compactChangeMap(entries []ChangeMapEntry) []compactChangeMapEntry {
 	compact := make([]compactChangeMapEntry, len(entries))
 	for i, entry := range entries {
-		compact[i] = compactChangeMapEntry{Path: entry.Path, Hunks: entry.Hunks, Additions: entry.Additions, Deletions: entry.Deletions}
+		compact[i] = compactChangeMapEntry(entry)
 	}
 	return compact
 }
@@ -278,7 +278,7 @@ func selectDiffHunks(diff string, selected map[string][][2]int) string {
 				if len(match[0]) <= len(header) {
 					suffix = header[len(match[0]):]
 				}
-				output.WriteString(fmt.Sprintf("@@ -%d,%d +%d,%d @@%s\n", oldHeaderStart, outOld, newHeaderStart, outNew, suffix))
+				fmt.Fprintf(&output, "@@ -%d,%d +%d,%d @@%s\n", oldHeaderStart, outOld, newHeaderStart, outNew, suffix)
 				for _, line := range body {
 					output.WriteString(line)
 				}
