@@ -1899,11 +1899,16 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 }
 
 func finishReview(r *Run, done reviewOutcome) {
+	hostQuota := r.Host != nil && done.Failure != nil && done.Failure.Reason == "quota" && r.Status != "cancelling"
+	if hostQuota {
+		done.Status, done.Answer.Reason = "inconclusive", "quota"
+		r.Review.Failure = &HostFailure{Kind: done.Failure.Kind, ResetAt: done.Failure.ResetAt}
+	}
 	retainReviewMetadata(r.Review, done)
 	status := done.Status
 	r.Review.Thinking = done.Answer.Thinking
 	recordAttempt(r, Attempt{Execution: r.Review.ID, Stage: "independent-review", Kind: "review", Role: "reviewer", Backend: r.Review.Config.Backend, Model: r.Review.Config.Model, Outcome: status, Reason: failureReason(done.Failure), Message: failureMessage(done.Failure), CostUSD: done.Answer.CostUSD, Tokens: done.Answer.Tokens, Thinking: done.Answer.Thinking})
-	if done.Failure != nil && r.Status != "cancelling" {
+	if done.Failure != nil && !hostQuota && r.Status != "cancelling" {
 		r.ReviewUsed--
 		r.Review.Status, r.Review.Log = "paused", done.Log
 		pauseRun(r, "independent-review", "review", "reviewer", r.Review.Config, r.Review.ID, done.Failure, time.Now())

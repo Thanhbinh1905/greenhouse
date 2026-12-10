@@ -128,6 +128,7 @@ type Execution struct {
 	Budget        string                   `json:"budget,omitempty"`
 	Run           string                   `json:"run,omitempty"`
 	Grant         string                   `json:"grant,omitempty"`
+	Failure       *HostFailure             `json:"failure,omitempty"`
 
 	Reason           string           `json:"reason,omitempty"`
 	Diagnostic       string           `json:"diagnostic,omitempty"`

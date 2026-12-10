@@ -72,11 +72,11 @@ Greenhouse classifies a failed backend run from the CLI's exit code and output. 
 
 - Claude: the `api_error`, `api_error_status` and `result` fields of an error `result` event. Text matches are case-insensitive substrings of `result`.
 - Codex: the message of a `turn.failed` event, matched as case-insensitive substrings. When that gives no reason, a last `error` or `turn.failed` message containing "waiting for network" (case-sensitive) means `unavailable`.
-- Pi: "No API key found" is a case-sensitive substring of stderr with a non-zero exit. Otherwise Greenhouse reads the error message of the last assistant `message_end` event with `stopReason` `error`, and takes a status code only from a leading `NNN:`.
+- Pi: "No API key found" is a case-sensitive substring of stderr with a non-zero exit. Otherwise Greenhouse reads the error message of the last assistant `message_end` event with `stopReason` `error`, and takes a status code only from a leading `NNN:` or a `(NNN):` after a prefix, such as `OpenAI API error (429):`.
 
 | Reason | Claude | Codex | Pi |
 |---|---|---|---|
-| `quota` | `api_error: usage_limit_reached`, status 429, "hit your" or "rate limit"; the reset comes from the `rate_limit_event` `resetsAt` | "usage limit", "quota", "429" or "rate limit"; the reset comes from "try again at ..." | a message starting with `429:` |
+| `quota` | `api_error: usage_limit_reached`, status 429, "hit your" or "rate limit"; the reset comes from the `rate_limit_event` `resetsAt` | "usage limit", "quota", "429" or "rate limit"; the reset comes from "try again at ..." | status 429; the reset comes from `reset_seconds`, or else `reset_time`, in the JSON error body |
 | `auth` | status 401 or 403, "not logged in", "/login" or "authentication" | "401", "403", "unauthorized", "not logged in" or "codex login" | "No API key found" on stderr, or a message starting with `401:` or `403:` |
 | `unavailable` | status 5xx, `api_error: connection_failed`, "connection" or "overloaded" | "status 5xx", "connection failed", "service unavailable" or "waiting for network" | a message starting with `5xx:`, or containing "connection error" (case-insensitive) |
 
@@ -99,7 +99,7 @@ The t195 test host had no writable delegated cgroup v2. `/sys/fs/cgroup` was rea
 
 ### Pauses
 
-A `quota`, `auth` or `unavailable` outcome parks only the affected stage as `paused: backend <reason>`.
+A `quota`, `auth` or `unavailable` outcome parks only the affected stage as `paused: backend <reason>`. In host mode a `quota` review does not pause; see [backend quota in host mode](embedding.md#backend-quota-in-host-mode).
 
 - Completed stages, verdicts, findings, candidate commits and counters stay as they are.
 - The attempt does not consume a review or repair round: the round taken at admission is returned.

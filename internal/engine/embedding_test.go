@@ -548,7 +548,7 @@ func TestHostReviewResumesUnderItsGrant(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	root := installAgentCLIs(t, home)
-	setModes(t, root, "codex", "quota", "success")
+	setModes(t, root, "codex", "unavailable", "success")
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD~1"))
 	v = hostCall(t, bin, repo, home, v, "new", "host-new", nil)
 	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": []string{"unslop"}, "reviewer_backend": "codex", "reviewer_model": "gpt-5.6-luna", "fixer_backend": "pi", "fixer_model": "fixture/model"}
@@ -562,7 +562,7 @@ func TestHostReviewResumesUnderItsGrant(t *testing.T) {
 	}
 	paused := hostSettle(t, bin, repo, home)
 	if r := paused["host_result"].(map[string]any); r["status"] != "paused" || r["grant"] != "round-1" || r["verdict"] != nil {
-		t.Fatalf("a quota pause keeps the grant without a verdict: %v", paused)
+		t.Fatalf("a backend pause keeps the grant without a verdict: %v", paused)
 	}
 	if resumed := hostCall(t, bin, repo, home, paused, "resume", "host-resume", nil); resumed["outcome"] != "ok" {
 		t.Fatalf("host resume: %v", resumed)
@@ -911,5 +911,54 @@ while not os.path.exists(root+'/release-review') and time.time()<deadline:
 	result := final["host_result"].(map[string]any)
 	if result["status"] != "outstanding-findings" || result["host"].(map[string]any)["id"] != "task-8" || result["grant"] != "round-1" || runOf(t, final)["review_used"] != float64(1) {
 		t.Fatalf("second host review did not settle independently: %v", final)
+	}
+}
+
+func TestHostQuotaSettlesInconclusiveWithFailure(t *testing.T) {
+	t.Parallel()
+	fixtures, err := filepath.Abs(filepath.Join("..", "..", "testdata", "backends", "pi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, kind string
+		reset      time.Duration
+	}{
+		{"usage-limit-responses", "quota_exhausted", 77246 * time.Second},
+		{"usage-limit-reset-malformed", "quota_exhausted", 0},
+		{"rate-limit-responses", "rate_limited", 0},
+		{"quota", "quota_exhausted", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin, repo, home := fixture(t)
+			base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("candidate\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "add", "sample.txt")
+			git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+			installFake(t, home, fmt.Sprintf("sys.stdout.write(open(%q).read()); sys.exit(0)", filepath.Join(fixtures, c.name+".stdout")))
+			v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), base, "")
+			start := time.Now().Truncate(time.Second)
+			hostCall(t, bin, repo, home, v, "review", "quota-review", map[string]any{"grant": "round-1"})
+			v = hostSettle(t, bin, repo, home)
+			end := time.Now()
+			result := v["host_result"].(map[string]any)
+			failure, _ := result["failure"].(map[string]any)
+			if result["status"] != "inconclusive" || result["verdict"] != nil || result["reason"] != "quota" || failure["kind"] != c.kind || runOf(t, v)["pause"] != nil {
+				t.Fatalf("hosted quota must settle inconclusive with a typed failure: %v", result)
+			}
+			if c.reset == 0 {
+				if len(failure) != 1 {
+					t.Fatalf("failure without a valid reset must carry only its kind: %v", failure)
+				}
+				return
+			}
+			at, err := time.Parse(time.RFC3339, fmt.Sprint(failure["reset_at"]))
+			if err != nil || len(failure) != 2 || at.Before(start.Add(c.reset)) || at.After(end.Add(c.reset)) {
+				t.Fatalf("reset_at must be the absolute provider reset: %v", failure)
+			}
+		})
 	}
 }

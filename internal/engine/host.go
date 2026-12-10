@@ -54,6 +54,7 @@ type HostResult struct {
 	RejectedFindings []FindingRejection `json:"rejected_findings,omitempty"`
 
 	Reason           string           `json:"reason,omitempty"`
+	Failure          *HostFailure     `json:"failure,omitempty"`
 	Diagnostic       string           `json:"diagnostic,omitempty"`
 	Usage            TokenUsage       `json:"usage"`
 	UsageBreakdown   []UsageBreakdown `json:"usage_breakdown,omitempty"`
@@ -62,6 +63,11 @@ type HostResult struct {
 
 	Shards []HostShard  `json:"shards,omitempty"`
 	Parts  []ReviewPart `json:"parts,omitempty"`
+}
+
+type HostFailure struct {
+	Kind    string `json:"kind"`
+	ResetAt string `json:"reset_at,omitempty"`
 }
 
 type HostShard struct {
@@ -322,7 +328,7 @@ func hostResult(r *Run, current bool) *HostResult {
 		return nil
 	}
 	v := &HostResult{Host: *r.Host, Grant: x.Grant, Review: x.ID, AcceptedHeads: append([]HostAcceptance(nil), r.HostAcceptances...), Head: r.Candidate, Target: r.Target, ReviewBase: x.ReviewBase, ReviewBaseReason: x.ReviewBaseReason, Status: x.Status, Current: current && x.Status != "stale", Findings: []Finding{}, Rules: x.Rules.Digest, Config: x.ConfigDigest, Input: x.InputDigest, Backend: x.Backend, Model: x.Config.Model}
-	v.Reason, v.Diagnostic, v.Usage, v.UsageBreakdown = x.Reason, x.Diagnostic, x.Usage, x.UsageBreakdown
+	v.Reason, v.Failure, v.Diagnostic, v.Usage, v.UsageBreakdown = x.Reason, x.Failure, x.Diagnostic, x.Usage, x.UsageBreakdown
 	v.Generated, v.Uncovered = x.Generated, x.Uncovered
 	v.Shards = hostShards(x.Shards)
 	v.Parts = x.Parts

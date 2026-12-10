@@ -154,7 +154,20 @@ A review that exceeds the configured executor limit (`executor_timeout`, default
 
 After restart, complete executor records preserve the stop reason and captured usage. Legacy stopped records without a stop reason report `cancelled`.
 
-A backend pause, such as an exhausted quota, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
+A backend pause, such as a lost login or an unavailable backend, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
+
+### Backend quota in host mode
+
+A host review that hits a backend quota settles `status: "inconclusive"` with `reason: "quota"` and no verdict. The host owns the retry. `host_result.failure` and `run.review.failure` describe the limit:
+
+```json
+"failure": {"kind": "quota_exhausted", "reset_at": "2026-11-09T11:14:43Z"}
+```
+
+- `kind` is `quota_exhausted` when the backend reports an exhausted usage limit or quota, such as `usage_limit_reached` or `insufficient_quota`. Any other quota failure, including a bare HTTP 429, is `rate_limited`.
+- `reset_at` is the RFC 3339 time before which a retry should not start. It is present only when the backend reports a valid reset; see [backend pause, resume and rerun](agents.md#backend-pause-resume-and-rerun). A missing or malformed reset omits it and keeps `kind`.
+
+`failure` is omitted for every other outcome. The provider's error text stays in the redacted `diagnostic`.
 
 ## Review input and admission refusals
 
