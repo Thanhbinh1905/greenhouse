@@ -219,7 +219,7 @@ func classifyClaude(stdout []byte) *BackendFailure {
 			}
 			if reason == "quota" {
 				failure.Kind = "rate_limited"
-				if result.APIError == "usage_limit_reached" || strings.Contains(text, "hit your") {
+				if result.APIError == "usage_limit_reached" || result.APIError == "insufficient_quota" || strings.Contains(text, "hit your") {
 					failure.Kind = "quota_exhausted"
 				}
 			}
@@ -381,7 +381,7 @@ func piQuota(message, body string, now time.Time) *BackendFailure {
 	}
 	wait, err := time.ParseDuration(e.ResetTime)
 	var seconds uint32
-	if json.Unmarshal(e.ResetSeconds, &seconds) == nil {
+	if json.Unmarshal(e.ResetSeconds, &seconds) == nil && seconds > 0 {
 		wait, err = time.Duration(seconds)*time.Second, nil
 	}
 	if err == nil && wait > 0 {

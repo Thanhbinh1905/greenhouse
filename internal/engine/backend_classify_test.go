@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,6 +76,27 @@ func TestClassifyRecordedBackendOutputs(t *testing.T) {
 		}
 		if failure.Message == "" || strings.Contains(failure.Message, "sk-") || len(failure.Message) > 300 {
 			t.Errorf("%s/%s: unsafe or empty message %q", c.backend, c.name, failure.Message)
+		}
+	}
+}
+
+func TestQuotaKindAndResetFromProviderEvidence(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 8, 13, 47, 17, 0, time.UTC)
+	pi := func(body string) string {
+		event, _ := json.Marshal(map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "stopReason": "error", "errorMessage": "OpenAI API error (429): " + body}})
+		return string(event)
+	}
+	for _, c := range []struct {
+		name, backend, stdout, kind, reset string
+	}{
+		{"claude insufficient quota", "claude", `{"type":"result","is_error":true,"api_error_status":429,"api_error":"insufficient_quota","result":"Quota exceeded"}`, "quota_exhausted", ""},
+		{"pi null reset seconds", "pi", pi(`{"code":"usage_limit_reached","reset_seconds":null,"reset_time":"1h"}`), "quota_exhausted", "2026-11-08T14:47:17Z"},
+		{"pi zero reset seconds", "pi", pi(`{"code":"usage_limit_reached","reset_seconds":0,"reset_time":"1h"}`), "quota_exhausted", "2026-11-08T14:47:17Z"},
+	} {
+		failure := classifyBackend(c.backend, 0, []byte(c.stdout+"\n"), nil, now)
+		if failure == nil || failure.Reason != "quota" || failure.Kind != c.kind || failure.ResetAt != c.reset {
+			t.Errorf("%s: got %+v, want kind %q reset %q", c.name, failure, c.kind, c.reset)
 		}
 	}
 }
