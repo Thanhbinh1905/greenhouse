@@ -1149,7 +1149,11 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 		model = x.Config.Model
 	}
 	usage.UsageBreakdown = []UsageBreakdown{{Stage: "review", Backend: x.Config.Backend, Model: model, Usage: usage.Usage}}
-	usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
+	if out.Exceeded() || stderr.Exceeded() {
+		usage.Diagnostic = diagnosticExcerpt("reviewer output exceeded capture limit", true)
+	} else {
+		usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), false)
+	}
 	if contextErr != nil {
 		usage.Reason = "cancelled"
 		if errors.Is(contextErr, context.DeadlineExceeded) {
@@ -1168,19 +1172,21 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 	if err != nil && usage.Diagnostic == "" {
 		usage.Diagnostic = diagnosticExcerpt(err.Error(), false)
 	}
-	if failure := classifyBackend(x.Config.Backend, exitCode, out.Bytes(), stderr.Bytes(), time.Now()); failure != nil && !out.Exceeded() && !errors.Is(err, runner.ErrDetachedOutput) {
-		usage.Reason = failure.Reason
-		usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
-		if usage.Diagnostic == "" {
-			usage.Diagnostic = failure.Message
+	if !out.Exceeded() {
+		if failure := classifyBackend(x.Config.Backend, exitCode, out.Bytes(), stderr.Bytes(), time.Now()); failure != nil && !errors.Is(err, runner.ErrDetachedOutput) {
+			usage.Reason = failure.Reason
+			usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
+			if usage.Diagnostic == "" {
+				usage.Diagnostic = failure.Message
+			}
+			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+				usage.Reason = "missing_binary"
+			}
+			if !failure.diagnosticOnly && (failure.Reason == "auth" || failure.Reason == "quota" || failure.Reason == "unavailable") {
+				return reviewOutcome{Status: "paused", Failure: failure, Log: log + "; backend " + failure.Reason + ": " + failure.Message, Answer: usage}
+			}
+			return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
 		}
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			usage.Reason = "missing_binary"
-		}
-		if !failure.diagnosticOnly && (failure.Reason == "auth" || failure.Reason == "quota" || failure.Reason == "unavailable") {
-			return reviewOutcome{Status: "paused", Failure: failure, Log: log + "; backend " + failure.Reason + ": " + failure.Message, Answer: usage}
-		}
-		return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
 	}
 	if overflow && err == nil && exitCode == 0 && !stderr.Exceeded() && completeReview(x, stdout, stderr.Bytes()) {
 		overflow = false
