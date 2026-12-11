@@ -141,6 +141,7 @@ Run inspection includes `run.started_at` and `run.stage_started_at` for new runs
 - `cost_source`: `provider` when the backend reports cost, `estimate` when Greenhouse estimates cost, or `unknown` otherwise.
 - `model_calls`: model invocations, including finalization, confirmation and planner calls.
 - `wall_ms`: elapsed time from review start to settlement.
+- `incomplete`: `true` when a reviewer was stopped or its stdout exceeded the 4 MiB capture, so counts cover only observed events. Omitted otherwise.
 
 `usage_breakdown` is omitted when empty. Otherwise, it lists each stage that ran, with `backend`, `model`, its own `usage`, and optional `name`. A sharded review uses the shard name; a pass uses its index. A sharded pass combines both, such as `Alpha/1`; a boundary pass uses `boundary/1`. Stage names are `review`, `finalization`, `follow_up`, `confirmation`, `planner`, `shard`, `boundary` and `pass`. Both `host_result` and `run.review` include these fields for terminal reviews, including failed and inconclusive reviews.
 
@@ -236,6 +237,8 @@ When the prompt exceeds the allowed size, Greenhouse makes the largest changed p
 
 A backend can still overflow its context while it explores. When pi exits non-zero after a `compaction_start` event with reason `overflow`, the review ends `inconclusive` with `reason: "context_overflow"`. A retry of the same input overflows again; the host should not retry it unchanged.
 
+Greenhouse captures the first and last 4 MiB of reviewer stdout. When stdout exceeds the capture, the process exits 0 and the complete lines retained in both parts hold a settled, valid verdict for the exact head, that verdict is accepted. Otherwise the review ends `inconclusive` with `reason: "output_limit"`.
+
 ## Per-review budget and finalization
 
 Greenhouse enforces a wall-time budget for each reviewer attempt, including its finalization turn. The default is `30m`. Set `review_budget` in the private per-user `backends.json` to a positive Go duration at most `1h`:
@@ -259,12 +262,15 @@ An out-of-range finding is dropped individually. Valid findings remain. When eve
 AXI `inspect` includes these execution fields:
 
 - `run.review.review_budget`: the duration captured when the attempt was admitted.
+- `run.review.review_budget_source`: `backends.json review_budget` or `default`; omitted for attempts admitted before it was recorded.
 - `run.review.finalization`: `true` when the controller ran the finalization turn; omitted otherwise.
 - `run.review.usage`: tokens and cost from exploration plus finalization.
 - `run.attempts[].tokens` and `run.attempts[].usage`: the same aggregate for each attempt, including full-pipeline reviews.
 - `run.review.reason`: `review_budget` only when no usable verdict is available at budget expiry. A complete result keeps its `clean` or `findings` verdict; an incomplete result settles as `partial` with uncovered paths marked `review_budget`.
 
-The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend; an interrupted request may not report usage. Cache accounting retains backend semantics. Unknown usage remains zero.
+The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend. A stopped attempt keeps the usage of events it already emitted, including Claude per-message usage when no final result arrived, and sets `usage.incomplete`. Cache accounting retains backend semantics.
+
+When no usable verdict remains, the `review_budget` diagnostic names the limit, its source (`backends.json review_budget` or `default`) and the number of attempts, for example `review wall-time budget 30m0s (default) exhausted after 2 attempts`.
 
 Reviews saved before budgets were introduced remain loadable without rewriting their evidence. When `review_budget` is absent, durable validation also accepts the exact historical reviewer prompt arguments. Other arguments and evidence digests remain validated. A resumed attempt without a stored budget uses the default `30m`.
 

@@ -31,15 +31,28 @@ func reviewBudgetExpired(value string, executorLimit time.Duration, stopErr erro
 	return reviewBudgetForExecution(value) < executorLimit && errors.Is(stopErr, context.DeadlineExceeded)
 }
 
-func reviewBudget() (time.Duration, error) {
+func reviewBudget() (time.Duration, string, error) {
 	cfg, err := trustedBackends()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if cfg.ReviewBudget != "" {
-		return time.ParseDuration(cfg.ReviewBudget)
+		budget, err := time.ParseDuration(cfg.ReviewBudget)
+		return budget, "backends.json review_budget", err
 	}
-	return defaultReviewBudget, nil
+	return defaultReviewBudget, "default", nil
+}
+
+func reviewBudgetExhausted(x *Execution, attempts int) string {
+	limit := reviewBudgetForExecution(x.ReviewBudget).String()
+	if x.BudgetSource != "" {
+		limit += " (" + x.BudgetSource + ")"
+	}
+	noun := "attempts"
+	if attempts == 1 {
+		noun = "attempt"
+	}
+	return fmt.Sprintf("review wall-time budget %s exhausted after %d %s", limit, attempts, noun)
 }
 
 type reviewSession struct {
@@ -281,7 +294,7 @@ func failedReviewPartial(x *Execution, done, previous reviewOutcome) reviewOutco
 	return done
 }
 
-func settleReviewBudget(done, previous reviewOutcome) reviewOutcome {
+func settleReviewBudget(done, previous reviewOutcome, exhausted string) reviewOutcome {
 	settled := done
 	best := done.Result
 	if moreCompleteReviewResult(previous.Result, best) {
@@ -290,7 +303,7 @@ func settleReviewBudget(done, previous reviewOutcome) reviewOutcome {
 	if !usableReviewResult(best) {
 		settled.Status, settled.Result = "inconclusive", nil
 		settled.Answer.Reason = "review_budget"
-		settled.Answer.Diagnostic = "review wall-time budget exhausted"
+		settled.Answer.Diagnostic = exhausted
 		return settled
 	}
 	settled.Result = cloneReviewVerdict(best)
@@ -310,7 +323,7 @@ func settleReviewBudget(done, previous reviewOutcome) reviewOutcome {
 		default:
 			settled.Status, settled.Result = "inconclusive", nil
 			settled.Answer.Reason = "review_budget"
-			settled.Answer.Diagnostic = "review wall-time budget exhausted"
+			settled.Answer.Diagnostic = exhausted
 			return settled
 		}
 	}
@@ -360,7 +373,7 @@ func addUsage(a, b TokenUsage) TokenUsage {
 	} else if a.CostSource == "estimate" || b.CostSource == "estimate" {
 		source = "estimate"
 	}
-	return TokenUsage{InputTokens: a.InputTokens + b.InputTokens, OutputTokens: a.OutputTokens + b.OutputTokens, CachedInputTokens: a.CachedInputTokens + b.CachedInputTokens, Tokens: a.Tokens + b.Tokens, CostUSD: a.CostUSD + b.CostUSD, CacheWriteTokens: a.CacheWriteTokens + b.CacheWriteTokens, CostSource: source, ModelCalls: a.ModelCalls + b.ModelCalls, WallMS: a.WallMS + b.WallMS}
+	return TokenUsage{InputTokens: a.InputTokens + b.InputTokens, OutputTokens: a.OutputTokens + b.OutputTokens, CachedInputTokens: a.CachedInputTokens + b.CachedInputTokens, Tokens: a.Tokens + b.Tokens, CostUSD: a.CostUSD + b.CostUSD, CacheWriteTokens: a.CacheWriteTokens + b.CacheWriteTokens, CostSource: source, ModelCalls: a.ModelCalls + b.ModelCalls, WallMS: a.WallMS + b.WallMS, Incomplete: a.Incomplete || b.Incomplete}
 }
 
 func finalReviewAnswer(first, final agentAnswer) agentAnswer {
@@ -490,12 +503,12 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 		final.Log = first.Log + "; one finalization turn: " + final.Log
 		final.Finalization = true
 		if ctx.Err() != nil && parent.Err() == nil && budget < runner.ProcessTimeout(parent) {
-			final = settleReviewBudget(final, first)
+			final = settleReviewBudget(final, first, reviewBudgetExhausted(x, 2))
 		}
 		return final, confinement
 	}
 	if (ctx.Err() != nil || nearLimit) && parent.Err() == nil && budget < runner.ProcessTimeout(parent) {
-		first = settleReviewBudget(first, reviewOutcome{})
+		first = settleReviewBudget(first, reviewOutcome{}, reviewBudgetExhausted(x, 1))
 	}
 	return first, confinement
 }
