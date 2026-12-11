@@ -881,12 +881,23 @@ func agentUsage(backend string, stdout, stderr []byte) (float64, int) {
 }
 
 func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
-	usage := TokenUsage{}
+	usage, streamed, settled := TokenUsage{}, TokenUsage{}, false
 	jsonLines(stdout, func(event map[string]json.RawMessage) {
 		switch kind := field(event, "type"); {
 		case backend == BackendClaude && kind == "assistant":
 			usage.ModelCalls++
+			var message struct {
+				Usage struct {
+					Input      int `json:"input_tokens"`
+					Output     int `json:"output_tokens"`
+					Cached     int `json:"cache_read_input_tokens"`
+					CacheWrite int `json:"cache_creation_input_tokens"`
+				} `json:"usage"`
+			}
+			_ = json.Unmarshal(event["message"], &message)
+			addTokens(&streamed, message.Usage.Input, message.Usage.Output, message.Usage.Cached, message.Usage.CacheWrite, message.Usage.Input+message.Usage.Output)
 		case backend == BackendClaude && kind == "result":
+			settled = true
 			var result struct {
 				Cost  float64 `json:"total_cost_usd"`
 				Usage map[string]struct {
@@ -896,7 +907,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 					CacheWrite int `json:"cacheCreationInputTokens"`
 				} `json:"modelUsage"`
 			}
-			_ = json.Unmarshal(mapJSON(event), &result) // Invalid optional events are ignored.
+			_ = json.Unmarshal(mapJSON(event), &result)
 			usage.CostUSD += result.Cost
 			if _, ok := event["total_cost_usd"]; ok {
 				usage.CostSource = "provider"
@@ -911,7 +922,7 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 					Cached     int `json:"cache_read_input_tokens"`
 					CacheWrite int `json:"cache_creation_input_tokens"`
 				}
-				_ = json.Unmarshal(event["usage"], &native) // Invalid optional usage data contributes zero tokens.
+				_ = json.Unmarshal(event["usage"], &native)
 				addTokens(&usage, native.Input, native.Output, native.Cached, native.CacheWrite, native.Input+native.Output)
 			}
 			if usage.ModelCalls == 0 {
@@ -957,6 +968,9 @@ func agentTokenUsage(backend string, stdout, stderr []byte) TokenUsage {
 			}
 		}
 	})
+	if !settled {
+		addTokens(&usage, streamed.InputTokens, streamed.OutputTokens, streamed.CachedInputTokens, streamed.CacheWriteTokens, streamed.Tokens)
+	}
 	return usage
 }
 

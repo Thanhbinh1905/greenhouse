@@ -141,6 +141,7 @@ Run inspection includes `run.started_at` and `run.stage_started_at` for new runs
 - `cost_source`: `provider` when the backend reports cost, `estimate` when Greenhouse estimates cost, or `unknown` otherwise.
 - `model_calls`: model invocations, including finalization, confirmation and planner calls.
 - `wall_ms`: elapsed time from review start to settlement.
+- `incomplete`: `true` when a reviewer was stopped or its stdout exceeded the 4 MiB capture, so counts cover only observed events. Omitted otherwise.
 
 `usage_breakdown` is omitted when empty. Otherwise, it lists each stage that ran, with `backend`, `model`, its own `usage`, and optional `name`. A sharded review uses the shard name; a pass uses its index. A sharded pass combines both, such as `Alpha/1`; a boundary pass uses `boundary/1`. Stage names are `review`, `finalization`, `follow_up`, `confirmation`, `planner`, `shard`, `boundary` and `pass`. Both `host_result` and `run.review` include these fields for terminal reviews, including failed and inconclusive reviews.
 
@@ -215,6 +216,7 @@ A changed file whose hunk windows exceed 64 KiB and that is not generated become
 - a reviewer verdict of `clean` becomes `verdict: "partial"` with `status: "partial-review"`;
 - a `findings` verdict keeps `status: "outstanding-findings"` when the review finishes within budget;
 - `run.review.uncovered` and `host_result.uncovered` list each path with its `reason`. A path excluded because its hunk windows exceed the input limit or because of the prompt limit keeps that reason; when the review budget expires, every otherwise-unreviewed path has reason `review_budget`;
+- once the review has a result, `host_result.uncovered` matches `run.review.result.uncovered` and `host_result.uncovered_source` is `result`. Without a result, `host_result.uncovered` repeats the last pass's `run.review.uncovered` with `uncovered_source: "admission"`, and those paths are not final coverage. A `partial` verdict with `uncovered_source: "result"` and no `uncovered` paths supplied no path details. `run.review.uncovered` describes only the last pass and can be stale after a follow-up;
 - a well-formed reviewer answer that omits coverage for a path adds that path with reason `not covered by reviewer within budget`. Greenhouse retries those paths while review budget remains. If the budget runs out, remaining paths use reason `review_budget` and the verdict is partial.
 
 When a reviewer omits paths, Greenhouse uses another review-budget unit for a follow-up pass limited to those paths. It merges coverage and findings across passes. This applies to standalone reviews and the full pipeline. If the budget runs out before all paths are covered, Greenhouse settles `partial` and marks remaining skipped paths `review_budget`. Paths excluded for another reason, such as `diff_bound` or `prompt exceeds model context`, keep that reason. Greenhouse does not retry those paths.
@@ -234,6 +236,8 @@ The context window comes from the backend:
 When the prompt exceeds the allowed size, Greenhouse makes the largest changed paths uncovered, one at a time, until the prompt fits. A path's size is its `Diff` section plus its `Files` content. Generated paths are kept. Each omitted path gets the reason `prompt exceeds model context (N tokens > M)`, where `N` is the estimate for the full prompt and `M` is the allowed size. The review then follows the uncovered rules above. If it still does not fit when the only paths left to review are generated ones or a single path, admission is refused with `prompt_exceeds_context` and the model is never called.
 
 A backend can still overflow its context while it explores. When pi exits non-zero after a `compaction_start` event with reason `overflow`, the review ends `inconclusive` with `reason: "context_overflow"`. A retry of the same input overflows again; the host should not retry it unchanged.
+
+Greenhouse captures the first and last 4 MiB of reviewer stdout. When stdout exceeds the capture, the process exits 0 and the complete lines retained in both parts hold a settled, valid verdict for the exact head, that verdict is accepted. Otherwise the review ends `inconclusive` with `reason: "output_limit"`.
 
 ## Per-review budget and finalization
 
@@ -258,12 +262,15 @@ An out-of-range finding is dropped individually. Valid findings remain. When eve
 AXI `inspect` includes these execution fields:
 
 - `run.review.review_budget`: the duration captured when the attempt was admitted.
+- `run.review.review_budget_source`: `backends.json review_budget` or `default`; omitted for attempts admitted before it was recorded.
 - `run.review.finalization`: `true` when the controller ran the finalization turn; omitted otherwise.
 - `run.review.usage`: tokens and cost from exploration plus finalization.
 - `run.attempts[].tokens` and `run.attempts[].usage`: the same aggregate for each attempt, including full-pipeline reviews.
 - `run.review.reason`: `review_budget` only when no usable verdict is available at budget expiry. A complete result keeps its `clean` or `findings` verdict; an incomplete result settles as `partial` with uncovered paths marked `review_budget`.
 
-The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend; an interrupted request may not report usage. Cache accounting retains backend semantics. Unknown usage remains zero.
+The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend. A stopped attempt keeps the usage of events it already emitted, including Claude per-message usage when no final result arrived, and sets `usage.incomplete`. Cache accounting retains backend semantics.
+
+When no usable verdict remains, the `review_budget` diagnostic names the limit, its source (`backends.json review_budget` or `default`) and the number of attempts, for example `review wall-time budget 30m0s (default) exhausted after 2 attempts`.
 
 Reviews saved before budgets were introduced remain loadable without rewriting their evidence. When `review_budget` is absent, durable validation also accepts the exact historical reviewer prompt arguments. Other arguments and evidence digests remain validated. A resumed attempt without a stored budget uses the default `30m`.
 

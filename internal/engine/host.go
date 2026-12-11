@@ -45,6 +45,7 @@ type HostResult struct {
 	DismissalReasons map[string]string `json:"dismissal_reasons,omitempty"`
 	Generated        []GeneratedPath   `json:"generated,omitempty"`
 	Uncovered        []UncoveredPath   `json:"uncovered,omitempty"`
+	UncoveredSource  string            `json:"uncovered_source,omitempty"`
 	Rules            string            `json:"rules_digest"`
 	Config           string            `json:"config_digest"`
 	Input            string            `json:"input_digest"`
@@ -329,7 +330,10 @@ func hostResult(r *Run, current bool) *HostResult {
 	}
 	v := &HostResult{Host: *r.Host, Grant: x.Grant, Review: x.ID, AcceptedHeads: append([]HostAcceptance(nil), r.HostAcceptances...), Head: r.Candidate, Target: r.Target, ReviewBase: x.ReviewBase, ReviewBaseReason: x.ReviewBaseReason, Status: x.Status, Current: current && x.Status != "stale", Findings: []Finding{}, Rules: x.Rules.Digest, Config: x.ConfigDigest, Input: x.InputDigest, Backend: x.Backend, Model: x.Config.Model}
 	v.Reason, v.Failure, v.Diagnostic, v.Usage, v.UsageBreakdown = x.Reason, x.Failure, x.Diagnostic, x.Usage, x.UsageBreakdown
-	v.Generated, v.Uncovered = x.Generated, x.Uncovered
+	v.Generated = x.Generated
+	if len(x.Uncovered) > 0 {
+		v.Uncovered, v.UncoveredSource = x.Uncovered, "admission"
+	}
 	v.Shards = hostShards(x.Shards)
 	v.Parts = x.Parts
 	v.Carried = append([]CarriedFinding(nil), r.HostCarried...)
@@ -346,6 +350,7 @@ func hostResult(r *Run, current bool) *HostResult {
 		v.Conflicts = append([]FindingConflict(nil), x.Result.Conflicts...)
 		v.DismissalReasons = x.Result.DismissalReasons
 		v.Resolutions = x.Result.Resolutions
+		v.Uncovered, v.UncoveredSource = append([]UncoveredPath(nil), x.Result.Uncovered...), "result"
 	}
 	settled := x.Result != nil && (x.Status == "clean-review" || x.Status == "outstanding-findings")
 	for _, carried := range r.HostCarried {

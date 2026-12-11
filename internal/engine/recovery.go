@@ -144,7 +144,7 @@ func adoptRecorded(r *Run, observed []runner.ObservedExecutor) bool {
 				done.Answer = finalReviewAnswer(previous.Answer, done.Answer)
 			}
 			if budgetExpired {
-				done = settleReviewBudget(done, previous)
+				done = settleReviewBudget(done, previous, reviewBudgetExhausted(x, i+1))
 			}
 		}
 		markUnconfirmed(&done)

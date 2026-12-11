@@ -301,7 +301,7 @@ func TestReviewBudgetFinalizationKeepsCompleteVerdict(t *testing.T) {
 				coverage = []string{}
 			}
 			done := reviewOutcome{Status: "inconclusive", Result: &Verdict{Verdict: test.verdict, Coverage: coverage}}
-			got := settleReviewBudget(done, reviewOutcome{})
+			got := settleReviewBudget(done, reviewOutcome{}, "")
 			if got.Status != test.status || got.Result == nil || got.Result.Verdict != test.verdict || got.Answer.Reason != "" {
 				t.Fatalf("complete verdict at budget expiry: %+v", got)
 			}
@@ -312,7 +312,7 @@ func TestReviewBudgetFinalizationKeepsCompleteVerdict(t *testing.T) {
 func TestSettleReviewBudgetMakesIncompleteVerdictPartial(t *testing.T) {
 	for _, coverage := range [][]string{{"a"}, {}} {
 		done := reviewOutcome{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Coverage: coverage, Uncovered: []UncoveredPath{{Path: "b", Reason: "not covered by reviewer within budget"}}}}
-		got := settleReviewBudget(done, reviewOutcome{})
+		got := settleReviewBudget(done, reviewOutcome{}, "")
 		if got.Status != "partial-review" || got.Result.Verdict != "partial" || got.Result.Uncovered[0].Reason != "review_budget" || got.Answer.Reason != "" {
 			t.Fatalf("coverage=%v incomplete verdict at budget expiry: %+v", coverage, got)
 		}
@@ -320,7 +320,7 @@ func TestSettleReviewBudgetMakesIncompleteVerdictPartial(t *testing.T) {
 }
 
 func TestSettleReviewBudgetClearsMissingVerdict(t *testing.T) {
-	got := settleReviewBudget(reviewOutcome{Status: "running"}, reviewOutcome{})
+	got := settleReviewBudget(reviewOutcome{Status: "running"}, reviewOutcome{}, "")
 	if got.Status != "inconclusive" || got.Result != nil || got.Answer.Reason != "review_budget" {
 		t.Fatalf("missing result at budget expiry: %+v", got)
 	}
@@ -328,7 +328,7 @@ func TestSettleReviewBudgetClearsMissingVerdict(t *testing.T) {
 
 func TestReviewBudgetWithoutFinalizationKeepsCompleteVerdict(t *testing.T) {
 	for _, verdict := range []string{"clean", "findings"} {
-		done := settleReviewBudget(reviewOutcome{Status: "inconclusive", Result: &Verdict{Verdict: verdict, Coverage: []string{"a"}}}, reviewOutcome{})
+		done := settleReviewBudget(reviewOutcome{Status: "inconclusive", Result: &Verdict{Verdict: verdict, Coverage: []string{"a"}}}, reviewOutcome{}, "")
 		want := "clean-review"
 		if verdict == "findings" {
 			want = "outstanding-findings"
@@ -350,7 +350,7 @@ func TestSettleReviewBudgetHostResultNeverDisagrees(t *testing.T) {
 		{"no result", "inconclusive", "", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			done := settleReviewBudget(reviewOutcome{Status: "inconclusive", Result: test.result}, reviewOutcome{})
+			done := settleReviewBudget(reviewOutcome{Status: "inconclusive", Result: test.result}, reviewOutcome{}, "")
 			run := &Run{Host: &Host{Name: "host", ID: "test"}, Candidate: "head", Target: "target", Review: &Execution{ID: "review", Status: done.Status, Result: done.Result}}
 			host := hostResult(run, true)
 			if done.Status != test.status || host.Status != test.status || host.Verdict != test.verdict {
@@ -439,7 +439,7 @@ func TestSettleReviewBudgetOutcomeMatrix(t *testing.T) {
 	for _, row := range matrix {
 		for i, finalName := range finalNames {
 			t.Run(row.exploration+" + "+finalName, func(t *testing.T) {
-				got := settleReviewBudget(outcomes[finalName], outcomes[row.exploration])
+				got := settleReviewBudget(outcomes[finalName], outcomes[row.exploration], "")
 				if got.Status != row.statuses[i] {
 					t.Fatalf("settled status=%q; want %q", got.Status, row.statuses[i])
 				}
@@ -706,7 +706,7 @@ func TestReviewBudgetConfiguration(t *testing.T) {
 		valid bool
 	}{{"", true}, {"250ms", true}, {"1h", true}, {"0s", false}, {"-1m", false}, {"2h", false}, {"later", false}} {
 		writePrivateJSON(t, filepath.Join(home, "backends.json"), map[string]any{"review_budget": c.value})
-		got, err := reviewBudget()
+		got, _, err := reviewBudget()
 		if (err == nil) != c.valid {
 			t.Fatalf("budget %q: %s %v", c.value, got, err)
 		}

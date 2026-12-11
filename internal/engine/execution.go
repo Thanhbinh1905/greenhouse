@@ -88,6 +88,7 @@ type TokenUsage struct {
 	CostSource        string  `json:"cost_source"`
 	ModelCalls        int     `json:"model_calls"`
 	WallMS            int64   `json:"wall_ms"`
+	Incomplete        bool    `json:"incomplete,omitempty"`
 }
 
 type UsageBreakdown struct {
@@ -140,6 +141,7 @@ type Execution struct {
 
 	FindingIdentity string `json:"finding_identity,omitempty"`
 	ReviewBudget    string `json:"review_budget,omitempty"`
+	BudgetSource    string `json:"review_budget_source,omitempty"`
 	ReviewPasses    int    `json:"review_passes,omitempty"`
 	ReviewShards    bool   `json:"review_shards,omitempty"`
 	ToolCallBudget  int    `json:"tool_call_budget,omitempty"`
@@ -444,7 +446,7 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 		responses, checked = pending, reviewResponses(responder)
 		resolution += resolutionContract
 	}
-	duration, e := reviewBudget()
+	duration, budgetSource, e := reviewBudget()
 	if e != nil {
 		return nil, e
 	}
@@ -676,7 +678,7 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 		}
 		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(selection.Paths), ChangedHunks: hunks, Status: "pending"}
 	}
-	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
+	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, BudgetSource: budgetSource, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: string(diff), Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
 	if split && len(partSelections) > 0 {
 		for _, selection := range partSelections {
 			run := *r
@@ -1128,8 +1130,13 @@ func executorStop(ctx context.Context) error {
 
 func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err error, contextErr error) reviewOutcome {
 	log := fmt.Sprintf("process completed; exit=%d stdout bytes=%d stderr bytes=%d overflow=%t; raw diagnostics withheld to avoid credential disclosure", exitCode, out.Len(), stderr.Len(), out.Exceeded() || stderr.Exceeded())
-	usage := agentAnswer{Model: backendReportedModel(x.Config.Backend, out.Bytes(), stderr.Bytes())}
-	usage.Usage = agentTokenUsage(x.Config.Backend, out.Bytes(), stderr.Bytes())
+	stdout, overflow := out.Bytes(), out.Exceeded()
+	if overflow {
+		stdout = retainedLines(out)
+	}
+	usage := agentAnswer{Model: backendReportedModel(x.Config.Backend, stdout, stderr.Bytes())}
+	usage.Usage = agentTokenUsage(x.Config.Backend, stdout, stderr.Bytes())
+	usage.Usage.Incomplete = overflow || contextErr != nil
 	if usage.Usage.ModelCalls == 0 {
 		usage.Usage.ModelCalls = 1
 	}
@@ -1142,7 +1149,11 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 		model = x.Config.Model
 	}
 	usage.UsageBreakdown = []UsageBreakdown{{Stage: "review", Backend: x.Config.Backend, Model: model, Usage: usage.Usage}}
-	usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
+	if out.Exceeded() || stderr.Exceeded() {
+		usage.Diagnostic = diagnosticExcerpt("reviewer output exceeded capture limit", true)
+	} else {
+		usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), false)
+	}
 	if contextErr != nil {
 		usage.Reason = "cancelled"
 		if errors.Is(contextErr, context.DeadlineExceeded) {
@@ -1161,21 +1172,26 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 	if err != nil && usage.Diagnostic == "" {
 		usage.Diagnostic = diagnosticExcerpt(err.Error(), false)
 	}
-	if failure := classifyBackend(x.Config.Backend, exitCode, out.Bytes(), stderr.Bytes(), time.Now()); failure != nil && !out.Exceeded() && !errors.Is(err, runner.ErrDetachedOutput) {
-		usage.Reason = failure.Reason
-		usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
-		if usage.Diagnostic == "" {
-			usage.Diagnostic = failure.Message
+	if !out.Exceeded() {
+		if failure := classifyBackend(x.Config.Backend, exitCode, out.Bytes(), stderr.Bytes(), time.Now()); failure != nil && !errors.Is(err, runner.ErrDetachedOutput) {
+			usage.Reason = failure.Reason
+			usage.Diagnostic = diagnosticExcerpt(backendDiagnostics(out.Bytes(), stderr.Bytes()), out.Exceeded() || stderr.Exceeded())
+			if usage.Diagnostic == "" {
+				usage.Diagnostic = failure.Message
+			}
+			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+				usage.Reason = "missing_binary"
+			}
+			if !failure.diagnosticOnly && (failure.Reason == "auth" || failure.Reason == "quota" || failure.Reason == "unavailable") {
+				return reviewOutcome{Status: "paused", Failure: failure, Log: log + "; backend " + failure.Reason + ": " + failure.Message, Answer: usage}
+			}
+			return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
 		}
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			usage.Reason = "missing_binary"
-		}
-		if !failure.diagnosticOnly && (failure.Reason == "auth" || failure.Reason == "quota" || failure.Reason == "unavailable") {
-			return reviewOutcome{Status: "paused", Failure: failure, Log: log + "; backend " + failure.Reason + ": " + failure.Message, Answer: usage}
-		}
-		return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
 	}
-	if err != nil || out.Exceeded() || stderr.Exceeded() {
+	if overflow && err == nil && exitCode == 0 && !stderr.Exceeded() && completeReview(x, stdout, stderr.Bytes()) {
+		overflow = false
+	}
+	if err != nil || overflow || stderr.Exceeded() {
 		if errors.Is(err, runner.ErrDetachedOutput) {
 			usage.Reason = "detached_output"
 		}
@@ -1190,7 +1206,7 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 		}
 		return reviewOutcome{Status: "inconclusive", Log: log, Answer: usage}
 	}
-	answer, e := agentReply(x, out.Bytes(), stderr.Bytes())
+	answer, e := agentReply(x, stdout, stderr.Bytes())
 	if answer.Model == "" {
 		answer.Model = usage.Model
 	}
@@ -1229,6 +1245,26 @@ func reviewFrom(x *Execution, exitCode int, out, stderr *runner.Buffer, err erro
 	}
 	return reviewOutcome{Status: status, Result: result, Log: log, Answer: answer}
 }
+func retainedLines(out *runner.Buffer) []byte {
+	head, tail := out.Bytes(), out.Tail()
+	head = head[:bytes.LastIndexByte(head, '\n')+1]
+	if i := bytes.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:]
+	} else {
+		tail = nil
+	}
+	return append(append([]byte(nil), head...), tail...)
+}
+
+func completeReview(x *Execution, stdout, stderr []byte) bool {
+	answer, err := agentReply(x, stdout, stderr)
+	if err != nil {
+		return false
+	}
+	_, err = verdictFrom(answer, x)
+	return err == nil
+}
+
 func parseReview(b []byte, x *Execution) (*Verdict, error) {
 	answer, err := piAnswer(b)
 	if err != nil {
