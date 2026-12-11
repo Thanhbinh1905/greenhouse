@@ -331,6 +331,35 @@ func TestRunInfersIntentWhenNoSessionMatchesOrOffersEdit(t *testing.T) {
 	}
 }
 
+func TestSmallHomeKeepsPrimaryAndDetails(t *testing.T) {
+	v := ready(tuiState("ready", "review"))
+	v.Run.Intent = strings.Repeat("handle sample data carefully ", 20)
+	m := newTestTUI(v, &recordingClient{}, "pi")
+	for _, size := range []struct {
+		rows  int
+		fresh bool
+	}{{12, true}, {35, true}, {12, false}, {35, false}} {
+		rows := size.rows
+		m.fresh = size.fresh
+		m.width, m.height = 50, rows
+		lines := m.homeView(49, rows-3)
+		if len(lines) > rows-3 {
+			t.Fatalf("home has %d lines for %d rows", len(lines), rows-3)
+		}
+		if !strings.Contains(strings.Join(lines, "\n"), primaryAction(m.v, m.agents).Label) {
+			t.Fatal("primary action missing")
+		}
+	}
+	press(m, "i")
+	if m.screen != screenPage || m.pageKind != "details" {
+		t.Fatal("details unavailable")
+	}
+	m.height = 200
+	if !strings.Contains(m.View(), "Reconnecting to the Greenhouse daemon") {
+		t.Fatal("truncated note missing from details")
+	}
+}
+
 func TestLongInferredIntentWrapsAndKeepsItsSourceVisible(t *testing.T) {
 	v := tuiState("running", "cancel")
 	v.Run.Intent = strings.Repeat("handle sample data carefully ", 4)

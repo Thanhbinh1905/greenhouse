@@ -296,7 +296,7 @@ func (m *tuiModel) homeView(w, room int) []string {
 		space--
 	}
 	if len(notes) > space {
-		notes = notes[:max(space, 1)]
+		notes = notes[:max(space, 0)]
 	}
 	space -= len(notes)
 	if len(findings) > space {
@@ -312,6 +312,13 @@ func (m *tuiModel) homeView(w, room int) []string {
 	if len(notes) > 0 {
 		out = append(out, "")
 		out = append(out, notes...)
+	}
+	available := max(0, room-len(primary)-1)
+	if len(out) > available {
+		out = out[:available]
+		if available > 0 {
+			out[available-1] = styleDim.Render(fit(" … i opens details", w))
+		}
 	}
 	for len(out)+len(primary) < room-1 {
 		out = append(out, "")
@@ -818,6 +825,12 @@ func (m *tuiModel) pageView(w, room int) []string {
 	if m.pageKind == "details" {
 		var b strings.Builder
 		b.WriteString(statePage(m.v, m.live, m.criteria))
+		for _, note := range stateNotes(m.v, m.agents, m.fresh) {
+			b.WriteString("\n" + note)
+		}
+		if m.draftChanged() {
+			b.WriteString("\nSettings draft has changes that are not applied or saved (s).")
+		}
 		if m.criteria && m.v.Run.SelectedDiff != "" {
 			b.WriteString("\nSelected committed diff:\n" + m.v.Run.SelectedDiff)
 		}
