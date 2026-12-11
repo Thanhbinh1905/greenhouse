@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -255,5 +256,81 @@ func TestCrossHostReplacementSafety(t *testing.T) {
 				t.Errorf("settled %s admitted unauthorized request: %+v", status, q)
 			}
 		}
+	}
+}
+
+func TestHostPartialReviewReportsFinalUncoveredPaths(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		limit   int
+		reviews int
+	}{{"follow-up", 2, 2}, {"budget-exhausted", 1, 1}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin, repo, home := fixture(t)
+			target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			for _, path := range []string{"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"} {
+				writeFixtureFile(t, repo, path, "review me\n")
+			}
+			commitReviewFixture(t, repo, "six paths")
+			installFake(t, home, strings.Replace(cleanFakeReview, "'coverage':b['Paths']", "'coverage':b['Paths'][1:]", 1))
+			v := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
+			settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": c.limit, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+			for _, step := range []struct {
+				op    string
+				extra map[string]any
+			}{{"apply", map[string]any{"settings": settings}}, {"resolve-rules", nil}, {"prepare", map[string]any{"intent": "Review sample change", "target": target}}, {"review", map[string]any{"grant": "partial-round"}}} {
+				if v = hostCall(t, bin, repo, home, v, step.op, step.op+"-partial", step.extra); v["outcome"] != "ok" {
+					t.Fatalf("host %s: %v", step.op, v)
+				}
+			}
+			settled := hostSettle(t, bin, repo, home)
+			if got := countLines(t, filepath.Join(filepath.Dir(home), "invocations"))["invoked"]; got != c.reviews {
+				t.Fatalf("review passes = %d, want %d", got, c.reviews)
+			}
+			result := settled["host_result"].(map[string]any)
+			stored := runOf(t, settled)["review"].(map[string]any)["result"].(map[string]any)
+			want := []any{map[string]any{"path": "a.txt", "reason": "review_budget"}}
+			if result["status"] != "partial-review" || result["verdict"] != "partial" || !reflect.DeepEqual(result["uncovered"], want) || !reflect.DeepEqual(stored["uncovered"], want) || len(stored["coverage"].([]any)) != 5 {
+				t.Fatalf("host_result = %v; stored result = %v; want partial with final miss %v", result, stored, want)
+			}
+			if result["uncovered_source"] != "result" {
+				t.Fatalf("uncovered_source = %v, want result", result["uncovered_source"])
+			}
+			if has(stringsOf(settled["actions"]), "accept-head") {
+				t.Fatalf("partial review offers accept-head: %v", settled["actions"])
+			}
+		})
+	}
+}
+
+func TestHostResultUncoveredProvenance(t *testing.T) {
+	t.Parallel()
+	admission := []UncoveredPath{{Path: "a.txt", Reason: "not covered by reviewer within budget"}}
+	final := []UncoveredPath{{Path: "a.txt", Reason: "review_budget"}}
+	for _, c := range []struct {
+		name   string
+		review *Execution
+		want   []UncoveredPath
+		source string
+	}{
+		{"admission without result", &Execution{Status: "inconclusive", Uncovered: admission}, admission, "admission"},
+		{"final result supersedes admission", &Execution{Status: "partial-review", Uncovered: admission, Result: &Verdict{Verdict: "partial", Uncovered: final}}, final, "result"},
+		{"complete result drops stale admission", &Execution{Status: "clean-review", Uncovered: admission, Result: &Verdict{Verdict: "clean"}}, nil, "result"},
+		{"partial result without paths", &Execution{Status: "partial-review", Result: &Verdict{Verdict: "partial"}}, nil, "result"},
+		{"no result and no misses", &Execution{Status: "inconclusive"}, nil, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := &Run{Host: &Host{Name: "host", ID: "1"}, Candidate: "head", Intent: "intent", Target: "target", Review: c.review}
+			v := &Response{}
+			hostView(v, r, true, true)
+			if !reflect.DeepEqual(v.HostResult.Uncovered, c.want) || v.HostResult.UncoveredSource != c.source {
+				t.Fatalf("uncovered = %v from %q, want %v from %q", v.HostResult.Uncovered, v.HostResult.UncoveredSource, c.want, c.source)
+			}
+			if c.review.Status != "clean-review" && slices.Contains(v.Actions, "accept-head") {
+				t.Fatalf("%s offers accept-head: %v", c.review.Status, v.Actions)
+			}
+		})
 	}
 }
