@@ -256,7 +256,44 @@ func legacySnapshotDigest(s Snapshot) string {
 	}{s.ID, settings{s.Settings.Mode, s.Settings.Preset, s.Settings.Limit, s.Settings.Rules}, s.Source})
 }
 func snapshotDigestMatches(s Snapshot, expected string) bool {
-	return expected == Digest(s) || (s.LegacyDigest != "" && s.LegacyDigest == legacySnapshotDigest(s) && expected == s.LegacyDigest)
+	if expected == Digest(s) {
+		return true
+	}
+	if s.Settings.ReviewerEffort == "" && s.Settings.FixerEffort == "" {
+		type settingsWithoutEffort struct {
+			Mode            string           `json:"mode"`
+			Preset          string           `json:"preset"`
+			Limit           int              `json:"limit"`
+			Rules           []string         `json:"rules"`
+			ReviewerBackend string           `json:"reviewer_backend"`
+			ReviewerModel   string           `json:"reviewer_model"`
+			FixerBackend    string           `json:"fixer_backend"`
+			FixerModel      string           `json:"fixer_model"`
+			ExecutorTimeout executorDuration `json:"executor_timeout,omitempty"`
+			AutoResume      string           `json:"auto_resume,omitempty"`
+		}
+		type snapshotWithoutEffort struct {
+			ID           string                `json:"id"`
+			Settings     settingsWithoutEffort `json:"settings"`
+			Source       string                `json:"source"`
+			LegacyDigest string                `json:"legacy_digest,omitempty"`
+			Sources      map[string]string     `json:"sources,omitempty"`
+		}
+		old := snapshotWithoutEffort{
+			ID: s.ID,
+			Settings: settingsWithoutEffort{
+				Mode: s.Settings.Mode, Preset: s.Settings.Preset, Limit: s.Settings.Limit, Rules: s.Settings.Rules,
+				ReviewerBackend: s.Settings.ReviewerBackend, ReviewerModel: s.Settings.ReviewerModel,
+				FixerBackend: s.Settings.FixerBackend, FixerModel: s.Settings.FixerModel,
+				ExecutorTimeout: s.Settings.ExecutorTimeout, AutoResume: s.Settings.AutoResume,
+			},
+			Source: s.Source, LegacyDigest: s.LegacyDigest, Sources: s.Sources,
+		}
+		if expected == Digest(old) {
+			return true
+		}
+	}
+	return s.LegacyDigest != "" && s.LegacyDigest == legacySnapshotDigest(s) && expected == s.LegacyDigest
 }
 func reviewerConfigDigest(config ReviewerConfig) string {
 	if config.Provider == (ProviderConfig{}) && config.Backend == "" {

@@ -116,7 +116,7 @@ def settle(timeout=30):
     return state
 
 
-def session(width, commands, label=""):
+def session(width, commands, label="", wait_for=()):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, width, 0, 0))
     child = subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
@@ -158,6 +158,18 @@ def session(width, commands, label=""):
             os.write(master, command.encode() + b"\n")
             if command != "q":
                 until_prompt()
+                if command == "new" and wait_for:
+                    expected = [" ".join(value.split()) for value in wait_for]
+                    deadline = time.monotonic() + 10
+                    while not all(value in " ".join(captured.decode().split()) for value in expected):
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f"terminal status missing {expected!r}: {captured!r}")
+                        ready, _, _ = select.select([master], [], [], 0.5)
+                        if ready:
+                            try:
+                                captured.extend(os.read(master, 65536))
+                            except OSError:
+                                break
             if command == "new" and initial_run_id:
                 state = axi()
                 assert state["run_id"] != initial_run_id and state["run"]["status"] == "unconfigured", state["run"]
@@ -273,7 +285,7 @@ try:
     assert state["run"]["configs"][-1]["settings"]["mode"] == "ask"
     assert state["defaults"]["mode"] == "auto"
     assert state["run"]["configs"][-1]["settings"]["rules"] == ["unslop"]
-    wide = session(100, ["i", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "medium", "pi", "openai/gpt-5.6-luna", "high", "unslop", "", "d", ":commit", "i", "n", "new", "q"])
+    wide = session(100, ["i", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "medium", "pi", "openai/gpt-5.6-luna", "high", "unslop", "", "d", ":commit", "i", "n", "new", "q"], wait_for=["Reviewer effort: medium", "Fixer effort: high"])
     next_state = axi()
     assert state["run_id"] != next_state["run_id"]
     assert state["run"]["candidate"] != next_state["run"]["candidate"]
