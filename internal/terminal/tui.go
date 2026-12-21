@@ -1048,9 +1048,9 @@ func (m *tuiModel) recoveryKey(key string) tea.Cmd {
 	return nil
 }
 
-var settingNames = []string{"Mode", "Preset", "Limit", "Reviewer agent", "Reviewer model", "Fixer agent", "Fixer model", "Rules", "Auto-resume"}
-var settingKeys = []string{"mode", "preset", "limit", "reviewer_backend", "reviewer_model", "fixer_backend", "fixer_model", "rules", "auto_resume"}
-var settingChoices = map[int][]string{0: {"auto", "ask", "yolo"}, 1: {"one-pass", "full"}, 3: {"pi", "claude", "codex"}, 5: {"pi", "claude", "codex"}, 8: {"", "on", "off"}}
+var settingNames = []string{"Mode", "Preset", "Limit", "Reviewer agent", "Reviewer model", "Reviewer effort", "Fixer agent", "Fixer model", "Fixer effort", "Rules", "Auto-resume"}
+var settingKeys = []string{"mode", "preset", "limit", "reviewer_backend", "reviewer_model", "reviewer_effort", "fixer_backend", "fixer_model", "fixer_effort", "rules", "auto_resume"}
+var settingChoices = map[int][]string{0: {"auto", "ask", "yolo"}, 1: {"one-pass", "full"}, 3: {"pi", "claude", "codex"}, 6: {"pi", "claude", "codex"}, 10: {"", "on", "off"}}
 
 type settingsTarget struct {
 	op, target, label, scope string
@@ -1109,10 +1109,14 @@ func fieldValue(s engine.Settings, i int) string {
 	case 4:
 		return s.ReviewerModel
 	case 5:
-		return s.FixerBackend
+		return s.ReviewerEffort
 	case 6:
-		return s.FixerModel
+		return s.FixerBackend
 	case 7:
+		return s.FixerModel
+	case 8:
+		return s.FixerEffort
+	case 9:
 		return strings.Join(s.Rules, ", ")
 	}
 	return s.AutoResume
@@ -1140,20 +1144,24 @@ func (m *tuiModel) setField(i int, value string) {
 	case 4:
 		d.ReviewerModel = value
 	case 5:
+		d.ReviewerEffort = value
+	case 6:
 		if d.FixerBackend != value {
 			d.FixerModel = ""
 		}
 		d.FixerBackend = value
-	case 6:
-		d.FixerModel = value
 	case 7:
+		d.FixerModel = value
+	case 8:
+		d.FixerEffort = value
+	case 9:
 		d.Rules = []string{}
 		for _, rule := range strings.Split(value, ",") {
 			if name := strings.TrimSpace(rule); name != "" {
 				d.Rules = append(d.Rules, name)
 			}
 		}
-	case 8:
+	case 10:
 		d.AutoResume = value
 	}
 }
@@ -1209,9 +1217,11 @@ func settingPlaceholder(i int) string {
 	switch i {
 	case 2:
 		return "combined review and repair rounds"
-	case 4, 6:
+	case 4, 7:
 		return "empty uses the agent's native default"
-	case 7:
+	case 5, 8:
+		return "empty uses the agent's native default"
+	case 9:
 		return "comma-separated; ?name is optional; file:/absolute/path"
 	}
 	return ""

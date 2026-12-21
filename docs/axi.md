@@ -84,6 +84,7 @@ An outcome of `ok` means the lifecycle request succeeded. It never means a valid
 | `rules` | `unslop`, `no-comments` | at most 32 rule names; see [the rule contract](rules.md) |
 | `reviewer_backend`, `fixer_backend` | the first installed of `pi`, `claude`, `codex`; `pi` when none is installed | `pi`, `claude`, `codex` |
 | `reviewer_model`, `fixer_model` | native default | a model ID; Pi uses provider-qualified IDs |
+| `reviewer_effort`, `fixer_effort` | native default | an effort value passed to the selected agent; empty leaves its native default unchanged |
 | `executor_timeout` | `45m` | a positive Go duration |
 | `auto_resume` | empty | `on`, `off`, or empty; see [automatic resume](agents.md#automatic-resume) |
 

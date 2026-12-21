@@ -27,6 +27,7 @@ type ReviewerConfig struct {
 	Backend          string         `json:"backend,omitempty"`
 	Executable       string         `json:"executable"`
 	Model            string         `json:"model"`
+	Effort           string         `json:"effort,omitempty"`
 	Provider         ProviderConfig `json:"provider"`
 }
 type Finding struct {
@@ -155,7 +156,7 @@ type Execution struct {
 }
 
 func trustedReviewer() (ReviewerConfig, error) {
-	return trustedAgent(BackendPi, "")
+	return trustedAgent(BackendPi, "", "")
 }
 func admitReview(r *Run) error {
 	if r.Host != nil {
@@ -240,7 +241,7 @@ func reviewExecutionScoped(r *Run, snapshot *RuleSnapshot, full bool, selected [
 
 func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []string, selectedHunks map[string][][2]int, shard *shardContext) (*Execution, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, e := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel)
+	cfg, e := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel, settings.ReviewerEffort)
 	if e != nil {
 		return nil, e
 	}
@@ -892,10 +893,13 @@ func candidateFiles(worktree, candidate string, names []string, diff string, gen
 	return files, uncovered, nil
 }
 
-func reviewerArgs(model string) []string {
+func reviewerArgs(model, effort string) []string {
 	args := []string{"--print", "--mode", "json", "--no-session", "--tools", "read,grep,find,ls", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline"}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	if effort != "" {
+		args = append(args, "--thinking", effort)
 	}
 	return append(args, "--system-prompt", reviewerPrompt)
 }
@@ -1082,7 +1086,7 @@ func executeReviewPasses(ctx context.Context, x *Execution) reviewOutcome {
 }
 
 func executeReviewPass(ctx context.Context, x *Execution, confirm bool) reviewOutcome {
-	trusted, trustErr := trustedAgent(x.Config.Backend, x.Config.Model)
+	trusted, trustErr := trustedAgent(x.Config.Backend, x.Config.Model, x.Config.Effort)
 	if trustErr != nil {
 		failure := classifyBackend(x.Config.Backend, -1, nil, []byte(trustErr.Error()), time.Now())
 		return reviewOutcome{Status: "unconfigured", Log: "installed reviewer changed; prepare again", Answer: agentAnswer{Reason: failure.Reason, Diagnostic: diagnosticExcerpt(trustErr.Error(), false)}}

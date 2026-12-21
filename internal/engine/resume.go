@@ -264,7 +264,7 @@ func pauseStage(r *Run, st *StageResult, kind, role string, config ReviewerConfi
 
 func readmitBlocker(r *Run, old Repair) (FixerConfig, string, error) {
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, err := trustedFixerFor(settings.FixerBackend, settings.FixerModel)
+	cfg, err := trustedFixerFor(settings.FixerBackend, settings.FixerModel, settings.FixerEffort)
 	if err != nil {
 		return cfg, "", err
 	}
@@ -393,7 +393,7 @@ func switchBackend(r *Run, role string, to BackendChoice, actor, reason string) 
 		from = settings.FixerBackend + " " + settings.FixerModel
 		settings.FixerBackend, settings.FixerModel = to.Backend, to.Model
 	} else {
-		cfg, err := trustedAgent(to.Backend, to.Model)
+		cfg, err := trustedAgent(to.Backend, to.Model, settings.ReviewerEffort)
 		if err != nil {
 			return err
 		}
@@ -427,7 +427,7 @@ func prepareRun(s *Store, r *Run, intent, requested string) error {
 		return fmt.Errorf("cannot capture review diff: %w", err)
 	}
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, err := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel)
+	cfg, err := trustedAgent(settings.ReviewerBackend, settings.ReviewerModel, settings.ReviewerEffort)
 	if err != nil {
 		return err
 	}

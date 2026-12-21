@@ -114,11 +114,11 @@ The terminal edits these settings:
 
 - mode and preset
 - the combined review and repair limit
-- the reviewer backend and model, and the fixer backend and model
+- the reviewer backend, model and effort, and the fixer backend, model and effort
 - rule selection
 - the auto-resume switch
 
-Each role uses `pi`, `claude` or `codex`; see [agent backends](agents.md#agent-backends). An empty model uses the native default. Explicit Pi models use provider-qualified IDs.
+Each role uses `pi`, `claude` or `codex`; see [agent backends](agents.md#agent-backends). An empty model uses the native default. An empty effort leaves the native default unchanged. Explicit Pi models use provider-qualified IDs.
 
 Executables come from absolute PATH directories. Repository overrides cannot name executables; see [repository overrides](configuration.md#repository-overrides-and-trust).
 
