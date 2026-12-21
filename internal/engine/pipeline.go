@@ -92,6 +92,7 @@ type Pipeline struct {
 	ReviewCoverage  []string          `json:"review_coverage,omitempty"`
 	ReviewFindings  []Finding         `json:"review_findings,omitempty"`
 	ReviewUncovered []UncoveredPath   `json:"review_uncovered,omitempty"`
+	PreExisting     []string          `json:"pre_existing_findings,omitempty"`
 	LeaseEpoch      int               `json:"lease_epoch,omitempty"`
 	Grants          []Grant           `json:"grants,omitempty"`
 }
