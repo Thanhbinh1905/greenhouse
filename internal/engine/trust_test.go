@@ -44,16 +44,16 @@ func TestRepositoryOverrideAppliesOnlyAfterExplicitTrust(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
 	override := filepath.Join(repo, ".greenhouse.json")
-	writeRaw(t, override, `{"version":1,"budget_unit":"rounds","mode":"ask","limit":3}`)
+	writeRaw(t, override, `{"version":1,"budget_unit":"rounds","mode":"ask","limit":3,"reviewer_effort":"medium","fixer_effort":"high"}`)
 	v := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
 	status := repositoryOf(t, v)
 	if status["status"] != "ignored" || !strings.Contains(status["reason"].(string), "not trusted") || status["path"] != override {
 		t.Fatalf("untrusted override not shown as ignored: %v", status)
 	}
-	if s := settingsOf(v); s["mode"] != "auto" || s["limit"] != 4.0 {
+	if s := settingsOf(v); s["mode"] != "auto" || s["limit"] != 4.0 || s["reviewer_effort"] != "" || s["fixer_effort"] != "" {
 		t.Fatalf("untrusted override applied: %v", s)
 	}
-	if sources := sourcesOf(t, v); sources["mode"] != "built-in default" || sources["limit"] != "built-in default" {
+	if sources := sourcesOf(t, v); sources["mode"] != "built-in default" || sources["limit"] != "built-in default" || sources["reviewer_effort"] != "built-in default" || sources["fixer_effort"] != "built-in default" {
 		t.Fatalf("built-in sources missing: %v", sources)
 	}
 	if got := act(t, bin, repo, home, v, "trust", "trust-wrong", map[string]any{"digest": strings.Repeat("0", 64)}); got["outcome"] != "refused" || !strings.Contains(got["error"].(string), "changed") {
@@ -66,15 +66,15 @@ func TestRepositoryOverrideAppliesOnlyAfterExplicitTrust(t *testing.T) {
 	if s := settingsOf(trusted); s["mode"] != "auto" {
 		t.Fatal("trust silently changed the current run")
 	}
-	if d := trusted["defaults"].(map[string]any); d["mode"] != "ask" || d["limit"] != 3.0 || trusted["defaults_sources"].(map[string]any)["mode"] != "trusted repository override" {
+	if d := trusted["defaults"].(map[string]any); d["mode"] != "ask" || d["limit"] != 3.0 || d["reviewer_effort"] != "medium" || d["fixer_effort"] != "high" || trusted["defaults_sources"].(map[string]any)["mode"] != "trusted repository override" || trusted["defaults_sources"].(map[string]any)["reviewer_effort"] != "trusted repository override" || trusted["defaults_sources"].(map[string]any)["fixer_effort"] != "trusted repository override" {
 		t.Fatalf("effective defaults do not show the trusted override: %v %v", d, trusted["defaults_sources"])
 	}
 	fresh := act(t, bin, repo, home, trusted, "new", "new-1", nil)
-	if s := settingsOf(fresh); s["mode"] != "ask" || s["limit"] != 3.0 || s["preset"] != "one-pass" {
+	if s := settingsOf(fresh); s["mode"] != "ask" || s["limit"] != 3.0 || s["preset"] != "one-pass" || s["reviewer_effort"] != "medium" || s["fixer_effort"] != "high" {
 		t.Fatalf("trusted override not applied to the new run: %v", s)
 	}
 	sources := sourcesOf(t, fresh)
-	if sources["mode"] != "trusted repository override" || sources["limit"] != "trusted repository override" || sources["preset"] != "built-in default" {
+	if sources["mode"] != "trusted repository override" || sources["limit"] != "trusted repository override" || sources["preset"] != "built-in default" || sources["reviewer_effort"] != "trusted repository override" || sources["fixer_effort"] != "trusted repository override" {
 		t.Fatalf("per-value sources wrong: %v", sources)
 	}
 	applied := act(t, bin, repo, home, fresh, "apply", "apply-1", map[string]any{"settings": map[string]any{"mode": "ask", "preset": "one-pass", "limit": 2, "rules": []string{"unslop", "no-comments"}}})
@@ -93,6 +93,40 @@ func TestRepositoryOverrideAppliesOnlyAfterExplicitTrust(t *testing.T) {
 	}
 	if changed["defaults"].(map[string]any)["limit"] != 5.0 {
 		t.Fatal("changed override still narrowed defaults")
+	}
+}
+
+func TestFieldSourcesFillsEffortForOlderSnapshots(t *testing.T) {
+	for _, test := range []struct {
+		snapshotSource string
+		want           string
+	}{
+		{sourceRepository, sourceRepository},
+		{sourceRunLocal, sourceRunLocal},
+	} {
+		sources := FieldSources(Snapshot{Source: test.snapshotSource, Sources: map[string]string{"mode": test.snapshotSource}})
+		if sources["reviewer_effort"] != test.want || sources["fixer_effort"] != test.want {
+			t.Fatalf("effort sources for %s snapshot: %v", test.snapshotSource, sources)
+		}
+	}
+}
+
+func TestRepositoryOverrideCanClearAgentEffort(t *testing.T) {
+	base := Settings{
+		Mode: "auto", Preset: "one-pass", Limit: 4, Rules: []string{"unslop"},
+		ReviewerBackend: BackendPi, ReviewerEffort: "medium",
+		FixerBackend: BackendPi, FixerEffort: "high", ExecutorTimeout: "45m",
+	}
+	settings := base
+	settings.ReviewerEffort = ""
+	settings.FixerEffort = ""
+	content := overrideContent(settings, base)
+	if !strings.Contains(string(content), `"reviewer_effort": ""`) || !strings.Contains(string(content), `"fixer_effort": ""`) {
+		t.Fatalf("native-default effort not persisted: %s", content)
+	}
+	parsed, fields, err := parseOverride(content, base)
+	if err != nil || parsed.ReviewerEffort != "" || parsed.FixerEffort != "" || !has(fields, "reviewer_effort") || !has(fields, "fixer_effort") {
+		t.Fatalf("native-default effort not restored: %+v %v %v", parsed, fields, err)
 	}
 }
 

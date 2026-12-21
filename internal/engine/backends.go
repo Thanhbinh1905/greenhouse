@@ -547,13 +547,13 @@ func nativeExecutable(name string) (string, error) {
 	return "", fmt.Errorf("%s is not installed on PATH; install %s and sign in with its native login before reviewing", name, name)
 }
 
-func trustedAgent(backend, model string) (ReviewerConfig, error) {
+func trustedAgent(backend, model, effort string) (ReviewerConfig, error) {
 	backend = BackendOf(ReviewerConfig{Backend: backend})
 	if !validModelSelection(backend, model) {
 		return ReviewerConfig{}, fmt.Errorf("invalid %s model %q", backend, model)
 	}
 	executable, err := nativeExecutable(backend)
-	cfg := ReviewerConfig{Backend: backend, Executable: executable, Model: model, Native: true}
+	cfg := ReviewerConfig{Backend: backend, Executable: executable, Model: model, Effort: effort, Native: true}
 	if err != nil {
 		return cfg, err
 	}
@@ -632,6 +632,9 @@ func agentArgs(config ReviewerConfig, role, schema, prompt string) ([]string, er
 		if config.Model != "" {
 			args = append(args, "--model", config.Model)
 		}
+		if config.Effort != "" {
+			args = append(args, "--effort", config.Effort)
+		}
 		return append(args, "--system-prompt", prompt), nil
 	case BackendCodex:
 		sandbox := "read-only"
@@ -660,12 +663,15 @@ func agentArgs(config ReviewerConfig, role, schema, prompt string) ([]string, er
 		if config.Model != "" {
 			args = append(args, "-m", config.Model)
 		}
+		if config.Effort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+config.Effort)
+		}
 		return append(args, "-"), nil
 	}
 	if role == "reviewer" {
-		return reviewerArgs(config.Model), nil
+		return reviewerArgs(config.Model, config.Effort), nil
 	}
-	return fixerArgs(config.Model), nil
+	return fixerArgs(config.Model, config.Effort), nil
 }
 
 func agentEnv(backend string) []string {
@@ -1032,27 +1038,27 @@ func stallWatch(w io.Writer, backend string, cancel func()) io.Writer {
 	return &lineWatch{w: w, cancel: cancel}
 }
 
-func trustedFixerFor(backend, model string) (FixerConfig, error) {
+func trustedFixerFor(backend, model, effort string) (FixerConfig, error) {
 	cfg, err := trustedFixer()
 	if err != nil {
 		return cfg, err
 	}
-	agent, err := trustedAgent(backend, model)
+	agent, err := trustedAgent(backend, model, effort)
 	if err != nil {
 		return cfg, err
 	}
-	cfg.Backend, cfg.Executable, cfg.Model, cfg.Provider = agent.Backend, agent.Executable, agent.Model, ProviderConfig{}
+	cfg.Backend, cfg.Executable, cfg.Model, cfg.Effort, cfg.Provider = agent.Backend, agent.Executable, agent.Model, agent.Effort, ProviderConfig{}
 	cfg.Native, cfg.DisabledMCP, cfg.InstructionsFile = agent.Native, agent.DisabledMCP, agent.InstructionsFile
 	return cfg, nil
 }
 
 func fixerAgent(cfg FixerConfig) ReviewerConfig {
-	return ReviewerConfig{Native: cfg.Native, DisabledMCP: cfg.DisabledMCP, InstructionsFile: cfg.InstructionsFile, Backend: cfg.Backend, Executable: cfg.Executable, Model: cfg.Model, Provider: cfg.Provider}
+	return ReviewerConfig{Native: cfg.Native, DisabledMCP: cfg.DisabledMCP, InstructionsFile: cfg.InstructionsFile, Backend: cfg.Backend, Executable: cfg.Executable, Model: cfg.Model, Effort: cfg.Effort, Provider: cfg.Provider}
 }
 
 func fixerArgsFor(cfg FixerConfig, prompt string) ([]string, error) {
 	if BackendOf(ReviewerConfig{Backend: cfg.Backend}) == BackendPi {
-		args := fixerArgs(cfg.Model)
+		args := fixerArgs(cfg.Model, cfg.Effort)
 		args[len(args)-1] = prompt
 		return args, nil
 	}
@@ -1060,7 +1066,7 @@ func fixerArgsFor(cfg FixerConfig, prompt string) ([]string, error) {
 }
 
 func fixerUnchanged(x *Repair) bool {
-	trusted, err := trustedFixerFor(BackendOf(fixerAgent(x.Config)), x.Config.Model)
+	trusted, err := trustedFixerFor(BackendOf(fixerAgent(x.Config)), x.Config.Model, x.Config.Effort)
 	fixerDigest, digestErr := executableDigest(x.Config.Executable)
 	return err == nil && digestErr == nil && Digest(trusted) == x.ConfigDigest && fixerDigest == x.ExecutableDigest
 }

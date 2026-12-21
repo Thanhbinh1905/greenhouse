@@ -25,6 +25,7 @@ type FixerConfig struct {
 	Backend          string         `json:"backend,omitempty"`
 	Executable       string         `json:"executable"`
 	Model            string         `json:"model"`
+	Effort           string         `json:"effort,omitempty"`
 	Provider         ProviderConfig `json:"provider"`
 	Name             string         `json:"name"`
 	Email            string         `json:"email"`
@@ -154,10 +155,10 @@ func repairBinding(r *Run, cfg FixerConfig, executable string, checks []string, 
 		Checks                                 []string
 		Selected                               []Finding
 		Source                                 repository.Identity
-	}{r.Intent, r.Input, r.Submitted.Head, r.Target, r.SelectedDiff, r.Configs[len(r.Configs)-1], r.Review.ID, r.Review.Rules, r.Review.Result.Findings, cfg, fixerArgs(cfg.Model), executable, checks, selected, r.Submitted})
+	}{r.Intent, r.Input, r.Submitted.Head, r.Target, r.SelectedDiff, r.Configs[len(r.Configs)-1], r.Review.ID, r.Review.Rules, r.Review.Result.Findings, cfg, fixerArgs(cfg.Model, cfg.Effort), executable, checks, selected, r.Submitted})
 }
-func fixerArgs(model string) []string {
-	args := reviewerArgs(model)
+func fixerArgs(model, effort string) []string {
+	args := reviewerArgs(model, effort)
 	for i, a := range args {
 		if a == "read,grep,find,ls" {
 			args[i] = "read,edit,write,grep,find,ls"
@@ -195,7 +196,7 @@ func admitRepair(s *Store, r *Run, q Request) error {
 	if custodyHeld(s, r) {
 		return custodyError(r)
 	}
-	cfg, e := trustedFixerFor(settings.FixerBackend, settings.FixerModel)
+	cfg, e := trustedFixerFor(settings.FixerBackend, settings.FixerModel, settings.FixerEffort)
 	if e != nil {
 		return e
 	}

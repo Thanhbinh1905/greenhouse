@@ -793,9 +793,9 @@ func (m *tuiModel) settingsHint() string {
 	case m.cursor < len(settingNames):
 		source := engine.FieldSources(m.v.Run.Configs[len(m.v.Run.Configs)-1])[settingKeys[m.cursor]]
 		switch m.cursor {
-		case 4, 6:
+		case 4, 7:
 			backend := m.draft.ReviewerBackend
-			if m.cursor == 6 {
+			if m.cursor == 7 {
 				backend = m.draft.FixerBackend
 			}
 			if backend == engine.BackendPi {
@@ -808,7 +808,9 @@ func (m *tuiModel) settingsHint() string {
 				return "Empty uses Pi's default. Pi models: " + models
 			}
 			return "Empty uses the agent's native default; or enter an exact model ID. Current source: " + source + "."
-		case 7:
+		case 5, 8:
+			return "Empty leaves the native agent effort unchanged. Current source: " + source + "."
+		case 9:
 			return "Rule selection does not load rules; load them from the home screen after Apply. Current source: " + source + "."
 		case 2:
 			return "Combined review and repair rounds for a run. Current source: " + source + "."
