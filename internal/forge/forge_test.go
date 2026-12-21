@@ -5,8 +5,65 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestGitHubForgeResolvesTokenForEachRequest(t *testing.T) {
+	var authorization []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = append(authorization, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\nprintf gh-token"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(gh))
+	client := GitHubForge{BaseURL: server.URL, Client: server.Client(), requireAuth: true}
+	for _, tc := range []struct{ gh, github, want string }{
+		{"gh-env-token", "github-env-token", "Bearer gh-env-token"},
+		{"", "github-env-token", "Bearer github-env-token"},
+		{"", "", "Bearer gh-token"},
+	} {
+		t.Setenv("GH_TOKEN", tc.gh)
+		t.Setenv("GITHUB_TOKEN", tc.github)
+		if err := client.request(context.Background(), http.MethodGet, "/", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := authorization[len(authorization)-1]; got != tc.want {
+			t.Errorf("Authorization = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestGitHubForgeMissingTokenAndUnauthorizedResponseAreAuthErrors(t *testing.T) {
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\nexit 1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(gh))
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	client := GitHubForge{BaseURL: "https://api.github.com", requireAuth: true}
+	err := client.request(context.Background(), http.MethodGet, "/", nil, nil)
+	if !IsAuthError(err) || err.Error() != "forge auth: no GitHub token; set GH_TOKEN or run gh auth login" {
+		t.Fatalf("missing token error = %v", err)
+	}
+
+	t.Setenv("GH_TOKEN", "test-token")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client.BaseURL, client.Client = server.URL, server.Client()
+	err = client.request(context.Background(), http.MethodGet, "/", nil, nil)
+	if !IsAuthError(err) || err.Error() != "forge auth: GitHub rejected the token (HTTP 401); set GH_TOKEN or run gh auth login" {
+		t.Fatalf("401 error = %v", err)
+	}
+}
 
 func TestGitHubForgeReusesExistingPullRequest(t *testing.T) {
 	creates, updates := 0, 0

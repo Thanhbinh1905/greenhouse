@@ -1150,7 +1150,7 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 		}
 		out.Status, out.Reason = "passed", "authorized candidate pushed to configured remote"
 	case "pr":
-		forge, err := forge.Configured()
+		client, err := forge.Configured()
 		if err != nil {
 			out.Status, out.Reason = "failed", err.Error()
 			return out, candidate, ""
@@ -1160,9 +1160,12 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 		if title == "" {
 			title = conventionalPullTitle(p.Intent)
 		}
-		pr, err := forge.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(&p, candidate))
+		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(&p, candidate))
 		if err != nil {
 			out.Status, out.Reason = "failed", "pull request reconciliation failed: "+err.Error()
+			if forge.IsAuthError(err) {
+				out.Reason = err.Error()
+			}
 			return out, candidate, ""
 		}
 		if pr.Head != candidate {
@@ -1197,6 +1200,9 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 			passed, reason, err := client.Checks(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, candidate, pr.Number, p.Plan.RequiredChecks)
 			if err != nil {
 				out.Status, out.Reason = "failed", "check inspection failed: "+err.Error()
+				if forge.IsAuthError(err) {
+					out.Reason = err.Error()
+				}
 				return out, candidate, ""
 			}
 			if passed {

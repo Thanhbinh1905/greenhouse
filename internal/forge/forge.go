@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -26,9 +27,40 @@ type Forge interface {
 }
 
 type GitHubForge struct {
-	BaseURL string
-	Token   string
-	Client  *http.Client
+	BaseURL     string
+	Token       string
+	Client      *http.Client
+	requireAuth bool
+}
+
+type AuthError struct {
+	message string
+}
+
+func (e AuthError) Error() string {
+	return "forge auth: " + e.message
+}
+
+func IsAuthError(err error) bool {
+	var authErr AuthError
+	return errors.As(err, &authErr)
+}
+
+func resolveToken(ctx context.Context) (string, error) {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if token := strings.TrimSpace(os.Getenv(name)); token != "" {
+			return token, nil
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	token, err := exec.CommandContext(ctx, "gh", "auth", "token").Output()
+	if err == nil {
+		if token := strings.TrimSpace(string(token)); token != "" {
+			return token, nil
+		}
+	}
+	return "", AuthError{message: "no GitHub token; set GH_TOKEN or run gh auth login"}
 }
 
 func (g GitHubForge) client() *http.Client {
@@ -57,8 +89,15 @@ func (g GitHubForge) request(ctx context.Context, method, path string, body any,
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if g.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+g.Token)
+	token := g.Token
+	if g.requireAuth && token == "" {
+		token, err = resolveToken(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -68,6 +107,9 @@ func (g GitHubForge) request(ctx context.Context, method, path string, body any,
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }() // The response body is read-only and already consumed.
+	if resp.StatusCode == http.StatusUnauthorized {
+		return AuthError{message: "GitHub rejected the token (HTTP 401); set GH_TOKEN or run gh auth login"}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("forge returned HTTP %d", resp.StatusCode)
 	}
@@ -236,9 +278,5 @@ func Configured() (GitHubForge, error) {
 			return GitHubForge{}, errors.New("invalid GREENHOUSE_GITHUB_API")
 		}
 	}
-	token := ""
-	if base == "" {
-		token = os.Getenv("GH_TOKEN")
-	}
-	return GitHubForge{BaseURL: base, Token: token}, nil
+	return GitHubForge{BaseURL: base, requireAuth: base == ""}, nil
 }
