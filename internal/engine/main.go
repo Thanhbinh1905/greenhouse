@@ -573,6 +573,9 @@ func view(s *Store, r *Run) Response {
 				v.Run = &snapshot
 			}
 			v.Blocked = append(v.Blocked, "source head or branch moved; old-run advancement blocked")
+			if p := r.Pipeline; safe && !held && p != nil && p.Open() != nil {
+				v.Actions = append(v.Actions, "decide")
+			}
 		}
 		if r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running") {
 			v.Actions = append(v.Actions, "cancel")
@@ -616,6 +619,16 @@ func view(s *Store, r *Run) Response {
 		}
 		if p := r.Pipeline; p != nil && p.Open() != nil {
 			v.Decision = p.Open()
+			if e != nil || id != r.Submitted {
+				moved := *v.Decision
+				moved.Options = nil
+				for _, o := range v.Decision.Options {
+					if o == "discard" || o == "rethink" {
+						moved.Options = append(moved.Options, o)
+					}
+				}
+				v.Decision = &moved
+			}
 			v.Blocked = append(v.Blocked, "decision required: "+v.Decision.Kind+" ("+strings.Join(v.Decision.Options, ", ")+")")
 		}
 		if r.Host != nil {
@@ -860,6 +873,9 @@ func handleRequest(s *Store, q Request) Response {
 		return fail("stale run/input/gate/token", r)
 	}
 	if q.Op == "new" && (repairHeld(r.Repair) || pipelineCustody(r)) {
+		if r.Pipeline != nil && r.Pipeline.Open() != nil {
+			return fail("unpublished candidate commits remain; answer the open decision with discard or rethink to release custody", r)
+		}
 		return fail("repair custody remains unpublished or ambiguous; explicit handback required", r)
 	}
 	handbackHead := r.Candidate
@@ -867,7 +883,8 @@ func handleRequest(s *Store, q Request) Response {
 		handbackHead = r.Repair.Head
 	}
 	handbackReconcile := q.Op == "handback" && (r.Repair != nil || r.Pipeline != nil) && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && id.Branch == r.Submitted.Branch && id.Head == handbackHead
-	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != r.Submitted && !handbackReconcile {
+	releasesGate := q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
+	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != r.Submitted && !handbackReconcile && !releasesGate {
 		return fail("source head or branch moved", r)
 	}
 	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
@@ -1041,7 +1058,7 @@ func handleRequest(s *Store, q Request) Response {
 		if custodyHeld(s, r) {
 			return fail(custodyError(r).Error(), r)
 		}
-		next, err := applyChoice(s, r, d, Answer{Choice: q.Choice, Actor: actor, Reason: q.Reason, Action: q.Action, Selected: q.Selected, Limit: q.Limit})
+		next, err := applyChoice(s, r, d, id, Answer{Choice: q.Choice, Actor: actor, Reason: q.Reason, Action: q.Action, Selected: q.Selected, Limit: q.Limit})
 		if err != nil {
 			return fail(err.Error(), r)
 		}
