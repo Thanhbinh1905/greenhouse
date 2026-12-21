@@ -47,10 +47,10 @@ type Settings struct {
 	Rules           []string         `json:"rules"`
 	ReviewerBackend string           `json:"reviewer_backend"`
 	ReviewerModel   string           `json:"reviewer_model"`
-	ReviewerEffort  string           `json:"reviewer_effort,omitempty"`
+	ReviewerEffort  string           `json:"reviewer_effort"`
 	FixerBackend    string           `json:"fixer_backend"`
 	FixerModel      string           `json:"fixer_model"`
-	FixerEffort     string           `json:"fixer_effort,omitempty"`
+	FixerEffort     string           `json:"fixer_effort"`
 	ExecutorTimeout executorDuration `json:"executor_timeout,omitempty"`
 	AutoResume      string           `json:"auto_resume,omitempty"`
 }
