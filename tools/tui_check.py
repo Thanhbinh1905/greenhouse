@@ -402,7 +402,7 @@ def settings_decision_reconnect(width):
         s.keys("Escape")
         s.capture("home keeps the draft", r"Settings draft has changes")
         s.keys("s")
-        for _ in range(9):
+        for _ in range(11):
             s.keys("Down")
         s.capture("apply shows its scope", r"Adds a run-local snapshot")
         s.keys("Enter")
