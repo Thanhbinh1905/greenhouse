@@ -9,9 +9,20 @@ To drive a full run without a terminal, see the [Worker contract v1](worker-cont
 Apply the `full` preset, then Prepare. Prepare loads the command plan from one of two files:
 
 1. `.greenhouse-pipeline.json` in the repository, when that file exists.
-2. Otherwise, the private `pipeline.json` in `GREENHOUSE_HOME`, with mode 0600.
+2. Otherwise, a private per-user plan in `GREENHOUSE_HOME`, with mode 0600: `pipeline.json` or any `pipelines/<name>.json`.
 
 The repository file overrides the per-user plan as a whole. An untrusted repository file never falls back to the per-user plan.
+
+### One daemon, several repositories
+
+Prepare selects the per-user plan whose `remote` matches a fetch URL of one of the candidate's Git remotes. `git@host:owner/repo.git`, `ssh://git@host/owner/repo` and `https://host/owner/repo` name the same repository; a local path matches its cleaned form.
+
+- Exactly one match: Prepare uses that plan, with its commands, remote, forge repository, pull base and required checks.
+- A plan without `remote`, or a candidate without remotes, selects the plan only when it is the only one configured.
+- No match: Prepare refuses before any stage runs, for example `no pipeline for remote github.com/acme/shed; configured: pipeline.json (github.com/acme/garden), pipelines/posse.json (github.com/acme/posse)`.
+- Two plans with the same remote: Prepare refuses as ambiguous and lists the same plans.
+
+To add a repository, copy its plan to `GREENHOUSE_HOME/pipelines/<name>.json` and run `chmod 600` on it. The next Prepare reads it; the daemon needs no restart. `pipeline.json` keeps working as one of the plans.
 
 The repository plan must be trusted before Prepare can load it:
 

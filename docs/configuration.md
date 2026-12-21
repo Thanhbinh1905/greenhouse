@@ -7,7 +7,7 @@ A review needs no configuration file, copied key or executable path. Selected re
 | File | Location | Purpose |
 | --- | --- | --- |
 | `fixer.json` | `GREENHOUSE_HOME`, mode 0600 | Fixer identity and trusted checks; see [repair](repair.md#configure-the-fixer). |
-| `pipeline.json` | `GREENHOUSE_HOME`, mode 0600 | The full pipeline command plan; see [full pipeline](pipeline.md#command-plan). |
+| `pipeline.json`, `pipelines/<name>.json` | `GREENHOUSE_HOME`, mode 0600 | Full pipeline command plans, selected by the candidate's Git remote; see [one daemon, several repositories](pipeline.md#one-daemon-several-repositories). |
 | `backends.json` | `GREENHOUSE_HOME`, mode 0600 | Backend `fallback` choices, extra `writable` directories, `review_budget`, `review_passes`, `review_shards` and the `auto_resume` retry policy; see [agents](agents.md). |
 | `.greenhouse.json` | repository | Repository override of settings. |
 | `.greenhouse-pipeline.json` | repository | Repository command plan. |
