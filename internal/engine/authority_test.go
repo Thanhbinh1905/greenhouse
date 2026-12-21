@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -817,6 +818,80 @@ func TestParseSelection(t *testing.T) {
 		}
 		if err != nil && ids != nil {
 			t.Errorf("parseSelection(%q) returned IDs with an error", tc.line)
+		}
+	}
+}
+
+func commitOnSource(t *testing.T, repo string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, "author-change"), []byte("author commit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "author-change")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "author movement")
+	return strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+}
+
+func TestGateExitsAfterSourceMoves(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		for _, exit := range []string{"discard", "rethink", "new"} {
+			name := exit + map[bool]string{false: "-no-candidate", true: "-unpublished-candidate"}[held]
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var bin, repo, home string
+				var parked map[string]any
+				if held {
+					bin, repo, home, _, parked = capFixture(t, "auto", 3, repairPlan)
+				} else {
+					var root string
+					var v map[string]any
+					bin, repo, home, root, v = authorityFixture(t, "ask", 6, repairPlan)
+					if err := os.WriteFile(filepath.Join(root, "review-mode"), []byte("findings"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					mutate(t, bin, repo, home, v, "pipeline", "start", nil)
+					parked = waitPipeline(t, bin, repo, home)
+				}
+				old := runOf(t, parked)
+				moved := commitOnSource(t, repo)
+				if got := decide(t, bin, repo, home, parked, "continue", "repair", nil); got["outcome"] != "refused" {
+					t.Fatalf("a moved source continued the old run: %v", got)
+				}
+				var got map[string]any
+				if exit == "new" {
+					got = mutate(t, bin, repo, home, parked, "new", "exit", nil)
+					if held {
+						if got["outcome"] != "refused" || !strings.Contains(fmt.Sprint(got["error"]), "discard") {
+							t.Fatalf("new over unpublished custody must refuse and name discard: %v", got)
+						}
+						return
+					}
+				} else {
+					got = decide(t, bin, repo, home, parked, "exit", exit, nil)
+				}
+				if got["outcome"] != "ok" {
+					t.Fatalf("%s after the source moved: %v", exit, got["error"])
+				}
+				if exit != "new" {
+					want := map[string]string{"discard": "discarded", "rethink": "rethought"}[exit]
+					q, _ := json.Marshal(map[string]any{"version": 1, "op": "inspect", "run_id": old["id"]})
+					if previous := runOf(t, axi(t, bin, repo, home, string(q))); previous["status"] != want {
+						t.Fatalf("old run after %s: %v", exit, previous["status"])
+					}
+				}
+				if exit == "rethink" && runOf(t, got)["submitted"].(map[string]any)["head"] != moved {
+					t.Fatalf("successor does not capture the moved head: %v", runOf(t, got)["submitted"])
+				}
+				if head := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")); head != moved {
+					t.Fatalf("%s reset the author's branch: %s", exit, head)
+				}
+				if exit == "discard" {
+					if next := mutate(t, bin, repo, home, got, "new", "after-exit", nil); next["outcome"] != "ok" || runOf(t, next)["submitted"].(map[string]any)["head"] != moved {
+						t.Fatalf("new run after discard: %v", next["error"])
+					}
+				}
+			})
 		}
 	}
 }

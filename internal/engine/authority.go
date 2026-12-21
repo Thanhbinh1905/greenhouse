@@ -341,7 +341,7 @@ func capDecision(s *Store, r *Run, st *StageResult, reason string) *Step {
 	reason = fmt.Sprintf("review cap reached (%d/%d: review %d + repair %d); %s", b.Total, b.Limit, b.Review, b.Repair, reason)
 	openDecision(r, st, "needs-decision", Decision{Kind: "cap", Findings: FindingIDs(actionable), Options: capOptions(p), Reason: reason})
 	if actor, ok := yoloActor(r); ok && p.Plan.Yolo.Cap != "" && has(p.Open().Options, p.Plan.Yolo.Cap) {
-		if _, err := applyChoice(s, r, p.Open(), Answer{Choice: p.Plan.Yolo.Cap, Actor: actor, Reason: "trusted pipeline.json yolo cap policy"}); err == nil {
+		if _, err := applyChoice(s, r, p.Open(), r.Submitted, Answer{Choice: p.Plan.Yolo.Cap, Actor: actor, Reason: "trusted pipeline.json yolo cap policy"}); err == nil {
 			return advancePipeline(s, r)
 		}
 	}
@@ -401,7 +401,7 @@ func findingsNext(s *Store, r *Run, st *StageResult) *Step {
 	return nil
 }
 
-func applyChoice(s *Store, r *Run, d *Decision, a Answer) (*Run, error) {
+func applyChoice(s *Store, r *Run, d *Decision, source repository.Identity, a Answer) (*Run, error) {
 	p := r.Pipeline
 	if !has(d.Options, a.Choice) {
 		return nil, errors.New("choice not offered by the open decision: " + a.Choice)
@@ -484,11 +484,11 @@ func applyChoice(s *Store, r *Run, d *Decision, a Answer) (*Run, error) {
 	case "rethink":
 		resume = false
 		p.Status, r.Status = "rethought", "rethought"
-		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: append([]Finding(nil), r.Findings...), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: r.Submitted, Candidate: r.Submitted.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
+		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: append([]Finding(nil), r.Findings...), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: source, Candidate: source.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
 		setRunStage(next, "intent")
 		r.Successor = next.ID
 		s.Runs[next.ID] = next
-		s.Slots[Digest([]string{r.Submitted.Repository, r.Submitted.Worktree})] = next.ID
+		s.Slots[Digest([]string{source.Repository, source.Worktree})] = next.ID
 	case "discard":
 		resume = false
 		p.Status, r.Status = "discarded", "discarded"

@@ -190,7 +190,22 @@ A finding repair starts only when the cap leaves room for the repair and its rer
 | `final-fix` | Grants one repair and one independent final review outside the cap, recorded in `run.pipeline.final_fix`. Without a repairable finding, it runs the final review directly. It is offered once per run, survives restart, and is never an acceptance. |
 | `increase-cap` | Needs a `limit` above the current one and at most 1000. The `cap-increase` event records the old and new limits, the actor, the reason, and the review and repair usage at that moment. Usage never resets, and Apply refuses a limit below it. |
 | `rethink` | Marks the run `rethought` and creates a linked successor run (`predecessor` and `successor`) with the same settings and every finding. The old run keeps its reviews, repairs, decisions and candidate ref; `inspect` with its `run_id` shows them. The successor needs a new Prepare. |
-| `discard` | Marks the run `discarded` and keeps every record, the candidate branch and its worktree. It deletes nothing and releases the run's custody, so New run becomes possible. |
+| `discard` | Marks the run `discarded` and keeps every record, the candidate branch and its worktree. It deletes nothing and releases the run's custody, so New run becomes possible. It works after the source head moved. |
+
+### Exits from a parked gate
+
+When the author commits to the source branch while a decision is open, the old run cannot continue. Its candidate is built on the old head. `inspect` then lists `decide` with only `rethink` and `discard`, and `new` as actions.
+
+| Action | Source head unchanged | Source head moved |
+| --- | --- | --- |
+| Continue (`repair`, `grant`, `accept-head`, `final-fix`, `increase-cap`) | Runs as decided | Refused: `source head or branch moved` |
+| `discard` | Run becomes `discarded`; custody released | Same; the source branch is not touched |
+| `rethink` | Linked successor on the source head; custody released | Same, on the moved head |
+| `new`, no unpublished candidate commits | Replaces the run | Replaces the run on the moved head |
+| `new`, unpublished candidate commits | Refused; answer with `discard` or `rethink` | Refused; same |
+| `handback` | Only a `ci-ready` candidate with new commits | Refused unless the source already sits at the candidate |
+
+`discard` and `rethink` never fail on a moved source, so a parked gate always has an exit. Neither resets the branch, and both keep the candidate ref and worktree.
 
 ### Authority decisions
 

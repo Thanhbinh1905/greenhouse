@@ -382,7 +382,7 @@ Response fields:
 }
 ```
 
-After the host commits an author repair, `new` captures the changed head. It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
+After the host commits an author repair, `new` captures the changed head. While a run is parked at a gate and holds unpublished candidate commits, `new` is refused; answer the gate with `discard` or `rethink`, which work on a moved source (see [exits from a parked gate](pipeline.md#exits-from-a-parked-gate)). It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
 
 ```json
 {
