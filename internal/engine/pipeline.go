@@ -117,21 +117,12 @@ func trustedPlanFor(s *Store, id repository.Identity) (CommandPlan, map[string]s
 			return plan, nil, errors.New("repository pipeline plan is untrusted or changed; inspect and trust its current digest")
 		}
 	} else {
-		h, err := Home()
-		if err != nil {
-			return plan, nil, err
-		}
-		path = filepath.Join(h, "pipeline.json")
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
-			return plan, nil, errors.New("full preset requires a private per-user pipeline.json command plan or a trusted repository plan")
-		}
-		b, err = os.ReadFile(path)
-		if err != nil {
+		var err error
+		if path, b, err = perUserPlan(id.Worktree); err != nil {
 			return plan, nil, err
 		}
 	}
-	if err := decodeConfig(filepath.Base(path), b, &plan); err != nil {
+	if err := decodeConfig(planName(path), b, &plan); err != nil {
 		return plan, nil, configFailure(err, "invalid trusted pipeline plan")
 	}
 	if !ValidText(plan.Name) || !ValidText(plan.Email) || plan.RepairLimit < 0 || plan.RepairLimit > 20 {
@@ -211,6 +202,114 @@ func trustedPlanFor(s *Store, id repository.Identity) (CommandPlan, map[string]s
 		return plan, nil, err
 	}
 	return plan, digests, nil
+}
+
+func perUserPlan(worktree string) (string, []byte, error) {
+	h, err := Home()
+	if err != nil {
+		return "", nil, err
+	}
+	paths, _ := filepath.Glob(filepath.Join(h, "pipelines", "*.json"))
+	paths = append([]string{filepath.Join(h, "pipeline.json")}, paths...)
+	type entry struct {
+		path, remote string
+		b            []byte
+	}
+	var plans, matched []entry
+	candidate := candidateRemotes(worktree)
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
+			return "", nil, errors.New(planName(path) + " must be a private regular file of at most 64 KiB")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", nil, err
+		}
+		var fields struct {
+			Remote string `json:"remote"`
+		}
+		_ = json.Unmarshal(b, &fields) // decodeConfig reports a malformed plan once selected.
+		e := entry{path, normalizeRemote(fields.Remote), b}
+		plans = append(plans, e)
+		if e.remote != "" && has(candidate, e.remote) {
+			matched = append(matched, e)
+		}
+	}
+	if len(plans) == 0 {
+		return "", nil, errors.New("full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan")
+	}
+	if len(matched) == 1 {
+		return matched[0].path, matched[0].b, nil
+	}
+	if len(matched) == 0 && len(plans) == 1 && (plans[0].remote == "" || len(candidate) == 0) {
+		return plans[0].path, plans[0].b, nil
+	}
+	configured := make([]string, len(plans))
+	for i, p := range plans {
+		remote := p.remote
+		if remote == "" {
+			remote = "no remote"
+		}
+		configured[i] = fmt.Sprintf("%s (%s)", planName(p.path), remote)
+	}
+	remote := "none"
+	if len(candidate) > 0 {
+		remote = strings.Join(candidate, ", ")
+	}
+	if len(matched) > 1 {
+		return "", nil, fmt.Errorf("ambiguous pipeline for remote %s: %d plans match; configured: %s", remote, len(matched), strings.Join(configured, ", "))
+	}
+	return "", nil, fmt.Errorf("no pipeline for remote %s; configured: %s", remote, strings.Join(configured, ", "))
+}
+
+func planName(path string) string {
+	if filepath.Base(filepath.Dir(path)) == "pipelines" {
+		return "pipelines/" + filepath.Base(path)
+	}
+	return filepath.Base(path)
+}
+
+func candidateRemotes(worktree string) []string {
+	b, _ := repository.Read(worktree, "config", "--get-regexp", `^remote\..*\.url$`)
+	var origin, rest []string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		key, value, ok := strings.Cut(line, " ")
+		if !ok || value == "" {
+			continue
+		}
+		remote := normalizeRemote(value)
+		if has(origin, remote) || has(rest, remote) {
+			continue
+		}
+		if key == "remote.origin.url" {
+			origin = append(origin, remote)
+		} else {
+			rest = append(rest, remote)
+		}
+	}
+	return append(origin, rest...)
+}
+
+func normalizeRemote(remote string) string {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return ""
+	}
+	var out string
+	if u, err := url.Parse(remote); err == nil && u.Scheme != "" && u.Host != "" {
+		out = strings.ToLower(u.Hostname()) + "/" + strings.Trim(u.Path, "/")
+	} else if u != nil && u.Scheme == "file" {
+		out = filepath.Clean(u.Path)
+	} else if host, path, ok := strings.Cut(remote, ":"); ok && !strings.Contains(host, "/") {
+		out = strings.ToLower(host[strings.LastIndex(host, "@")+1:]) + "/" + strings.Trim(path, "/")
+	} else {
+		out = filepath.Clean(remote)
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(out, "/"), ".git")
 }
 
 var pullTitlePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*(\([a-zA-Z0-9._/-]+\))?!?: \S.*$`)

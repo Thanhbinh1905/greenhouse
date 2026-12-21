@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
@@ -84,7 +85,7 @@ func decodeConfig(name string, b []byte, out any) error {
 		return schemaError{fmt.Sprintf("%s uses schema version %d; migrate it to version %d (terminal u, AXI op migrate); a backup is kept", name, version, currentConfigVersion)}
 	}
 	delete(fields, "version")
-	if name == "pipeline.json" || name == pipelinePlanName {
+	if name == "pipeline.json" || strings.HasPrefix(name, "pipelines/") || name == pipelinePlanName {
 		if err := budgetUnit(name, fields); err != nil {
 			return err
 		}
