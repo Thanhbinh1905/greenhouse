@@ -128,6 +128,39 @@ func TestUntouchedPathFindingDoesNotBlockPipeline(t *testing.T) {
 	}
 }
 
+func TestChangedPathsIncludesDeletedAndRenamedFiles(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	for name, body := range map[string]string{"old.go": "package old\n", "deleted.txt": "remove me\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, repo, "add", "old.go", "deleted.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "add source files")
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "mv", "old.go", "new.go")
+	git(t, repo, "rm", "deleted.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "rename and delete files")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := changedPaths(&Run{Submitted: submitted, Target: target, Candidate: submitted.Head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, path := range paths {
+		got[path] = true
+	}
+	for _, want := range []string{"old.go", "new.go", "deleted.txt"} {
+		if !got[want] {
+			t.Fatalf("changed paths %v omitted %s", paths, want)
+		}
+	}
+}
+
 func TestAutoRepairsFindingsWithinCombinedCap(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, root, v := authorityFixture(t, "auto", 6, repairPlan)

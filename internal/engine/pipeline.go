@@ -693,7 +693,7 @@ func advancePipeline(s *Store, r *Run) *Step {
 }
 
 func changedPaths(r *Run) ([]string, error) {
-	b, e := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z", r.Target, r.Candidate, "--")
+	b, e := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", r.Target, r.Candidate, "--")
 	if e != nil {
 		return nil, e
 	}
