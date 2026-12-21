@@ -92,6 +92,7 @@ type Pipeline struct {
 	ReviewCoverage  []string          `json:"review_coverage,omitempty"`
 	ReviewFindings  []Finding         `json:"review_findings,omitempty"`
 	ReviewUncovered []UncoveredPath   `json:"review_uncovered,omitempty"`
+	PreExisting     []string          `json:"pre_existing_findings,omitempty"`
 	LeaseEpoch      int               `json:"lease_epoch,omitempty"`
 	Grants          []Grant           `json:"grants,omitempty"`
 }
@@ -692,7 +693,7 @@ func advancePipeline(s *Store, r *Run) *Step {
 }
 
 func changedPaths(r *Run) ([]string, error) {
-	b, e := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z", r.Target, r.Candidate, "--")
+	b, e := repository.Read(r.Submitted.Worktree, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", r.Target, r.Candidate, "--")
 	if e != nil {
 		return nil, e
 	}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 type YoloPolicy struct {
@@ -165,6 +167,35 @@ func repairableFindings(r *Run, findings []Finding) []Finding {
 	return out
 }
 
+func classifyGateFindings(r *Run, findings []Finding) (blocking, repairable []Finding, err error) {
+	paths, err := changedPaths(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	changed := map[string]bool{}
+	for _, name := range paths {
+		changed[name] = true
+	}
+	_, fixerErr := trustedFixer()
+	var preExisting []string
+	for _, f := range findings {
+		if !changed[f.File] {
+			if f.Priority == "P0" || f.Priority == "P1" {
+				preExisting = append(preExisting, f.ID)
+			}
+			continue
+		}
+		if f.Priority == "P0" || f.Priority == "P1" {
+			blocking = append(blocking, f)
+		}
+		if fixerErr == nil {
+			repairable = append(repairable, f)
+		}
+	}
+	r.Pipeline.PreExisting = preExisting
+	return blocking, repairable, nil
+}
+
 func FindingIDs(findings []Finding) []string {
 	var ids []string
 	for _, f := range findings {
@@ -216,8 +247,32 @@ func recordReview(r *Run, x *Execution) {
 		}
 		if repair := repairedBy(p, f); repair != "" {
 			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Repair: repair, Review: x.ID, Candidate: r.Candidate, Kind: "fixed"})
+		} else if cleanReviewSupersedes(r, x, f) {
+			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Review: x.ID, Candidate: r.Candidate, Kind: "clean-review"})
 		}
 	}
+}
+
+func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
+	if x.Status != "clean-review" || x.Result == nil || x.Result.Verdict != "clean" || len(x.Result.Uncovered) != 0 {
+		return false
+	}
+	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {
+		return false
+	}
+	if _, err := repository.Read(r.Submitted.Worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err != nil {
+		return false
+	}
+	paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
+	if err != nil {
+		return false
+	}
+	for _, path := range paths {
+		if path == finding.File {
+			return true
+		}
+	}
+	return false
 }
 
 func repairedBy(p *Pipeline, finding Finding) string {
@@ -278,7 +333,10 @@ func yoloActor(r *Run) (string, bool) {
 func capDecision(s *Store, r *Run, st *StageResult, reason string) *Step {
 	p := r.Pipeline
 	actionable, _ := Outstanding(r)
-	actionable = blockingFindings(actionable)
+	actionable, _, err := classifyGateFindings(r, actionable)
+	if err != nil {
+		actionable = blockingFindings(actionable)
+	}
 	b := budgetOf(r)
 	reason = fmt.Sprintf("review cap reached (%d/%d: review %d + repair %d); %s", b.Total, b.Limit, b.Review, b.Repair, reason)
 	openDecision(r, st, "needs-decision", Decision{Kind: "cap", Findings: FindingIDs(actionable), Options: capOptions(p), Reason: reason})
@@ -293,12 +351,15 @@ func capDecision(s *Store, r *Run, st *StageResult, reason string) *Step {
 func findingsNext(s *Store, r *Run, st *StageResult) *Step {
 	p := r.Pipeline
 	actionable, _ := Outstanding(r)
-	blocking := blockingFindings(actionable)
+	blocking, repairable, classifyErr := classifyGateFindings(r, actionable)
+	if classifyErr != nil {
+		blocking = blockingFindings(actionable)
+		repairable = nil
+	}
 	if len(blocking) == 0 {
 		st.Status, st.Reason = "passed", "no blocking findings remain"
 		return advancePipeline(s, r)
 	}
-	repairable := repairableFindings(r, actionable)
 	b := budgetOf(r)
 	if g := p.FinalFix; g != nil && g.RepairAllowed && g.Repair == 0 && len(repairable) > 0 {
 		if err := admitGateRepair(r, st, g.Actor, repairable); err == nil {
@@ -312,7 +373,10 @@ func findingsNext(s *Store, r *Run, st *StageResult) *Step {
 	reason := fmt.Sprintf("%d blocking findings await authorization", len(blocking))
 	if len(repairable) == 0 {
 		options = options[1:]
-		reason = fmt.Sprintf("%d blocking findings need the author: no trusted fixer or no blocking finding in a changed path", len(blocking))
+		reason = fmt.Sprintf("%d blocking findings need the author: no trusted fixer", len(blocking))
+		if classifyErr != nil {
+			reason = fmt.Sprintf("%d blocking findings need the author: candidate changed paths could not be determined: %v", len(blocking), classifyErr)
+		}
 	} else if mode := r.Configs[len(r.Configs)-1].Settings.Mode; mode != "ask" {
 		actor := "auto"
 		if mode == "yolo" {

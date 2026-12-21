@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 func authorityFixture(t *testing.T, mode string, limit int, plan func(root string) map[string]any) (string, string, string, string, map[string]any) {
@@ -52,6 +54,157 @@ func budgetIn(t *testing.T, v map[string]any) map[string]any {
 		t.Fatalf("no budget: %v", v)
 	}
 	return b
+}
+
+func TestUntouchedPathFindingDoesNotBlockPipeline(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "untouched.go"), []byte("package untouched\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "untouched.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "add untouched file")
+	accepted := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "untouched.go"), []byte("package untouched\n\nfunc targetChange() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "untouched.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target changes untouched file")
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("candidate change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "change one file")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := changedPaths(&Run{Submitted: submitted, Target: target, Candidate: submitted.Head})
+	if err != nil || strings.Join(paths, ",") != "sample.txt" {
+		t.Fatalf("candidate changed paths = %v, err = %v", paths, err)
+	}
+	diff, err := repository.Read(repo, "diff", target, submitted.Head, "--")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := Verdict{Head: submitted.Head, Verdict: "findings", Coverage: []string{"sample.txt"}, Findings: []Finding{{
+		Priority: "P1", Origin: "correctness", File: "untouched.go", Start: 3, End: 3,
+		Explanation: "The target change is defective", Action: "Fix the target change", TargetIntroduced: true, Head: submitted.Head,
+	}}}
+	reviewJSON, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, err := verdictFrom(agentAnswer{Text: string(reviewJSON), Provider: "fixture", Model: "model"}, &Execution{
+		FindingIdentity: "code-v1", Source: submitted, Rules: InputIdentity{Candidate: submitted.Head},
+		Paths: []string{"sample.txt"}, Diff: string(diff), Config: ReviewerConfig{Backend: "pi", Model: "fixture/model"},
+		AcceptedHeads: []string{accepted},
+	})
+	if err != nil {
+		t.Fatalf("reviewer finding was not accepted: %v", err)
+	}
+	settings := Settings{Mode: "ask", Preset: "full", Limit: 6}
+	r := &Run{
+		ID: "run", Input: "input", Token: "token", Submitted: submitted, Target: target, Candidate: submitted.Head,
+		Status: "running", Configs: []Snapshot{{ID: "config", Settings: settings}},
+		Review:   &Execution{Result: &Verdict{Documentation: &DocAssessment{Status: "not-needed"}}},
+		Findings: verdict.Findings,
+	}
+	notApplicable := map[string]string{"test": "not configured", "lint": "not configured", "docs": "not configured", "push": "local test", "pr": "local test", "ci": "local test"}
+	r.Pipeline = &Pipeline{Status: "running", Plan: CommandPlan{NotApplicable: notApplicable}, PlanDigest: "plan", Stages: []StageResult{
+		{Name: "review", Status: "needs-decision"}, {Name: "test"}, {Name: "lint"}, {Name: "docs"}, {Name: "push"}, {Name: "pr"}, {Name: "ci"},
+	}}
+	stage := r.Pipeline.stage("review")
+	stage.Inputs = stageInputs(r, "review")
+	if step := findingsNext(nil, r, stage); step != nil {
+		t.Fatalf("pipeline kept running after an untouched-path finding: %v", step)
+	}
+	if r.Status != "locally-ready" || r.Pipeline.Open() != nil || stage.Status != "passed" {
+		t.Fatalf("untouched-path finding blocked the pipeline: status=%s stage=%+v pipeline=%+v", r.Status, stage, r.Pipeline)
+	}
+	if got := r.Findings[0]; got.Priority != "P1" || got.File != "untouched.go" || len(r.Pipeline.PreExisting) != 1 || r.Pipeline.PreExisting[0] != got.ID {
+		t.Fatalf("untouched-path finding was not retained as pre-existing context: finding=%+v context=%v", got, r.Pipeline.PreExisting)
+	}
+}
+
+func TestChangedPathsIncludesDeletedAndRenamedFiles(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	for name, body := range map[string]string{"old.go": "package old\n", "deleted.txt": "remove me\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(t, repo, "add", "old.go", "deleted.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "add source files")
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "mv", "old.go", "new.go")
+	git(t, repo, "rm", "deleted.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "rename and delete files")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := changedPaths(&Run{Submitted: submitted, Target: target, Candidate: submitted.Head})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, path := range paths {
+		got[path] = true
+	}
+	for _, want := range []string{"old.go", "new.go", "deleted.txt"} {
+		if !got[want] {
+			t.Fatalf("changed paths %v omitted %s", paths, want)
+		}
+	}
+}
+
+func TestCleanReviewResolvesOnlySupersededInheritedFindings(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("old candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "finding head")
+	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("new candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "change finding file")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := submitted.Head
+	finding := Finding{ID: "inherited", Head: findingHead, File: "sample.txt", Priority: "P1"}
+	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
+	r := &Run{Submitted: submitted, Candidate: candidate}
+	if !cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("complete clean review did not resolve a changed inherited finding")
+	}
+	finding.File = "other.txt"
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("clean review resolved a finding on an unchanged file")
+	}
+	finding.File = "sample.txt"
+	review.Status = "partial-review"
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("partial review resolved an inherited finding")
+	}
+	review.Status = "clean-review"
+	r.Findings = []Finding{finding}
+	r.Pipeline = &Pipeline{}
+	recordReview(r, review)
+	if len(r.Pipeline.Resolutions) != 1 || r.Pipeline.Resolutions[0].Finding != finding.ID || r.Pipeline.Resolutions[0].Kind != "clean-review" {
+		t.Fatalf("clean review did not record the inherited finding resolution: %+v", r.Pipeline.Resolutions)
+	}
+	if actionable, _ := Outstanding(r); len(actionable) != 0 {
+		t.Fatalf("cleanly reviewed inherited finding remained actionable: %+v", actionable)
+	}
 }
 
 func TestAutoRepairsFindingsWithinCombinedCap(t *testing.T) {
