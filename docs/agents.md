@@ -12,7 +12,9 @@ An auto-started daemon inherits the environment of the client that starts it. Pu
 
 Prepare resolves a Git branch or commit to an immutable full commit ID. It records the candidate, the intent and the committed diff. A settings change does not rewrite old evidence.
 
-Review needs current rules and a matching prepared agent configuration. An explicit model must match the model the agent reports. An empty selection records the reported identity of the native default.
+Review needs current rules and a matching prepared agent configuration. An explicit model must match the model the agent reports. Effort is a separate optional setting; an empty value leaves the native default unchanged. An empty model selection records the reported identity of the native default.
+
+Greenhouse passes selected effort with Pi `--thinking`, Claude `--effort`, and Codex `-c model_reasoning_effort=<effort>`. The model identity check compares only the reported model with the configured model.
 
 ## Agent backends
 

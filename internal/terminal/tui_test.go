@@ -633,6 +633,33 @@ func TestSettingsDraftStaysLocalUntilApplyOrSave(t *testing.T) {
 	}
 }
 
+func TestSettingsSavesReviewerAndFixerEffort(t *testing.T) {
+	v := tuiState("unconfigured", "apply", "save")
+	client := &recordingClient{}
+	m := newTestTUI(v, client, "pi")
+	press(m, "s")
+	for range 5 {
+		press(m, "down")
+	}
+	press(m, "enter")
+	press(m, typed("medium")...)
+	press(m, "enter")
+	for range 3 {
+		press(m, "down")
+	}
+	press(m, "enter")
+	press(m, typed("high")...)
+	press(m, "enter")
+	for range 4 {
+		press(m, "down")
+	}
+	press(m, "enter")
+	got := client.mutations()
+	if len(got) != 1 || got[0].Op != "save" || got[0].Settings.ReviewerEffort != "medium" || got[0].Settings.FixerEffort != "high" {
+		t.Fatalf("save request: %+v", got)
+	}
+}
+
 func TestFindingsRepairSendsSelectedIDs(t *testing.T) {
 	v := ready(tuiState("outstanding-findings", "apply", "save", "resolve-rules", "repair", "new"))
 	v.Run.Findings = []engine.Finding{{ID: "f1", Priority: "P1", File: "a.go", Start: 3, Explanation: "broken", Action: "fix", Head: v.Run.Candidate}, {ID: "f2", Priority: "P2", File: "b.go", Start: 9, Explanation: "also broken", Action: "fix", Head: v.Run.Candidate}}

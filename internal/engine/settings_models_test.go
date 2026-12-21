@@ -5,28 +5,33 @@ import (
 	"testing"
 )
 
-func TestApplyAndSaveReviewerAndFixerModels(t *testing.T) {
+func TestApplyAndSaveReviewerAndFixerSettings(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
-	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "openai/gpt-6-luna", "fixer_backend": "pi", "fixer_model": "anthropic/claude-sonnet-4"}
+	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "openai/gpt-6.2-sol", "reviewer_effort": "medium", "fixer_backend": "pi", "fixer_model": "anthropic/claude-sonnet-4", "fixer_effort": "high"}
 	applied := mutate(t, bin, repo, home, v, "apply", "apply-models", settings)
 	if applied["outcome"] != "ok" {
 		t.Fatalf("Apply refused reviewer/fixer model settings: %v", applied)
 	}
 	configs := runOf(t, applied)["configs"].([]any)
 	current := configs[len(configs)-1].(map[string]any)["settings"].(map[string]any)
-	if current["reviewer_model"] != "openai/gpt-6-luna" || current["fixer_model"] != "anthropic/claude-sonnet-4" {
+	if current["reviewer_model"] != "openai/gpt-6.2-sol" || current["reviewer_effort"] != "medium" || current["fixer_model"] != "anthropic/claude-sonnet-4" || current["fixer_effort"] != "high" {
 		t.Fatalf("Apply lost role model selections: %v", current)
 	}
-	if applied["defaults"].(map[string]any)["reviewer_model"] == "openai/gpt-6-luna" {
+	if applied["defaults"].(map[string]any)["reviewer_model"] == "openai/gpt-6.2-sol" {
 		t.Fatal("Apply changed saved defaults")
 	}
 	v = axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
 	v = mutate(t, bin, repo, home, v, "save", "save-models", settings)
 	encoded, _ := json.Marshal(v["defaults"])
 	var saved Settings
-	if err := json.Unmarshal(encoded, &saved); err != nil || saved.ReviewerModel != "openai/gpt-6-luna" || saved.FixerModel != "anthropic/claude-sonnet-4" {
-		t.Fatalf("Save did not persist role models: %s (%v)", encoded, err)
+	if err := json.Unmarshal(encoded, &saved); err != nil || saved.ReviewerModel != "openai/gpt-6.2-sol" || saved.ReviewerEffort != "medium" || saved.FixerModel != "anthropic/claude-sonnet-4" || saved.FixerEffort != "high" {
+		t.Fatalf("Save did not persist role settings: %s (%v)", encoded, err)
+	}
+	restored := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+	defaults := restored["defaults"].(map[string]any)
+	if defaults["reviewer_model"] != "openai/gpt-6.2-sol" || defaults["reviewer_effort"] != "medium" || defaults["fixer_model"] != "anthropic/claude-sonnet-4" || defaults["fixer_effort"] != "high" {
+		t.Fatalf("reattach did not restore saved role settings: %v", defaults)
 	}
 }
 

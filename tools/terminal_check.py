@@ -107,13 +107,16 @@ def axi():
 def settle(timeout=30):
     deadline = time.monotonic() + timeout
     state = axi()
-    while time.monotonic() < deadline and state["run"]["status"] in {"running", "writing", "cancelling"}:
+    while time.monotonic() < deadline:
+        run = state["run"]
+        if run["status"] not in {"running", "writing", "cancelling"} and (run.get("pipeline") or {}).get("status") != "running":
+            break
         time.sleep(0.05)
         state = axi()
     return state
 
 
-def session(width, commands, label=""):
+def session(width, commands, label="", wait_for=()):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, width, 0, 0))
     child = subprocess.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
@@ -155,6 +158,18 @@ def session(width, commands, label=""):
             os.write(master, command.encode() + b"\n")
             if command != "q":
                 until_prompt()
+                if command == "new" and wait_for:
+                    expected = [" ".join(value.split()) for value in wait_for]
+                    deadline = time.monotonic() + 10
+                    while not all(value in " ".join(captured.decode().split()) for value in expected):
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f"terminal status missing {expected!r}: {captured!r}")
+                        ready, _, _ = select.select([master], [], [], 0.5)
+                        if ready:
+                            try:
+                                captured.extend(os.read(master, 65536))
+                            except OSError:
+                                break
             if command == "new" and initial_run_id:
                 state = axi()
                 assert state["run_id"] != initial_run_id and state["run"]["status"] == "unconfigured", state["run"]
@@ -232,7 +247,7 @@ print(json.dumps({"type":"agent_settled","aborted":False}))
         (repo / "sample.txt").write_text("candidate\n")
         for args in [["add", "sample.txt"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate"]]:
             subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-        session(width, ["n", "new", "s", "auto full 6", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
+        session(width, ["n", "new", "s", "auto full 6", "pi", "fixture/model", "", "pi", "fixture/model", "", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], f"-responses-{width}-start")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and axi()["run"]["status"] in ("running", "cancelling"):
             time.sleep(0.05)
@@ -261,7 +276,7 @@ try:
         time.sleep(0.02)
     auto_run = axi()["run"]
     assert auto_run["status"] == "clean-review" and auto_run["review_used"] == 1, auto_run
-    narrow = session(56, ["n", "new", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "p", "", "Inspect committed sample", "", "l", "c", "v", "q"])
+    narrow = session(56, ["n", "new", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "", "pi", "openai/gpt-5.6-luna", "", "unslop", "", "a", "p", "", "Inspect committed sample", "", "l", "c", "v", "q"])
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and axi()["run"]["status"] == "running":
         time.sleep(0.02)
@@ -270,12 +285,14 @@ try:
     assert state["run"]["configs"][-1]["settings"]["mode"] == "ask"
     assert state["defaults"]["mode"] == "auto"
     assert state["run"]["configs"][-1]["settings"]["rules"] == ["unslop"]
-    wide = session(100, ["i", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "d", ":commit", "i", "n", "new", "q"])
+    wide = session(100, ["i", "s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "medium", "pi", "openai/gpt-5.6-luna", "high", "unslop", "", "d", ":commit", "i", "n", "new", "q"], wait_for=["Reviewer effort: medium", "Fixer effort: high"])
     next_state = axi()
     assert state["run_id"] != next_state["run_id"]
     assert state["run"]["candidate"] != next_state["run"]["candidate"]
     assert next_state["run"]["configs"][0]["settings"]["mode"] == "ask"
-    assert "Mode: ask" in wide
+    assert next_state["defaults"]["reviewer_effort"] == "medium" and next_state["defaults"]["fixer_effort"] == "high", next_state["defaults"]
+    assert next_state["run"]["configs"][0]["settings"]["reviewer_effort"] == "medium" and next_state["run"]["configs"][0]["settings"]["fixer_effort"] == "high", next_state["run"]["configs"][0]["settings"]
+    assert "Mode: ask" in wide and "Reviewer effort: medium" in wide and "Fixer effort: high" in wide
     session(56, ["q"], "-reattach")
     for width in [56, 80, 100]:
         rules = session(width, ["l", "c", "q"], "-rules")
@@ -284,12 +301,12 @@ try:
         assert resolved["rules"][0]["status"] == "resolved"
         assert "Digest:" in rules and "[advisory]" in rules
         assert "Flag inflated prose" in rules
-        failures = session(width, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "missing,?optional", "", "a", "l", "c", "q"], "-failures")
+        failures = session(width, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "", "pi", "openai/gpt-5.6-luna", "", "missing,?optional", "", "a", "l", "c", "q"], "-failures")
         failed = axi()
         assert not failed["rules_ready"]
         assert all(rule["status"] == "failed" for rule in failed["rules"])
         assert "Load error:" in failures
-        session(width, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "pi", "openai/gpt-5.6-luna", "unslop", "", "a", "q"], "-restore")
+        session(width, ["s", "ask one-pass 7", "pi", "openai/gpt-5.6-luna", "", "pi", "openai/gpt-5.6-luna", "", "unslop", "", "a", "q"], "-restore")
     assert axi()["run_id"] == next_state["run_id"]
     target = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
     (repo / "sample.txt").write_text("candidate\n")
@@ -323,7 +340,7 @@ with open("sample.txt", "w") as f: f.write("repaired\\n")
     fixer_config = root / "state" / "fixer.json"
     fixer_config.write_text(json.dumps({"version": 2, "executable": str(fixer),"model":"fixture/model","name":"Test","email":"test@example.invalid","checks":[["/usr/bin/python3","-c","from pathlib import Path; assert Path('sample.txt').read_text() == 'repaired\\n'"]] }))
     fixer_config.chmod(0o600)
-    session(56, ["n", "new", "s", "ask one-pass 7", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Inspect committed sample", target, "l", "c", "v", "q"], "-dispatch")
+    session(56, ["n", "new", "s", "ask one-pass 7", "pi", "fixture/model", "", "pi", "fixture/model", "", "unslop", "", "a", "p", "", "Inspect committed sample", target, "l", "c", "v", "q"], "-dispatch")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and axi()["run"]["status"] == "running":
         time.sleep(0.02)
@@ -447,7 +464,7 @@ open("sample.txt","w").write("repaired\\n")
         target = full_repo(name, dict(commands, **extra))
         width = widths[name]
         limit = 3 if name == "full-unreviewed" else 6
-        session(width, ["n", "new", "s", f"auto full {limit}", "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", f"auto full {limit}", "pi", "fixture/model", "", "pi", "fixture/model", "", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         state = settle()
         other = 100 if width == 56 else 56
         text = session(width, ["i", "q"], f"-{name}-result")
@@ -491,7 +508,7 @@ open("sample.txt","w").write("repaired\\n")
         if cleans:
             (root / "fix-cleans").write_text("1")
         target = full_repo(name, commands)
-        session(width, ["n", "new", "s", settings, "pi", "fixture/model", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
+        session(width, ["n", "new", "s", settings, "pi", "fixture/model", "", "pi", "fixture/model", "", "unslop", "", "a", "p", "", "Change the sample", target, "g", "q"], "-" + name)
         parked = settle()
         decision = parked["decision"]
         asked = session(width, ["i", "q"], f"-{name}-decision")
@@ -548,7 +565,7 @@ open("sample.txt","w").write("repaired\\n")
     for width in [56, 80, 100]:
         target = full_repo(f"paused-{width}", commands)
         (root / "codex-modes").write_text("quota")
-        session(width, ["n", "new", "s", "auto one-pass 4", "codex", "gpt-5.6-luna", "pi", "fixture/model", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
+        session(width, ["n", "new", "s", "auto one-pass 4", "codex", "gpt-5.6-luna", "", "pi", "fixture/model", "", "unslop", "", "a", "p", "", "Change the sample", target, "l", "v", "q"], f"-paused-{width}")
         paused = settle()
         assert paused["run"]["status"] == "paused" and paused["run"]["review_used"] == 0, paused["run"]
         sentence = paused["explanation"]
@@ -562,7 +579,7 @@ open("sample.txt","w").write("repaired\\n")
         held = axi()
         assert held["run"]["pause"].get("auto_resume_at") is None and "cancelled by terminal" in held["run"]["pause"]["auto_note"], held["run"]["pause"]
         assert "Automatic resume cancelled by terminal. Press r to rerun now, s to change agent." in held["explanation"], held["explanation"]
-        switched = session(width, ["s", "auto one-pass 4", "claude", "claude-haiku-5-5", "pi", "fixture/model", "unslop", "", "a", "l", "r", "q"], f"-paused-{width}-switch-rerun")
+        switched = session(width, ["s", "auto one-pass 4", "claude", "claude-haiku-5-5", "", "pi", "fixture/model", "", "unslop", "", "a", "l", "r", "q"], f"-paused-{width}-switch-rerun")
         done = settle()
         assert done["run"]["status"] == "clean-review", done["run"]
         assert done["run"]["review"]["result"]["reported_model"] == "claude-haiku-5-5" and done["run"]["review_used"] == 1
@@ -575,7 +592,7 @@ open("sample.txt","w").write("repaired\\n")
         override = repo / ".greenhouse.json"
         override.write_text('{"version":1,"mode":"ask"}\n')
         config.write_text(json.dumps({"executable": str(full_reviewer), "model": "fixture/model"}))
-        settings = ["s", "ask one-pass 3", "pi", "fixture/model", "pi", "fixture/model", "unslop", ""]
+        settings = ["s", "ask one-pass 3", "pi", "fixture/model", "", "pi", "fixture/model", "", "unslop", ""]
         trust = session(width, ["i", "u", "migrate", "t", "trust", "n", "new"] + settings + ["r"] + settings + ["a", "p", "", "Change the sample", target, "l", "v", "q"], f"-trust-{width}")
         state = settle()
         flat = " ".join(trust.split())

@@ -123,6 +123,13 @@ func ruleDigestLine(digest string, width int) string {
 	return label + truncateMiddle(digest, available)
 }
 
+func effortLabel(effort string) string {
+	if effort == "" {
+		return "native default"
+	}
+	return effort
+}
+
 func statePage(v engine.Response, live string, details bool) string {
 	var page strings.Builder
 	r := v.Run
@@ -133,7 +140,7 @@ func statePage(v engine.Response, live string, details bool) string {
 		fmt.Fprintln(&page, "Greenhouse | independent review")
 	}
 	fmt.Fprintf(&page, "Events: %s\n", live)
-	fmt.Fprintf(&page, "Run %s\nStage: %s | %s\nCandidate: %s\nMode: %s | %s | limit %d\nReviewer: %s\nFixer: %s\nBudget: review %d + repair %d = %d of %d\nRules: %s\nSources: %s\n", r.ID, r.Stage, r.Status, r.Candidate, s.Settings.Mode, s.Settings.Preset, s.Settings.Limit, agentLabel(s.Settings.ReviewerBackend, s.Settings.ReviewerModel), agentLabel(s.Settings.FixerBackend, s.Settings.FixerModel), r.ReviewUsed, r.RepairUsed, r.ReviewUsed+r.RepairUsed, s.Settings.Limit, strings.Join(s.Settings.Rules, ", "), engine.SourceSummary(engine.FieldSources(s)))
+	fmt.Fprintf(&page, "Run %s\nStage: %s | %s\nCandidate: %s\nMode: %s | %s | limit %d\nReviewer: %s\nReviewer effort: %s\nFixer: %s\nFixer effort: %s\nBudget: review %d + repair %d = %d of %d\nRules: %s\nSources: %s\n", r.ID, r.Stage, r.Status, r.Candidate, s.Settings.Mode, s.Settings.Preset, s.Settings.Limit, agentLabel(s.Settings.ReviewerBackend, s.Settings.ReviewerModel), effortLabel(s.Settings.ReviewerEffort), agentLabel(s.Settings.FixerBackend, s.Settings.FixerModel), effortLabel(s.Settings.FixerEffort), r.ReviewUsed, r.RepairUsed, r.ReviewUsed+r.RepairUsed, s.Settings.Limit, strings.Join(s.Settings.Rules, ", "), engine.SourceSummary(engine.FieldSources(s)))
 	if r.Target != "" {
 		target := targetDisplay(r.Submitted.Worktree, r.Target, repository.SuggestTarget(r.Submitted.Worktree))
 		fmt.Fprintf(&page, "Target: %s\nIntent: %s\n", target, r.Intent)
@@ -595,6 +602,14 @@ func lineTerminal(h, path string) error {
 					draft.ReviewerModel = ""
 				}
 			}
+			if !promptScan("Reviewer effort [%s] (empty keeps current; default clears to native default):\n> ", effortLabel(draft.ReviewerEffort)) {
+				return nil
+			}
+			if input == "default" {
+				draft.ReviewerEffort = ""
+			} else if input != "" {
+				draft.ReviewerEffort = input
+			}
 			if !promptScan("Fixer backend (pi, claude, codex) [%s]:\n> ", draft.FixerBackend) {
 				return nil
 			}
@@ -609,6 +624,14 @@ func lineTerminal(h, path string) error {
 				if value == "default" {
 					draft.FixerModel = ""
 				}
+			}
+			if !promptScan("Fixer effort [%s] (empty keeps current; default clears to native default):\n> ", effortLabel(draft.FixerEffort)) {
+				return nil
+			}
+			if input == "default" {
+				draft.FixerEffort = ""
+			} else if input != "" {
+				draft.FixerEffort = input
 			}
 			if !promptScan("Selected rules (comma-separated; ? means optional; file:/absolute/path):\n> ") {
 				return nil
