@@ -74,7 +74,7 @@ The docs stage also needs the current review to report documentation as `documen
 
 - After an interrupted push, the controller checks the remote ref before it retries. An unexpected remote head blocks delivery.
 - The PR adapter updates an existing PR instead of creating a duplicate. The PR number and URL persist for CI reconciliation.
-- `GREENHOUSE_GITHUB_API` can point to a local fixture; production defaults to GitHub's API. Authentication uses `GH_TOKEN` when it is set and `GREENHOUSE_GITHUB_API` is not.
+- `GREENHOUSE_GITHUB_API` can point to a local fixture; production defaults to GitHub's API. For each forge request, Greenhouse resolves authentication from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`. If none is available, the PR stage fails with `forge auth: no GitHub token; set GH_TOKEN or run gh auth login`.
 - CI requires each named check exactly once, completed successfully for the exact candidate SHA. During polling, the adapter verifies that the persisted PR number still points to that SHA.
 - Unlisted green checks do not establish readiness. Missing, duplicate, pending, failed, stale and unknown checks block CI readiness.
 - Transport failures get at most three attempts (two retries) with persisted exponential backoff. Exhaustion parks the run without dispatching a fixer.
