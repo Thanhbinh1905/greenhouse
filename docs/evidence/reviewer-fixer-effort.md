@@ -20,7 +20,11 @@ exact model match: true
 
 No credentials appeared in the captured output. Empty effort adds no native effort argument.
 
+A separate review used a binary built from this branch and a private `GREENHOUSE_HOME` under Task scratch. Greenhouse prepared reviewer model `openai/gpt-6.2-sol` with effort `medium` and launched Pi with `--model openai/gpt-6.2-sol --thinking medium`. Pi reported `gpt-6.2-sol`, so exact model identity passed. The review returned `outstanding-findings`; this run proves launch and model identity, not a clean verdict.
+
 The terminal end-to-end check also saved medium reviewer and high fixer effort, started a new run, restored both values, and displayed them on separate status lines at 56, 80, and 100 columns. Trusted repository override checks confirm both values and their sources, including that an empty effort can be persisted to restore the native default.
+
+A legacy Apply receipt replay failed before the empty-field serialization fix with `action_id reused with different input`. After the fix, the same request replayed successfully against the receipt written by the pre-effort binary.
 
 ## Verification
 

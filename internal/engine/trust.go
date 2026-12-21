@@ -305,8 +305,12 @@ func overrideContent(settings, base Settings) []byte {
 		out.WriteString(",\n  \"budget_unit\": \"rounds\"")
 	}
 	for _, name := range settingFields {
+		value := values[name]
+		if value == "" && (name == "reviewer_effort" || name == "fixer_effort") {
+			value = `""`
+		}
 		if values[name] != defaults[name] && (values[name] != "" || name == "reviewer_effort" || name == "fixer_effort") {
-			fmt.Fprintf(&out, ",\n  %q: %s", name, values[name])
+			fmt.Fprintf(&out, ",\n  %q: %s", name, value)
 		}
 	}
 	out.WriteString("\n}\n")
