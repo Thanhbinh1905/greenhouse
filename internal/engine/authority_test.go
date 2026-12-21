@@ -161,6 +161,52 @@ func TestChangedPathsIncludesDeletedAndRenamedFiles(t *testing.T) {
 	}
 }
 
+func TestCleanReviewResolvesOnlySupersededInheritedFindings(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("old candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "finding head")
+	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("new candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "change finding file")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := submitted.Head
+	finding := Finding{ID: "inherited", Head: findingHead, File: "sample.txt", Priority: "P1"}
+	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
+	r := &Run{Submitted: submitted, Candidate: candidate}
+	if !cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("complete clean review did not resolve a changed inherited finding")
+	}
+	finding.File = "other.txt"
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("clean review resolved a finding on an unchanged file")
+	}
+	finding.File = "sample.txt"
+	review.Status = "partial-review"
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("partial review resolved an inherited finding")
+	}
+	review.Status = "clean-review"
+	r.Findings = []Finding{finding}
+	r.Pipeline = &Pipeline{}
+	recordReview(r, review)
+	if len(r.Pipeline.Resolutions) != 1 || r.Pipeline.Resolutions[0].Finding != finding.ID || r.Pipeline.Resolutions[0].Kind != "clean-review" {
+		t.Fatalf("clean review did not record the inherited finding resolution: %+v", r.Pipeline.Resolutions)
+	}
+	if actionable, _ := Outstanding(r); len(actionable) != 0 {
+		t.Fatalf("cleanly reviewed inherited finding remained actionable: %+v", actionable)
+	}
+}
+
 func TestAutoRepairsFindingsWithinCombinedCap(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, root, v := authorityFixture(t, "auto", 6, repairPlan)

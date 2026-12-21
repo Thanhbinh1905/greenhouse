@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 type YoloPolicy struct {
@@ -245,8 +247,32 @@ func recordReview(r *Run, x *Execution) {
 		}
 		if repair := repairedBy(p, f); repair != "" {
 			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Repair: repair, Review: x.ID, Candidate: r.Candidate, Kind: "fixed"})
+		} else if cleanReviewSupersedes(r, x, f) {
+			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Review: x.ID, Candidate: r.Candidate, Kind: "clean-review"})
 		}
 	}
+}
+
+func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
+	if x.Status != "clean-review" || x.Result == nil || x.Result.Verdict != "clean" || len(x.Result.Uncovered) != 0 {
+		return false
+	}
+	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {
+		return false
+	}
+	if _, err := repository.Read(r.Submitted.Worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err != nil {
+		return false
+	}
+	paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
+	if err != nil {
+		return false
+	}
+	for _, path := range paths {
+		if path == finding.File {
+			return true
+		}
+	}
+	return false
 }
 
 func repairedBy(p *Pipeline, finding Finding) string {
