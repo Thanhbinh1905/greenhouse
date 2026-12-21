@@ -94,7 +94,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
                 time.sleep(0.05)
                 result = inspect()
             assert result["run"]["status"] == "clean-review", result
-            for command in ["i", "s", "ask one-pass 4", "", "", "", "", "unslop,no-comments", "", "a"]:
+            for command in ["i", "s", "ask one-pass 4", "", "", "", "", "", "", "unslop,no-comments", "", "a"]:
                 os.write(master, (command + "\n").encode())
                 prompt()
             os.write(master, b"q\n")
