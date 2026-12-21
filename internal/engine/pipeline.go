@@ -710,7 +710,7 @@ const gateFixerPrompt = "You are a fresh gate fixer, not the independent reviewe
 func admitGateRepair(r *Run, st *StageResult, actor string, selected []Finding) error {
 	p := r.Pipeline
 	settings := r.Configs[len(r.Configs)-1].Settings
-	cfg, e := trustedFixerFor(settings.FixerBackend, settings.FixerModel)
+	cfg, e := trustedFixerFor(settings.FixerBackend, settings.FixerModel, settings.FixerEffort)
 	if e != nil {
 		return e
 	}

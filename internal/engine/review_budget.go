@@ -186,7 +186,7 @@ func (s reviewSession) finalArgs(stdout []byte) ([]string, bool) {
 			}
 			args = append(args, s.args[i])
 		}
-		return append(args, "--no-tools", "--thinking", "low"), true
+		return append(args, "--no-tools"), true
 	case BackendClaude:
 		args := []string{}
 		for i := 0; i < len(s.args); i++ {
@@ -201,7 +201,7 @@ func (s reviewSession) finalArgs(stdout []byte) ([]string, bool) {
 			}
 			args = append(args, s.args[i])
 		}
-		return append(args, "--resume", s.id, "--effort", "low"), true
+		return append(args, "--resume", s.id), true
 	case BackendCodex:
 		id := ""
 		jsonLines(stdout, func(event map[string]json.RawMessage) {
@@ -220,7 +220,7 @@ func (s reviewSession) finalArgs(stdout []byte) ([]string, bool) {
 			}
 			args = append(args, s.args[i])
 		}
-		return append(args, "-c", `sandbox_mode="read-only"`, "-c", `model_reasoning_effort="low"`, id, "-"), true
+		return append(args, "-c", `sandbox_mode="read-only"`, id, "-"), true
 	}
 	return nil, false
 }

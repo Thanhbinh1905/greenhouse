@@ -47,8 +47,10 @@ type Settings struct {
 	Rules           []string         `json:"rules"`
 	ReviewerBackend string           `json:"reviewer_backend"`
 	ReviewerModel   string           `json:"reviewer_model"`
+	ReviewerEffort  string           `json:"reviewer_effort"`
 	FixerBackend    string           `json:"fixer_backend"`
 	FixerModel      string           `json:"fixer_model"`
+	FixerEffort     string           `json:"fixer_effort"`
 	ExecutorTimeout executorDuration `json:"executor_timeout,omitempty"`
 	AutoResume      string           `json:"auto_resume,omitempty"`
 }
@@ -261,7 +263,8 @@ func reviewerConfigDigest(config ReviewerConfig) string {
 		return Digest(struct {
 			Executable string `json:"executable"`
 			Model      string `json:"model"`
-		}{config.Executable, config.Model})
+			Effort     string `json:"effort,omitempty"`
+		}{config.Executable, config.Model, config.Effort})
 	}
 	return Digest(config)
 }
@@ -350,7 +353,7 @@ func load(h string) (*Store, error) {
 			for i := range run.Configs {
 				snapshot := &run.Configs[i]
 				settings := snapshot.Settings
-				if settings.ReviewerBackend == "" && settings.ReviewerModel == "" && settings.FixerBackend == "" && settings.FixerModel == "" && snapshot.LegacyDigest == "" {
+				if settings.ReviewerBackend == "" && settings.ReviewerModel == "" && settings.ReviewerEffort == "" && settings.FixerBackend == "" && settings.FixerModel == "" && settings.FixerEffort == "" && snapshot.LegacyDigest == "" {
 					snapshot.LegacyDigest = legacySnapshotDigest(*snapshot)
 				}
 				snapshot.Settings = withModelDefaults(settings, initial)
@@ -1055,14 +1058,15 @@ func handleRequest(s *Store, q Request) Response {
 				r.Status = "stale"
 			}
 			old := r.Configs[len(r.Configs)-1].Settings
-			if r.Reviewer != nil && (old.ReviewerModel != q.Settings.ReviewerModel || old.ReviewerBackend != q.Settings.ReviewerBackend) {
-				cfg, err := trustedAgent(q.Settings.ReviewerBackend, q.Settings.ReviewerModel)
+			if r.Reviewer != nil && (old.ReviewerModel != q.Settings.ReviewerModel || old.ReviewerEffort != q.Settings.ReviewerEffort || old.ReviewerBackend != q.Settings.ReviewerBackend) {
+				cfg, err := trustedAgent(q.Settings.ReviewerBackend, q.Settings.ReviewerModel, q.Settings.ReviewerEffort)
 				if err != nil && q.Settings.ReviewerBackend != BackendPi {
 					return fail(err.Error(), r)
 				}
 				if err != nil {
 					cfg = *r.Reviewer
 					cfg.Model = q.Settings.ReviewerModel
+					cfg.Effort = q.Settings.ReviewerEffort
 				}
 				r.Reviewer = &cfg
 				if r.Review != nil && r.Review.Status != "paused" {
