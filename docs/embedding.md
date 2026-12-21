@@ -24,6 +24,10 @@ Each responsibility has one owner. Greenhouse never pushes, opens a PR, writes t
 
 P0 and P1 findings with valid actions are blocking and must be resolved or explicitly accepted before the full pipeline can pass. P2 findings with valid actions are actionable but non-blocking: they remain reported, may be included in a repair round already opened for blocking findings, and do not prevent a clean or passing verdict if left unresolved. P3 findings are informational and do not block or enter repair rounds.
 
+`run.pipeline.pre_existing_findings` lists IDs of P0 and P1 findings whose file is outside the candidate's changed paths. Those findings remain in `run.findings` as context but do not block the pipeline. Changed paths include added, modified, deleted, and the old and new paths of a rename.
+
+A completed clean review resolves an inherited finding only when the reviewed candidate contains the finding's head and changes the finding's file. Partial reviews and candidates that do not meet both conditions leave the finding open.
+
 ## Blocking finding confirmation
 
 A single review can report a P0 or P1 finding that a second look would not reproduce. Greenhouse therefore confirms each P0 and P1 finding before it blocks, in every review that gates: host reviews and the full pipeline's reviews. P2 and P3 findings are not confirmed.
