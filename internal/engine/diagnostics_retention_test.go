@@ -306,27 +306,71 @@ func TestPersistDropsExpiredRetentionAfterRunArchive(t *testing.T) {
 func TestDiagnosticsCleanupResultKeepsActiveAndChangedRuns(t *testing.T) {
 	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
 	current := &Store{Runs: map[string]*Run{"run": {ID: "run", Status: "running", Attempts: []Attempt{{Execution: "new"}}}}, Retention: retentionIndex{"run": {SettledAt: old, Executions: []string{"old"}}}}
-	result := diagnosticsCleanupResult{records: retentionIndex{"run": current.Retention["run"]}, finished: []string{"run"}}
+	started := current.Retention["run"]
+	result := diagnosticsCleanupResult{records: retentionIndex{"run": started}, finished: []string{"run"}}
 	if applyDiagnosticsCleanup(current, result) {
 		t.Fatal("cleanup removed an active run's retention record")
 	}
 	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old, Attempts: []Attempt{{Execution: "new"}}}
-	if applyDiagnosticsCleanup(current, result) {
-		t.Fatal("cleanup removed a same-time run with a new execution")
+	if !applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup did not refresh a same-time run's execution record")
 	}
-	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old}
-	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: old, Executions: []string{"old", "removed"}}
-	result = diagnosticsCleanupResult{records: retentionIndex{"run": current.Retention["run"]}, finished: []string{"run"}}
-	if applyDiagnosticsCleanup(current, result) {
-		t.Fatal("cleanup removed a run whose execution set shrank")
+	if !diagnosticRetentionMatchesRun(current.Runs["run"], current.Retention["run"]) || len(current.Retention["run"].Executions) != 1 || current.Retention["run"].Executions[0] != "new" {
+		t.Fatalf("refreshed execution record = %+v", current.Retention["run"])
 	}
 	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: time.Now().UTC().Format(time.RFC3339Nano), Attempts: []Attempt{{Execution: "new"}}}
-	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: current.Runs["run"].SettledAt, Executions: []string{"new"}}
 	if applyDiagnosticsCleanup(current, result) {
 		t.Fatal("cleanup removed a changed run's retention record")
 	}
 	if current.Retention["run"].Executions[0] != "new" {
 		t.Fatal("cleanup changed the newer execution record")
+	}
+	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old}
+	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: old, Executions: []string{"old", "removed"}}
+	started = current.Retention["run"]
+	result = diagnosticsCleanupResult{records: retentionIndex{"run": started}, finished: []string{"run"}}
+	if !applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup did not refresh a shrunk run's execution record")
+	}
+	if !diagnosticRetentionMatchesRun(current.Runs["run"], current.Retention["run"]) || len(current.Retention["run"].Executions) != 0 {
+		t.Fatalf("shrunk execution record = %+v", current.Retention["run"])
+	}
+	result = diagnosticsCleanupResult{records: retentionIndex{"run": current.Retention["run"]}, finished: []string{"run"}}
+	if !applyDiagnosticsCleanup(current, result) {
+		t.Fatal("later cleanup did not remove the refreshed retention record")
+	}
+	if _, ok := current.Retention["run"]; ok {
+		t.Fatal("retention record remains after matching cleanup")
+	}
+}
+
+func TestChangedRunRefreshesRetentionExecutionsBeforeCleanup(t *testing.T) {
+	home := t.TempDir()
+	settled := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	run := &Run{ID: "run", Status: "running", SettledAt: settled, Review: &Execution{ID: "old-execution"}, Attempts: []Attempt{{Execution: "new-execution"}}}
+	store := &Store{Runs: map[string]*Run{"run": run}, Retention: retentionIndex{"run": {SettledAt: settled, Executions: []string{"old-execution"}}}}
+	result := diagnosticsCleanupResult{records: retentionIndex{"run": store.Retention["run"]}, finished: []string{"run"}}
+	if applyDiagnosticsCleanup(store, result) {
+		t.Fatal("cleanup removed the record for a changed active run")
+	}
+	rememberDiagnosticRetention(store)
+	record := store.Retention["run"]
+	if len(record.Executions) != 2 || record.Executions[0] != "new-execution" || record.Executions[1] != "old-execution" {
+		t.Fatalf("refreshed execution record = %+v", record)
+	}
+	run.Status = "complete"
+	finished, err := cleanupDiagnostics(home, store, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finished) != 1 || finished[0] != "run" {
+		t.Fatalf("cleanup did not finish the refreshed record: %v", finished)
+	}
+	if !applyDiagnosticsCleanup(store, diagnosticsCleanupResult{records: retentionIndex{"run": store.Retention["run"]}, finished: finished}) {
+		t.Fatal("cleanup did not remove the refreshed record")
+	}
+	if _, ok := store.Retention["run"]; ok {
+		t.Fatal("retention record remains after matching cleanup")
 	}
 }
 

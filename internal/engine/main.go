@@ -222,7 +222,16 @@ func applyDiagnosticsCleanup(s *Store, result diagnosticsCleanupResult) bool {
 		if !ok || !exists || started.SettledAt != current.SettledAt || !slices.Equal(started.Executions, current.Executions) {
 			continue
 		}
-		if run := s.Runs[id]; run != nil && !diagnosticRetentionMatchesRun(run, current) {
+		if run := s.Runs[id]; run != nil {
+			if diagnosticRetentionMatchesRun(run, current) {
+				delete(s.Retention, id)
+				changed = true
+				continue
+			}
+			if diagnosticRetentionSettledAtMatchesRun(run, current) {
+				replaceDiagnosticRetention(s, id, run, diagnosticsSettledAt(run))
+				changed = true
+			}
 			continue
 		}
 		delete(s.Retention, id)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,11 +26,16 @@ func rememberDiagnosticRetention(s *Store) {
 	}
 	for id, run := range s.Runs {
 		at := diagnosticsSettledAt(run)
+		record, exists := s.Retention[id]
 		if at.IsZero() {
+			if exists {
+				if settled, err := time.Parse(time.RFC3339Nano, record.SettledAt); err == nil {
+					recordDiagnosticRetention(s, id, run, settled)
+				}
+			}
 			continue
 		}
-		record, exists := s.Retention[id]
-		if exists && record.SettledAt == at.UTC().Format(time.RFC3339Nano) {
+		if exists && diagnosticRetentionMatchesRun(run, record) {
 			continue
 		}
 		if !exists && diagnosticsExpired(run, time.Now()) {
@@ -40,13 +46,29 @@ func rememberDiagnosticRetention(s *Store) {
 }
 
 func recordDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
-	var executions []string
-	for execution := range runExecutionIDs(run) {
-		if execution != "" {
-			executions = append(executions, execution)
+	ids := currentDiagnosticExecutions(run)
+	if previous, ok := s.Retention[id]; ok {
+		for _, execution := range previous.Executions {
+			ids = append(ids, execution)
 		}
 	}
-	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: executions}
+	slices.Sort(ids)
+	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: slices.Compact(ids)}
+}
+
+func replaceDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
+	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: currentDiagnosticExecutions(run)}
+}
+
+func currentDiagnosticExecutions(run *Run) []string {
+	var ids []string
+	for execution := range runExecutionIDs(run) {
+		if execution != "" {
+			ids = append(ids, execution)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func diagnosticsSettledAt(r *Run) time.Time {
@@ -80,9 +102,13 @@ func diagnosticsExpired(r *Run, now time.Time) bool {
 	return !settled.IsZero() && !now.Before(settled.Add(diagnosticRetention))
 }
 
-func diagnosticRetentionMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
+func diagnosticRetentionSettledAtMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
 	settled := diagnosticsSettledAt(r)
-	if settled.IsZero() || settled.UTC().Format(time.RFC3339Nano) != record.SettledAt {
+	return !settled.IsZero() && settled.UTC().Format(time.RFC3339Nano) == record.SettledAt
+}
+
+func diagnosticRetentionMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
+	if !diagnosticRetentionSettledAtMatchesRun(r, record) {
 		return false
 	}
 	recorded := make(map[string]bool, len(record.Executions))
@@ -155,7 +181,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 		pending := false
 		record, recorded := s.Retention[id]
 		if recorded {
-			if _, active := s.Runs[id]; active && !diagnosticRetentionMatchesRun(run, record) {
+			if _, active := s.Runs[id]; active && !diagnosticRetentionSettledAtMatchesRun(run, record) {
 				continue
 			}
 			settled, parseErr := time.Parse(time.RFC3339Nano, record.SettledAt)
