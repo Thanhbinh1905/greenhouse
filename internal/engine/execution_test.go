@@ -46,6 +46,16 @@ func TestCoverageRangesMustCoverChangedHunks(t *testing.T) {
 			t.Errorf("invalid entry should name %q, got %v", coverage[0], err)
 		}
 	}
+	for _, coverage := range [][]string{
+		{"sample.txt", "sample.txt"},
+		{"sample.txt", "sample.txt:1-5"},
+		{"sample.txt:1-5", "sample.txt:1-5"},
+	} {
+		_, err := verdictFrom(verdict(coverage), x)
+		if err == nil || (!strings.Contains(err.Error(), coverage[0]) && !strings.Contains(err.Error(), coverage[len(coverage)-1])) {
+			t.Errorf("duplicate entry should be rejected and name an entry, coverage=%v err=%v", coverage, err)
+		}
+	}
 
 	disjoint := *x
 	disjoint.Uncovered = nil
