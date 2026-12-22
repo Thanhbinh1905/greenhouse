@@ -122,20 +122,22 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 		responses  []string
 		wantStatus string
 		wantReason string
+		rerun      bool
 	}{
 		{
 			name: "running optional check outlives idle limit",
 			responses: []string{
-				`{"total_count":1,"check_runs":[{"name":"race","status":"in_progress","head_sha":"HEAD"}]}`,
+				`{"total_count":1,"check_runs":[{"name":"race","status":"waiting","head_sha":"HEAD"}]}`,
 				`{"total_count":2,"check_runs":[{"name":"race","status":"completed","conclusion":"success","head_sha":"HEAD"},{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
 			},
 			wantStatus: "passed",
 		},
 		{
 			name:       "idle names missing required check",
-			responses:  []string{`{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"failure","head_sha":"HEAD"}]}`},
+			responses:  []string{`{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"failure","head_sha":"HEAD"}]}`, `{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`},
 			wantStatus: "needs-decision",
-			wantReason: "no check is running and required check test has not appeared for 10 minutes",
+			wantReason: "no check is running and required check test has not appeared for 1 minute",
+			rerun:      true,
 		},
 		{
 			name: "state change resets idle limit",
@@ -153,9 +155,10 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 		},
 		{
 			name:       "total names running check",
-			responses:  []string{`{"total_count":1,"check_runs":[{"name":"race","status":"in_progress","head_sha":"HEAD"}]}`},
+			responses:  []string{`{"total_count":1,"check_runs":[{"name":"race","status":"in_progress","head_sha":"HEAD"}]}`, `{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`},
 			wantStatus: "needs-decision",
-			wantReason: "CI still running after 60 minutes: race",
+			wantReason: "CI still running after 1 minute: race",
+			rerun:      true,
 		},
 		{
 			name: "incomplete pages do not count as idle",
@@ -182,6 +185,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 				t.Fatal(err)
 			}
 			var calls atomic.Int32
+			var rerunning atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/repos/acme/garden/pulls/8" {
@@ -190,6 +194,13 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 				}
 				if strings.HasSuffix(r.URL.Path, "/check-runs") {
 					i := int(calls.Add(1)) - 1
+					if tc.rerun {
+						if rerunning.Load() {
+							i = 1
+						} else {
+							i = 0
+						}
+					}
 					if tc.name == "running optional check outlives idle limit" && i == 0 || tc.name == "state change resets idle limit" && i == 1 {
 						time.Sleep(150 * time.Millisecond)
 					}
@@ -215,11 +226,11 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 			ctx = context.WithValue(ctx, checkProgressKey{}, func(checks []forge.CheckState) {
 				observed = append(observed, checks)
 			})
-			ci, _, _ := runDeliveryStage(ctx, &p, "ci", id.Head)
+			ci, _, _ := runDeliveryStage(ctx, p, "ci", id.Head)
 			if ci.Status != tc.wantStatus || tc.wantReason != "" && ci.Reason != tc.wantReason {
 				t.Fatalf("CI stage = %q %q, want %q %q (calls=%d)", ci.Status, ci.Reason, tc.wantStatus, tc.wantReason, calls.Load())
 			}
-			if tc.name == "running optional check outlives idle limit" && (calls.Load() < 2 || len(ci.Checks) != 1 || ci.Checks[0].Name != "test" || len(observed) < 2 || observed[0][0].Name != "race" || observed[0][0].Status != "in_progress") {
+			if tc.name == "running optional check outlives idle limit" && (calls.Load() < 2 || len(ci.Checks) != 1 || ci.Checks[0].Name != "test" || len(observed) < 2 || observed[0][0].Name != "test" || observed[0][0].Status != "missing") {
 				t.Fatalf("running check did not stay under observation until test appeared or leaked into required checks: calls=%d checks=%v progress=%v", calls.Load(), ci.Checks, observed)
 			}
 			if tc.name == "state change resets idle limit" && calls.Load() < 3 {
@@ -227,6 +238,17 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 			}
 			if tc.name == "incomplete pages do not count as idle" && calls.Load() < 2 {
 				t.Fatalf("incomplete page response incorrectly ended CI polling: calls=%d", calls.Load())
+			}
+			if tc.rerun {
+				if !ciRetryReason(ci.Reason) {
+					t.Fatalf("CI stop reason is not retryable: %q", ci.Reason)
+				}
+				rerunning.Store(true)
+				ctx = withCILimits(context.Background(), idle, total, time.Millisecond)
+				ci, _, _ = runDeliveryStage(ctx, p, "ci", id.Head)
+				if ci.Status != "passed" || calls.Load() < 2 {
+					t.Fatalf("rerun did not poll green check: stage=%+v calls=%d", ci, calls.Load())
+				}
 			}
 		})
 	}

@@ -657,6 +657,53 @@ func repairBlocker(r *Run, stage string) string {
 	return ""
 }
 
+const (
+	ciIdleReasonPrefix  = "no check is running and required check "
+	ciTotalReasonPrefix = "CI still running after "
+)
+
+var ciRetryPrefixes = []string{
+	"CI checks did not become ready",
+	"missing required check:",
+	ciIdleReasonPrefix,
+	ciTotalReasonPrefix,
+}
+
+func ciRetryReason(reason string) bool {
+	for _, prefix := range ciRetryPrefixes {
+		if strings.HasPrefix(reason, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func ciMinutes(d time.Duration) string {
+	minutes := int((d + time.Minute - 1) / time.Minute)
+	unit := "minutes"
+	if minutes == 1 {
+		unit = "minute"
+	}
+	return fmt.Sprintf("%d %s", minutes, unit)
+}
+
+func ciLimitReason(started time.Time, limits ciLimits, running, required []string, reason string) (string, bool) {
+	if time.Since(started) < limits.total {
+		return "", false
+	}
+	if len(running) == 0 {
+		names := strings.TrimPrefix(reason, "missing required check: ")
+		if names == reason {
+			names = strings.TrimPrefix(reason, "checks pending: ")
+		}
+		if names == reason || names == "" {
+			names = strings.Join(required, ", ")
+		}
+		return fmt.Sprintf("%s%s: %s", ciTotalReasonPrefix, ciMinutes(limits.total), names), true
+	}
+	return fmt.Sprintf("%s%s: %s", ciTotalReasonPrefix, ciMinutes(limits.total), strings.Join(running, ", ")), true
+}
+
 func deliveryRetry(st *StageResult) (retry, exhausted bool) {
 	transportFailure := strings.HasPrefix(st.Reason, "push failed:") || strings.HasPrefix(st.Reason, "remote ref probe failed:") || strings.HasPrefix(st.Reason, "pull request reconciliation failed:") || strings.HasPrefix(st.Reason, "check inspection failed:")
 	if !transportFailure || st.Status != "failed" && st.Status != "needs-decision" {
@@ -677,7 +724,7 @@ func advancePipeline(s *Store, r *Run) *Step {
 			r.RuleSnapshots = append(r.RuleSnapshots, resolveRules(r))
 		}
 		in := stageInputs(r, st.Name)
-		retryCI := st.Name == "ci" && st.Status == "needs-decision" && (strings.HasPrefix(st.Reason, "CI checks did not become ready") || strings.HasPrefix(st.Reason, "missing required check:"))
+		retryCI := st.Name == "ci" && st.Status == "needs-decision" && ciRetryReason(st.Reason)
 		retryDelivery, deliveryExhausted := deliveryRetry(st)
 		if st.Inputs == in && deliveryExhausted {
 			park(r, st, "needs-decision", st.Reason+"; transport retry limit exhausted; no fixer dispatched")
@@ -1354,6 +1401,13 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 		}
 		ctx = forge.WithCheckObserver(ctx, func(checks []forge.CheckState) {
 			out.Checks = checks
+			if notify, ok := ctx.Value(checkProgressKey{}).(func([]forge.CheckState)); ok {
+				notify(checks)
+			}
+			b, _ := json.Marshal(checks)
+			if log, ok := ctx.Value(stageLogKey{}).(func([]byte)); ok {
+				log(append(b, '\n'))
+			}
 		})
 		limits := ciLimits{idle: 10 * time.Minute, total: 60 * time.Minute, poll: 5 * time.Second}
 		if injected, ok := ctx.Value(ciLimitsKey{}).(ciLimits); ok {
@@ -1383,23 +1437,12 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 			}
 			running = progress.Running
 			known = progress.Known
-			if notify, ok := progressCtx.Value(checkProgressKey{}).(func([]forge.CheckState)); ok {
-				notify(progress.Checks)
-			}
-			b, _ := json.Marshal(progress.Checks)
-			if log, ok := progressCtx.Value(stageLogKey{}).(func([]byte)); ok {
-				log(append(b, '\n'))
-			}
 		})
 		for {
 			passed, reason, err := client.Checks(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, candidate, pr.Number, p.Plan.RequiredChecks)
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) && time.Since(started) >= limits.total {
-					names := strings.Join(running, ", ")
-					if names == "" {
-						names = strings.Join(p.Plan.RequiredChecks, ", ")
-					}
-					out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+				if reason, expired := ciLimitReason(started, limits, running, p.Plan.RequiredChecks, ""); errors.Is(err, context.DeadlineExceeded) && expired {
+					out.Status, out.Reason = "needs-decision", reason
 					return out, candidate, ""
 				}
 				out.Status, out.Reason = "failed", "check inspection failed: "+err.Error()
@@ -1419,27 +1462,17 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 				}
 				return out, candidate, ""
 			}
-			if time.Since(started) >= limits.total {
-				names := strings.Join(running, ", ")
-				if names == "" {
-					names = strings.TrimPrefix(reason, "missing required check: ")
-					if names == reason {
-						names = strings.TrimPrefix(reason, "checks pending: ")
-					}
-					if names == reason || names == "" {
-						names = strings.Join(p.Plan.RequiredChecks, ", ")
-					}
-				}
-				out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+			if timeoutReason, expired := ciLimitReason(started, limits, running, p.Plan.RequiredChecks, reason); expired {
+				out.Status, out.Reason = "needs-decision", timeoutReason
 				return out, candidate, ""
 			}
 			idleElapsed := time.Since(lastProgress)
 			if known && len(running) == 0 && idleElapsed >= limits.idle {
 				missing := strings.TrimPrefix(reason, "missing required check: ")
 				if missing != reason {
-					out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not appeared for 10 minutes", missing)
+					out.Status, out.Reason = "needs-decision", fmt.Sprintf("%s%s has not appeared for %s", ciIdleReasonPrefix, missing, ciMinutes(limits.idle))
 				} else {
-					out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not become ready for 10 minutes", strings.Join(p.Plan.RequiredChecks, ", "))
+					out.Status, out.Reason = "needs-decision", fmt.Sprintf("%s%s has not become ready for %s", ciIdleReasonPrefix, strings.Join(p.Plan.RequiredChecks, ", "), ciMinutes(limits.idle))
 				}
 				return out, candidate, ""
 			}
@@ -1459,12 +1492,8 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 			select {
 			case <-ctx.Done():
 				poll.Stop()
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) && time.Since(started) >= limits.total {
-					names := strings.Join(running, ", ")
-					if names == "" {
-						names = strings.Join(p.Plan.RequiredChecks, ", ")
-					}
-					out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+				if reason, expired := ciLimitReason(started, limits, running, p.Plan.RequiredChecks, ""); errors.Is(ctx.Err(), context.DeadlineExceeded) && expired {
+					out.Status, out.Reason = "needs-decision", reason
 					return out, candidate, ""
 				}
 				out.Status, out.Reason = "cancelled", "CI polling cancelled"

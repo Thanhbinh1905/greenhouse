@@ -204,7 +204,7 @@ func (g GitHubForge) Checks(ctx context.Context, owner, repo, head string, pullN
 		}
 		state := CheckState{Name: check.Name, Status: check.Status, Conclusion: check.Conclusion, Head: check.HeadSHA}
 		progressStates = append(progressStates, state)
-		if check.Status == "queued" || check.Status == "in_progress" {
+		if check.Status != "completed" {
 			progress.Running = append(progress.Running, check.Name)
 		}
 	}
