@@ -102,7 +102,7 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 }
 
 func TestSuccessorPipelineReusesItsEarlierOpenPullRequest(t *testing.T) {
-	for _, mode := range []string{"reuse", "foreign-head", "merged", "third-run", "github-error", "crash-before-pr"} {
+	for _, mode := range []string{"reuse", "foreign-head", "merged", "third-run", "github-error", "crash-before-pr", "pr-failed-third-run", "closed-between-push-and-pr"} {
 		t.Run(mode, func(t *testing.T) { successorPullRequestScenario(t, mode) })
 	}
 }
@@ -118,21 +118,33 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 	var creates, updates atomic.Int32
 	inspectionFailures := 0
 	failedUpdate := false
+	listCalls := 0
+	failedPRUpdates := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodGet:
+			listCalls++
 			if mode == "github-error" && creates.Load() == 1 && inspectionFailures == 0 {
 				inspectionFailures++
 				http.Error(w, "temporary forge error", http.StatusServiceUnavailable)
 				return
 			}
+			if mode == "closed-between-push-and-pr" && listCalls == 3 && len(prs) > 0 {
+				prs[0].state = "closed"
+			}
 			open := make([]map[string]any, 0, len(prs))
 			for _, pr := range prs {
 				if pr.state == "open" && pr.branch == strings.TrimPrefix(r.URL.Query().Get("head"), "acme:") {
-					open = append(open, map[string]any{"number": pr.number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", pr.number), "title": pr.title, "body": pr.body, "base": map[string]string{"ref": "main"}, "head": map[string]string{"sha": pr.head}})
+					output, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/"+pr.branch).Output()
+					if err != nil {
+						t.Errorf("read PR head: %v", err)
+						continue
+					}
+					head := strings.TrimSpace(string(output))
+					open = append(open, map[string]any{"number": pr.number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", pr.number), "title": pr.title, "body": pr.body, "base": map[string]string{"ref": "main"}, "head": map[string]string{"sha": head}})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(open)
@@ -163,6 +175,11 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 			number, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/acme/garden/pulls/"))
 			for i := range prs {
 				if prs[i].number == number {
+					if mode == "pr-failed-third-run" && failedPRUpdates < 3 {
+						failedPRUpdates++
+						http.Error(w, "temporary forge error", http.StatusServiceUnavailable)
+						return
+					}
 					prs[i].title, prs[i].body = request.Title, request.Body
 					head, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/"+prs[i].branch).Output()
 					if err != nil {
@@ -255,7 +272,13 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		t.Fatal(started)
 	}
 	done := waitPipeline(t, bin, repo, home)
-	assertDeliveryReady(t, done)
+	if mode == "pr-failed-third-run" {
+		if runOf(t, done)["status"] != "needs-decision" || stageOf(t, done, "push")["status"] != "passed" || stageOf(t, done, "pr")["status"] != "needs-decision" {
+			t.Fatalf("second run did not stop after its pushed PR update failed: updates=%d failed_updates=%d run=%v", updates.Load(), failedPRUpdates, runOf(t, done))
+		}
+	} else {
+		assertDeliveryReady(t, done)
+	}
 	secondPR := stageOf(t, done, "pr")
 	secondHead := runOf(t, done)["candidate"].(string)
 	mu.Lock()
@@ -272,7 +295,7 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		updatedTitle, updatedBody = prs[len(prs)-1].title, prs[len(prs)-1].body
 	}
 	mu.Unlock()
-	if mode == "third-run" {
+	if mode == "third-run" || mode == "pr-failed-third-run" {
 		if err := os.WriteFile(filepath.Join(repo, "third.txt"), []byte("third update\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -291,8 +314,23 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		thirdDone := waitPipeline(t, bin, repo, home)
 		assertDeliveryReady(t, thirdDone)
 		thirdPR := stageOf(t, thirdDone, "pr")
-		if creates.Load() != 1 || updates.Load() != 2 || thirdPR["url"] != firstPR["url"] {
-			t.Fatalf("third run did not reuse original PR: creates=%d updates=%d pr=%v", creates.Load(), updates.Load(), thirdPR)
+		wantUpdates := int32(2)
+		if mode == "pr-failed-third-run" {
+			wantUpdates = 1
+		}
+		mu.Lock()
+		openAfterThree := 0
+		for _, pr := range prs {
+			if pr.state == "open" {
+				openAfterThree++
+			}
+		}
+		mu.Unlock()
+		if creates.Load() != 1 || updates.Load() != wantUpdates || openAfterThree != 1 || thirdPR["url"] != firstPR["url"] {
+			t.Fatalf("third run did not reuse original PR: creates=%d updates=%d open=%d pr=%v", creates.Load(), updates.Load(), openAfterThree, thirdPR)
+		}
+		if mode == "pr-failed-third-run" {
+			t.Logf("after three runs: open PRs=%d, URL=%s", openAfterThree, thirdPR["url"])
 		}
 		return
 	}
@@ -311,11 +349,17 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 			t.Fatalf("unsafe prior PR was not left alone with a reason: creates=%d updates=%d first=%v second=%v body=%q", creates.Load(), updates.Load(), firstPR, secondPR, updatedBody)
 		}
 		wantOpen := 2
-		if mode == "merged" {
+		if mode == "merged" || mode == "closed-between-push-and-pr" {
 			wantOpen = 1
 		}
 		if openCount != wantOpen {
 			t.Fatalf("open PR count=%d, want %d after %s", openCount, wantOpen, mode)
+		}
+		if mode == "closed-between-push-and-pr" {
+			ownBranch := strings.TrimPrefix(runOf(t, done)["pipeline"].(map[string]any)["ref"].(string), "refs/heads/")
+			if secondPR["url"] == firstPR["url"] || prs[len(prs)-1].branch != ownBranch || prs[len(prs)-1].head != secondHead {
+				t.Fatalf("replacement PR did not use this run's pushed branch: first=%v replacement=%v own_branch=%s", firstPR, secondPR, ownBranch)
+			}
 		}
 	}
 }
