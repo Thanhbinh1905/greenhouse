@@ -60,6 +60,20 @@ func reply(c net.Conn, q Request, v Response) {
 	_ = json.NewEncoder(progressDeadlineConn{Conn: c, timeout: 5 * time.Second}).Encode(v)
 }
 
+func replyAsync(c net.Conn, q Request, v Response, slots chan struct{}, workers *sync.WaitGroup) {
+	select {
+	case slots <- struct{}{}:
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() { <-slots }()
+			reply(c, q, v)
+		}()
+	default:
+		_ = c.Close()
+	}
+}
+
 func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan net.Conn, pending chan net.Conn, save func() error) error {
 	var snapshot *Store
 	done := make(chan error, 1)
@@ -71,6 +85,7 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 	var workers sync.WaitGroup
 	decoders := make(chan struct{}, 64)
 	waiting := make(chan struct{}, 64)
+	replies := make(chan struct{}, 64)
 	decoded := make(chan struct {
 		conn    net.Conn
 		request Request
@@ -108,7 +123,7 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 			select {
 			case decoders <- struct{}{}:
 			default:
-				reply(c, Request{}, Response{Outcome: "refused", Error: "storage commit is busy; retry the same `greenhouse axi` command"})
+				replyAsync(c, Request{}, Response{Outcome: "refused", Error: "storage commit is busy; retry the same `greenhouse axi` command"}, replies, &workers)
 				continue
 			}
 			workers.Add(1)
@@ -139,19 +154,19 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 		case request := <-decoded:
 			c, q, err, arrived := request.conn, request.request, request.err, request.arrived
 			if err != nil {
-				reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
+				replyAsync(c, q, Response{Outcome: "refused", Error: requestReadError(err)}, replies, &workers)
 			} else if q.Op == "inspect" || q.Op == "transcript" {
 				if snapshot == nil {
 					snapshot, err = readSnapshot()
 					if err != nil {
-						reply(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()})
+						replyAsync(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()}, replies, &workers)
 						continue
 					}
 				}
 				v := handle(snapshot, q)
 				go reply(c, q, v)
 			} else if len(pending) == cap(pending) && q.Op != "watch" && q.Op != "models" && q.Op != "logs" {
-				reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"})
+				replyAsync(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"}, replies, &workers)
 			} else {
 				if len(pending) == cap(pending) {
 					select {
@@ -168,7 +183,7 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 							queueAfterCommit(c, q, arrived, pending)
 						}()
 					default:
-						reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same `greenhouse axi` command"})
+						replyAsync(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same `greenhouse axi` command"}, replies, &workers)
 					}
 				} else {
 					data, _ := json.Marshal(q)
