@@ -38,7 +38,7 @@ func TestCancellingCIWhileForgeCheckIsPendingSettlesAfterDeliveryReturns(t *test
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/repos/acme/garden/pulls/8" {
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"number":8,"head":{"sha":%q}}`, candidate)))
+			_, _ = fmt.Fprintf(w, `{"number":8,"head":{"sha":%q}}`, candidate)
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/check-runs") {
@@ -47,7 +47,7 @@ func TestCancellingCIWhileForgeCheckIsPendingSettlesAfterDeliveryReturns(t *test
 			default:
 				close(pending)
 			}
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"total_count":1,"check_runs":[{"name":"required","status":"in_progress","head_sha":%q}]}`, candidate)))
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"check_runs":[{"name":"required","status":"in_progress","head_sha":%q}]}`, candidate)
 			return
 		}
 		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
