@@ -1832,7 +1832,7 @@ func Daemon(h string) (retErr error) {
 			}
 			c = conn
 		}
-		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err := c.SetReadDeadline(time.Now().Add(requestReadTimeout)); err != nil {
 			_ = c.Close() // A connection with no read timeout cannot be serviced safely.
 			continue
 		}
@@ -1870,7 +1870,7 @@ func Daemon(h string) (retErr error) {
 				continue
 			}
 		} else if e != nil {
-			v = Response{Version: 1, Outcome: "refused", Error: "invalid request: " + e.Error()}
+			v = Response{Version: 1, Outcome: "refused", Error: requestReadError(e)}
 		} else if q.Op == "inspect" || q.Op == "transcript" || q.Op == "models" {
 			v = handle(s, q)
 		} else {

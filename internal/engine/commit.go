@@ -8,15 +8,24 @@ import (
 	"time"
 )
 
+const requestReadTimeout = 5 * time.Second
+
 func decodeRequest(c net.Conn) (Request, error) {
 	var q Request
-	if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := c.SetReadDeadline(time.Now().Add(requestReadTimeout)); err != nil {
 		return q, err
 	}
 	dec := json.NewDecoder(io.LimitReader(c, 65536))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(&q)
 	return q, err
+}
+
+func requestReadError(err error) string {
+	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		return "request timed out; run `greenhouse axi inspect` to check state"
+	}
+	return "invalid request: " + err.Error()
 }
 
 type progressDeadlineConn struct {
@@ -55,6 +64,8 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 	done := make(chan error, 1)
 	stopped := make(chan struct{})
 	defer close(stopped)
+	decoders := make(chan struct{}, 64)
+	waiting := make(chan struct{}, 64)
 	decoded := make(chan struct {
 		conn    net.Conn
 		request Request
@@ -71,7 +82,14 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 				connections = nil
 				continue
 			}
+			select {
+			case decoders <- struct{}{}:
+			default:
+				go reply(c, Request{}, Response{Outcome: "refused", Error: "storage commit is busy; retry the same `greenhouse axi` command"})
+				continue
+			}
 			go func() {
+				defer func() { <-decoders }()
 				arrived := time.Now()
 				q, err := decodeRequest(c)
 				select {
@@ -82,35 +100,59 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 					arrived time.Time
 				}{c, q, err, arrived}:
 				case <-stopped:
-					_ = c.Close()
+					if err != nil {
+						go reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
+						return
+					}
+					queueAfterCommit(c, q, arrived, pending)
 				}
 			}()
 		case request := <-decoded:
 			c, q, err, arrived := request.conn, request.request, request.err, request.arrived
 			if err != nil {
-				reply(c, q, Response{Outcome: "refused", Error: "invalid request: " + err.Error()})
+				go reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
 			} else if q.Op == "inspect" || q.Op == "transcript" {
 				if snapshot == nil {
 					snapshot, err = readSnapshot()
 					if err != nil {
-						reply(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()})
+						go reply(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()})
 						continue
 					}
 				}
 				v := handle(snapshot, q)
 				go reply(c, q, v)
 			} else if len(pending) == cap(pending) && q.Op != "watch" && q.Op != "models" && q.Op != "logs" {
-				reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"})
+				go reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"})
 			} else {
-				data, _ := json.Marshal(q)
-				queued := &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived}
 				if len(pending) == cap(pending) {
-					go func() { pending <- queued }()
+					select {
+					case waiting <- struct{}{}:
+						go func() {
+							defer func() { <-waiting }()
+							<-stopped
+							queueAfterCommit(c, q, arrived, pending)
+						}()
+					default:
+						go reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same `greenhouse axi` command"})
+					}
 				} else {
-					pending <- queued
+					data, _ := json.Marshal(q)
+					pending <- &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived}
 				}
 			}
 		}
+	}
+}
+
+func queueAfterCommit(c net.Conn, q Request, arrived time.Time, pending chan<- net.Conn) {
+	data, _ := json.Marshal(q)
+	queued := &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case pending <- queued:
+	case <-timer.C:
+		reply(c, q, Response{Outcome: "error", Error: "request was not processed; run `greenhouse axi inspect` to check state"})
 	}
 }
 

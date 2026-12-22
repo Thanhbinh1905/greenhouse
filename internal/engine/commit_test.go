@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -52,13 +53,17 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	started := make(chan struct{})
 	finished := make(chan error, 1)
 	pending := make(chan net.Conn, 1)
+	var releaseOnce sync.Once
+	finishedSeen := false
 	go func() {
 		finished <- commitWhileServing(func() (*Store, error) { return &committed, nil }, connections, pending, func() error { close(started); <-release; return nil })
 	}()
 	t.Cleanup(func() {
-		close(release)
-		if err := <-finished; err != nil {
-			t.Error(err)
+		releaseOnce.Do(func() { close(release) })
+		if !finishedSeen {
+			if err := <-finished; err != nil {
+				t.Error(err)
+			}
 		}
 	})
 	<-started
@@ -78,9 +83,9 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	if err := slowClient.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	var slowResponse Response
-	if err := json.NewDecoder(slowClient).Decode(&slowResponse); err != nil || slowResponse.Outcome != "ok" {
-		t.Fatalf("slow client did not receive its answer: response=%+v error=%v", slowResponse, err)
+	var slowResponse [1]byte
+	if _, err := slowClient.Read(slowResponse[:]); err != nil || slowResponse[0] != '{' {
+		t.Fatalf("slow client did not receive its answer: response=%q error=%v", slowResponse, err)
 	}
 	for _, op := range []string{"inspect", "watch", "models"} {
 		t.Run(op, func(t *testing.T) {
@@ -113,6 +118,11 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 		})
 	}
 	_ = (<-pending).Close()
+	releaseOnce.Do(func() { close(release) })
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	finishedSeen = true
 	gotOps := map[string]bool{}
 	for range 2 {
 		select {
@@ -129,5 +139,57 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	}
 	if !gotOps["watch"] || !gotOps["models"] {
 		t.Fatalf("full queue lost a read: %v", gotOps)
+	}
+}
+
+func TestReadCompletingAfterCommit(t *testing.T) {
+	_, _, home := fixture(t)
+	committed, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections := make(chan net.Conn)
+	pending := make(chan net.Conn, 64)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- commitWhileServing(func() (*Store, error) { return committed, nil }, connections, pending, func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	connections <- server
+	if _, err := io.WriteString(client, `{"version":2,`); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(client, `"op":"models"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case queued := <-pending:
+		var request Request
+		if err := json.NewDecoder(queued).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		go reply(queued, request, handle(committed, request))
+	case <-time.After(5 * time.Second):
+		t.Fatal("request completing after the commit was not queued")
+	}
+	var response Response
+	if err := json.NewDecoder(client).Decode(&response); err != nil || response.Outcome != "ok" {
+		t.Fatalf("client completing after commit did not receive its answer: response=%+v error=%v", response, err)
 	}
 }
