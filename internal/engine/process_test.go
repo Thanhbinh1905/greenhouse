@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,12 +13,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]string, []byte) bool) error {
+func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]string, []byte) bool) (retErr error) {
 	pidfd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
 		return fmt.Errorf("open pidfd for process %d: %w", pid, err)
 	}
-	defer unix.Close(pidfd)
+	defer func() { retErr = errors.Join(retErr, unix.Close(pidfd)) }()
 	proc := filepath.Join("/proc", fmt.Sprint(pid))
 	args, err := os.ReadFile(filepath.Join(proc, "cmdline"))
 	if err != nil {
