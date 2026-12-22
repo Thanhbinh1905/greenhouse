@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,18 @@ import (
 )
 
 const pngBytes = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\xff\xfe\x90\x81"
+
+func pipelineStageSummary(t *testing.T, result map[string]any) string {
+	t.Helper()
+	pipeline := runOf(t, result)["pipeline"].(map[string]any)
+	stages := pipeline["stages"].([]any)
+	var summaries []string
+	for _, raw := range stages {
+		stage := raw.(map[string]any)
+		summaries = append(summaries, fmt.Sprint(stage["name"], "=", stage["status"], ": ", stage["reason"]))
+	}
+	return strings.Join(summaries, "; ")
+}
 
 func TestReviewSkipsOnlyWhatItCannotRead(t *testing.T) {
 	t.Parallel()
@@ -133,7 +146,7 @@ func TestPipelineContinuesPastSkippedFilesAndListsThemInThePR(t *testing.T) {
 				return
 			}
 			if outcome := runOf(t, done)["pipeline"].(map[string]any)["outcome"]; outcome != "partial-review" {
-				t.Fatalf("outcome = %v, want partial-review: %v", outcome, runOf(t, done)["status"])
+				t.Fatalf("outcome = %v, want partial-review; run status = %v; stages: %s", outcome, runOf(t, done)["status"], pipelineStageSummary(t, done))
 			}
 			if !strings.Contains(body, "**Partial review.**") || !strings.Contains(body, c.reason+"\n") {
 				t.Fatalf("PR body does not list the skipped file:\n%s", body)
