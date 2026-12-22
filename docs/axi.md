@@ -37,6 +37,10 @@ New runs include `run.started_at` and `run.stage_started_at`, using RFC 3339 tim
 
 `logs` reads the redacted output of one stage, such as `test`. It takes `step`, and optionally `full`, `offset`, `follow` and `wait_ms`. A follow request waits for new output while the step is active. See [read output through Greenhouse](worker-contract-v1.md#read-output-through-greenhouse) for the steps, limits and response fields.
 
+## Response limit
+
+A request waits up to 2 minutes for the daemon's answer, plus its `wait_ms`. After that, or if the daemon closes the connection first, the error says that the result is unknown: the daemon may still complete the request. Run `greenhouse axi inspect` before sending anything else.
+
 ## Mutations
 
 Copy `run_id`, `input_id`, `gate_id` and `token` from a response into each mutation. Send `token` as `expected`. See [the worker contract](worker-contract-v1.md) for complete request examples.
