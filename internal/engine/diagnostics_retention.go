@@ -191,6 +191,16 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 		} else if !diagnosticsExpired(run, now) {
 			continue
 		}
+		if _, live := s.Runs[id]; live {
+			matches, stateErr := cleanupStateMatches(home, s, id)
+			if stateErr != nil {
+				errs = append(errs, stateErr)
+				continue
+			}
+			if !matches {
+				continue
+			}
+		}
 		transcriptLock.Lock()
 		if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
 			errs = append(errs, err)
@@ -263,6 +273,32 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 		}
 	}
 	return finished, errors.Join(errs...)
+}
+
+func cleanupStateMatches(home string, snapshot *Store, id string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(home, "state.json")); os.IsNotExist(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	current, err := load(home)
+	if err != nil {
+		return false, err
+	}
+	startedRecord, startedRecorded := snapshot.Retention[id]
+	currentRecord, currentRecorded := current.Retention[id]
+	if startedRecorded != currentRecorded || startedRecorded && (startedRecord.SettledAt != currentRecord.SettledAt || !slices.Equal(startedRecord.Executions, currentRecord.Executions)) {
+		return false, nil
+	}
+	startedRun, startedPresent := snapshot.Runs[id]
+	currentRun, currentPresent := current.Runs[id]
+	if startedPresent != currentPresent {
+		return false, nil
+	}
+	if startedPresent && (!diagnosticsSettledAt(startedRun).Equal(diagnosticsSettledAt(currentRun)) || !slices.Equal(currentDiagnosticExecutions(startedRun), currentDiagnosticExecutions(currentRun))) {
+		return false, nil
+	}
+	return true, nil
 }
 
 func runExecutionIDs(r *Run) map[string]bool {
