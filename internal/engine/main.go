@@ -1024,6 +1024,15 @@ func handleRequest(s *Store, q Request) Response {
 		if q.Op == "validate" && !localOnlyPipeline(r.Pipeline) {
 			return fail("host local validation requires a trusted local-only pipeline plan", r)
 		}
+		if q.Op == "pipeline" && r.Pipeline.Status == "needs-decision" {
+			for i := range r.Pipeline.Stages {
+				st := &r.Pipeline.Stages[i]
+				if st.Name == r.Pipeline.Failed && (st.Name == "push" || st.Name == "pr" || st.Name == "ci") && strings.Contains(st.Reason, "transport retry limit exhausted") {
+					st.Runs, st.Status, st.Inputs = 0, "stale", ""
+					break
+				}
+			}
+		}
 		if err := admitPipeline(s, r); err != nil {
 			return refusalResponse(view(s, r), err)
 		}

@@ -260,10 +260,7 @@ func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
 	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {
 		return false
 	}
-	if _, err := repository.Read(r.Submitted.Worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err != nil {
-		return false
-	}
-	paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
+	paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: findingSourceHead(r.Submitted.Worktree, finding.Head), Candidate: findingSourceHead(r.Submitted.Worktree, r.Candidate)})
 	if err != nil {
 		return false
 	}
@@ -273,6 +270,18 @@ func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
 		}
 	}
 	return false
+}
+
+func findingSourceHead(worktree, head string) string {
+	parents, err := repository.Read(worktree, "rev-list", "--parents", "-n", "1", head)
+	if err != nil {
+		return head
+	}
+	fields := strings.Fields(string(parents))
+	if len(fields) > 2 {
+		return fields[1]
+	}
+	return head
 }
 
 func repairedBy(p *Pipeline, finding Finding) string {

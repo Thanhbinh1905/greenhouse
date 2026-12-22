@@ -465,7 +465,7 @@ func TestFullPipelineTransportExhaustionDoesNotDispatchFixer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodGet {
 			requests++
-			_, _ = w.Write([]byte(`[]`))
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		if r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodPost {
@@ -496,6 +496,106 @@ func TestFullPipelineTransportExhaustionDoesNotDispatchFixer(t *testing.T) {
 	}
 	if countLines(t, filepath.Join(filepath.Dir(home), "fix-invocations"))["ci"] != 0 || p["repair_used"] != float64(0) {
 		t.Fatalf("transport error dispatched a fixer: %v", p)
+	}
+}
+
+func TestFullPipelineExplicitlyRetriesExhaustedPRStage(t *testing.T) {
+	t.Parallel()
+	var bare string
+	var postCalls, getCalls int
+	var prHead string
+	var storedPR map[string]any
+	outage := atomic.Bool{}
+	outage.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodGet:
+			getCalls++
+			if outage.Load() && getCalls > 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if storedPR == nil {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{storedPR})
+		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodPost:
+			postCalls++
+			var req struct {
+				Head  string `json:"head"`
+				Title string `json:"title"`
+				Body  string `json:"body"`
+				Base  string `json:"base"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			head, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/"+strings.TrimPrefix(req.Head, "acme:")).Output()
+			if err != nil {
+				t.Errorf("read pushed head: %v", err)
+				return
+			}
+			prHead = strings.TrimSpace(string(head))
+			storedPR = map[string]any{"number": 12, "html_url": "https://example.invalid/acme/garden/pull/12", "title": req.Title, "body": req.Body, "base": map[string]string{"ref": req.Base}, "head": map[string]string{"sha": prHead}}
+			if outage.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(storedPR)
+		case strings.HasSuffix(r.URL.Path, "/pulls/12") && r.Method == http.MethodPatch:
+			var update map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+				t.Error(err)
+				return
+			}
+			storedPR["title"], storedPR["body"], storedPR["base"] = update["title"], update["body"], map[string]string{"ref": update["base"]}
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "html_url": "https://example.invalid/acme/garden/pull/12", "head": map[string]string{"sha": prHead}})
+		case strings.HasSuffix(r.URL.Path, "/pulls/12") && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": 12, "head": map[string]string{"sha": prHead}})
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			sha := strings.Split(r.URL.Path, "/")
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []map[string]string{{"name": "fixture-ci", "status": "completed", "conclusion": "success", "head_sha": sha[len(sha)-2]}}})
+		default:
+			t.Errorf("unexpected forge request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	setForgeAPI(t, server.URL)
+	bin, repo, home, attached := pipelineFixture(t, func(root string) map[string]any {
+		bare = filepath.Join(root, "remote.git")
+		if err := exec.Command("git", "init", "--bare", bare).Run(); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"name": "Test", "email": "test@example.invalid", "remote": bare, "github_owner": "acme", "github_repo": "garden", "pull_base": "main", "required_checks": []string{"fixture-ci"}, "test": [][]string{gateArgv(root, "test")}, "lint": [][]string{gateArgv(root, "lint")}, "not_applicable": map[string]string{"docs": "fixture has no docs"}}
+	})
+	started := mutate(t, bin, repo, home, attached, "pipeline", "start", nil)
+	if started["outcome"] != "ok" {
+		t.Fatal(started)
+	}
+	parked := waitPipeline(t, bin, repo, home)
+	if runOf(t, parked)["status"] != "needs-decision" || stageOf(t, parked, "pr")["runs"] != float64(3) {
+		t.Fatalf("PR outage did not exhaust retries: %v", stageOf(t, parked, "pr"))
+	}
+	candidate, target := runOf(t, parked)["candidate"], runOf(t, parked)["target"]
+	outage.Store(false)
+	continued := mutate(t, bin, repo, home, parked, "pipeline", "continue-after-credentials-fixed", nil)
+	if continued["outcome"] != "ok" {
+		t.Fatalf("explicit continuation refused: %v", continued)
+	}
+	done := waitPipeline(t, bin, repo, home)
+	run := runOf(t, done)
+	if run["status"] != "ci-ready" || run["candidate"] != candidate || run["target"] != target {
+		t.Fatalf("continuation changed authority or did not complete: status=%v candidate=%v/%v target=%v/%v pr_GET=%d pr_POST=%d stage=%v", run["status"], run["candidate"], candidate, run["target"], target, getCalls, postCalls, stageOf(t, done, "pr"))
+	}
+	if postCalls != 1 || stageOf(t, done, "pr")["number"] != float64(12) {
+		t.Fatalf("continuation created another PR instead of reconciling the existing one: POST attempts=%d stage=%v", postCalls, stageOf(t, done, "pr"))
+	}
+	if got := countLines(t, filepath.Join(filepath.Dir(home), "review-invocations")); got["review"] != 1 {
+		t.Fatalf("continuation reran review: %v", got)
 	}
 }
 

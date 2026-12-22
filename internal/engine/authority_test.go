@@ -208,6 +208,49 @@ func TestCleanReviewResolvesOnlySupersededInheritedFindings(t *testing.T) {
 	}
 }
 
+func TestCleanReviewSupersedesFindingAcrossSiblingPrivateMerges(t *testing.T) {
+	t.Parallel()
+	_, repo, _ := fixture(t)
+	git(t, repo, "config", "user.name", "Test")
+	git(t, repo, "config", "user.email", "test@example.invalid")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "checkout", "-b", "target", base)
+	if err := os.WriteFile(filepath.Join(repo, "target.txt"), []byte("target update\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "target.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target update")
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "checkout", "-b", "old-source", base)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "old source")
+	oldSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "merge", "--no-ff", "--no-edit", target)
+	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "checkout", "-b", "fixed-source", base)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fix finding")
+	fixedSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "merge", "--no-ff", "--no-edit", target)
+	candidate := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding := Finding{ID: "sibling-merge-finding", Head: findingHead, File: "sample.txt", Priority: "P1"}
+	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
+	r := &Run{Submitted: submitted, Target: target, Candidate: candidate}
+	if oldSource == fixedSource || cleanReviewSupersedes(r, review, finding) == false {
+		t.Fatalf("clean review did not supersede fixed finding across sibling merges: old=%s fixed=%s finding=%s candidate=%s", oldSource, fixedSource, findingHead, candidate)
+	}
+}
+
 func TestAutoRepairsFindingsWithinCombinedCap(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, root, v := authorityFixture(t, "auto", 6, repairPlan)
