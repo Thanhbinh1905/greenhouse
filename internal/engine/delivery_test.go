@@ -215,7 +215,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 			ctx = context.WithValue(ctx, checkProgressKey{}, func(checks []forge.CheckState) {
 				observed = append(observed, checks)
 			})
-			ci, _, _ := runDeliveryStage(ctx, p, "ci", id.Head)
+			ci, _, _ := runDeliveryStage(ctx, &p, "ci", id.Head)
 			if ci.Status != tc.wantStatus || tc.wantReason != "" && ci.Reason != tc.wantReason {
 				t.Fatalf("CI stage = %q %q, want %q %q (calls=%d)", ci.Status, ci.Reason, tc.wantStatus, tc.wantReason, calls.Load())
 			}
