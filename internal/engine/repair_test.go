@@ -93,12 +93,27 @@ func TestSelectedRepairWithoutDaemonTMPDIR(t *testing.T) {
 	}
 	repair := runOf(t, done)["repair"].(map[string]any)
 	writable := repair["confinement"].(map[string]any)["writable"].([]any)
-	if len(writable) != 2 || writable[0] != repair["worktree"] {
-		t.Fatalf("unexpected fixer writable paths: %v", writable)
+	var scratch string
+	for _, path := range writable {
+		if p, ok := path.(string); ok && strings.HasPrefix(filepath.Base(p), "greenhouse-fixer-") {
+			scratch = p
+			break
+		}
 	}
-	scratch, ok := writable[1].(string)
-	if !ok || filepath.Dir(scratch) == os.Getenv("TMPDIR") || !strings.HasPrefix(filepath.Base(scratch), "greenhouse-fixer-") {
-		t.Fatalf("fixer scratch is not a private temporary directory: %v", writable)
+	if scratch == "" || filepath.Dir(scratch) != "/tmp" {
+		t.Fatalf("fixer scratch is not in the system temporary directory: %v", writable)
+	}
+	for _, path := range writable {
+		p, ok := path.(string)
+		if !ok {
+			continue
+		}
+		if p == "/tmp" {
+			t.Fatalf("system temporary directory is writable: %v", writable)
+		}
+		if rel, err := filepath.Rel(p, filepath.Dir(scratch)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			t.Fatalf("scratch parent is writable: %s in %v", p, writable)
+		}
 	}
 	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
 		t.Fatalf("fixer temporary directory was not cleaned up: %s, %v", scratch, err)
