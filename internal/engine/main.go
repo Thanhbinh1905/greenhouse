@@ -554,8 +554,9 @@ func view(s *Store, r *Run) Response {
 		v.Token = r.Token
 		v.Gate = currentGate(r)
 		id, e := repository.Resolve(r.Submitted.Worktree)
+		expectedSource := effectiveSource(r)
 		if v.LocalValidation != nil {
-			v.LocalValidation.SourceMatches = e == nil && id == r.Submitted
+			v.LocalValidation.SourceMatches = e == nil && id == expectedSource
 		}
 		if r.Review == nil || r.Review.Unverifiable == "" {
 			v.Delivery = deliveryView(r, id, e)
@@ -568,7 +569,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "another run holds unpublished or ambiguous candidate custody for "+writerScope(r.Submitted)+"; writer actions blocked")
 		}
 		if safe {
-			if id == r.Submitted {
+			if id == expectedSource {
 				v.Actions = append(v.Actions, "apply", "save", "resolve-rules")
 				if !held && r.Status == "outstanding-findings" && r.Repair == nil && r.RepairUsed == 0 && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit && repairable(r) {
 					v.Actions = append(v.Actions, "repair")
@@ -605,7 +606,7 @@ func view(s *Store, r *Run) Response {
 			}
 			v.Actions = append(v.Actions, "new")
 		}
-		if e != nil || id != r.Submitted {
+		if e != nil || id != expectedSource {
 			if r.Status == "clean-review" || r.Status == "outstanding-findings" {
 				snapshot := *r
 				snapshot.Status = "stale"
@@ -622,16 +623,16 @@ func view(s *Store, r *Run) Response {
 		if r.Pause != nil {
 			v.Explanation = pauseSentence(r)
 			v.Blocked = append(v.Blocked, "paused: backend "+r.Pause.Reason)
-			if safe && id == r.Submitted {
+			if safe && id == expectedSource {
 				v.Actions = append(v.Actions, "resume", "rerun")
 				if r.Pause.AutoResumeAt != "" {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}
 			}
-		} else if safe && id == r.Submitted && rerunnable(r) {
+		} else if safe && id == expectedSource && rerunnable(r) {
 			v.Actions = append(v.Actions, "rerun")
 		}
-		if safe && id == r.Submitted && r.Successor == "" && (r.Repair == nil || r.Repair.Handback == "handed-back") && (r.Pause != nil || rerunnable(r)) {
+		if safe && id == expectedSource && r.Successor == "" && (r.Repair == nil || r.Repair.Handback == "handed-back") && (r.Pause != nil || rerunnable(r)) {
 			v.Actions = append(v.Actions, "rerun-from-start")
 		}
 		if r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit {
@@ -646,7 +647,7 @@ func view(s *Store, r *Run) Response {
 		if r.Repair != nil && r.Repair.Status == "fixed-not-independently-rereviewed" {
 			v.Blocked = append(v.Blocked, "fixed but not independently rereviewed")
 		}
-		if r.Review != nil && r.Review.Status == "clean-review" && (e != nil || id != r.Submitted) {
+		if r.Review != nil && r.Review.Status == "clean-review" && (e != nil || id != expectedSource) {
 			v.Blocked = append(v.Blocked, "historical clean review only; source moved")
 		}
 		if rec := r.Recovery; rec != nil {
@@ -658,7 +659,7 @@ func view(s *Store, r *Run) Response {
 		}
 		if p := r.Pipeline; p != nil && p.Open() != nil {
 			v.Decision = p.Open()
-			if e != nil || id != r.Submitted {
+			if e != nil || id != expectedSource {
 				moved := *v.Decision
 				moved.Options = nil
 				for _, o := range v.Decision.Options {
@@ -671,7 +672,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "decision required: "+v.Decision.Kind+" ("+strings.Join(v.Decision.Options, ", ")+")")
 		}
 		if r.Host != nil {
-			hostView(&v, r, e == nil && id == r.Submitted, safe && id == r.Submitted)
+			hostView(&v, r, e == nil && id == expectedSource, safe && id == expectedSource)
 		}
 		if r.Review != nil && r.Review.Unverifiable != "" {
 			v.Blocked = append(v.Blocked, "run "+r.ID+" is unverifiable because the "+r.Review.Unverifiable+"; start a new run")
@@ -937,7 +938,7 @@ func handleRequest(s *Store, q Request) Response {
 	}
 	handbackReconcile := q.Op == "handback" && (r.Repair != nil || r.Pipeline != nil) && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && id.Branch == r.Submitted.Branch && id.Head == handbackHead
 	releasesGate := q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
-	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != r.Submitted && !handbackReconcile && !releasesGate {
+	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != effectiveSource(r) && !handbackReconcile && !releasesGate {
 		return fail("source head or branch moved", r)
 	}
 	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
@@ -2096,6 +2097,7 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		if len(remaining) > 0 {
 			if r.ReviewUsed+r.RepairUsed >= settings.Limit {
+				nameRoundLimit(r.Review, settings.Limit)
 				for i := range done.Result.Uncovered {
 					if done.Result.Uncovered[i].Reason == "not covered by reviewer within budget" {
 						done.Result.Uncovered[i].Reason = "review_budget"
