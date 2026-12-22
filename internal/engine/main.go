@@ -2046,10 +2046,7 @@ func clientDeadline(q Request) time.Duration {
 }
 
 func writeResponse(conn net.Conn, response Response) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return errors.Join(err, conn.Close())
-	}
-	return errors.Join(json.NewEncoder(conn).Encode(response), conn.Close())
+	return errors.Join(json.NewEncoder(progressDeadlineConn{Conn: conn, timeout: 5 * time.Second}).Encode(response), conn.Close())
 }
 
 func settleHostReviewFindings(r *Run, result *Verdict, status string) {

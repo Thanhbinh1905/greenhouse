@@ -19,13 +19,35 @@ func decodeRequest(c net.Conn) (Request, error) {
 	return q, err
 }
 
+type progressDeadlineConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c progressDeadlineConn) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		n := min(len(p), 16*1024)
+		if err := c.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
+			return written, err
+		}
+		count, err := c.Conn.Write(p[:n])
+		written += count
+		p = p[count:]
+		if err != nil {
+			return written, err
+		}
+		if count == 0 {
+			return written, io.ErrShortWrite
+		}
+	}
+	return written, nil
+}
+
 func reply(c net.Conn, q Request, v Response) {
 	stamp(&v, q.Version)
 	defer func() { _ = c.Close() }()
-	if err := c.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
-		return
-	}
-	_ = json.NewEncoder(c).Encode(v)
+	_ = json.NewEncoder(progressDeadlineConn{Conn: c, timeout: 5 * time.Second}).Encode(v)
 }
 
 func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan net.Conn, pending chan<- net.Conn, save func() error) error {
@@ -52,7 +74,8 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 						continue
 					}
 				}
-				reply(c, q, handle(snapshot, q))
+				v := handle(snapshot, q)
+				go reply(c, q, v)
 			} else if q.Op == "watch" || q.Op == "models" {
 				reply(c, q, Response{Outcome: "refused", Error: "storage commit in progress; retry the read request"})
 			} else if len(pending) == cap(pending) {
