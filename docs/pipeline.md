@@ -133,7 +133,7 @@ The run ends `ci-ready` only after the exact candidate passes all configured loc
 
 The terminal and AXI show the PR URL and head.
 
-The separate `handback` action fast-forwards the unchanged, clean source branch to that candidate; see [handback](repair.md#handback). New run is blocked while new candidate commits remain unhanded.
+The separate `handback` action fast-forwards the unchanged, clean source branch to that candidate; see [handback](repair.md#handback). After a successful handback, `delivery.current` remains true while the source repository, worktree, branch, and head match the handed-back candidate and the source worktree is clean. A later commit, branch change, or uncommitted source change makes it false. New run is blocked while new candidate commits remain unhanded.
 
 ## Continuing and interruption
 
