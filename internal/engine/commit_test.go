@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -139,6 +140,49 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	}
 	if !gotOps["watch"] || !gotOps["models"] {
 		t.Fatalf("full queue lost a read: %v", gotOps)
+	}
+}
+
+func TestRequestsDuringFailedCommitReceiveError(t *testing.T) {
+	connections := make(chan net.Conn)
+	pending := make(chan net.Conn, 1)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	finished := make(chan error, 1)
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	go func() {
+		finished <- commitWhileServing(nil, connections, pending, func() error {
+			close(started)
+			<-release
+			return errors.New("disk full")
+		})
+	}()
+	<-started
+
+	server, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	connections <- server
+	if err := json.NewEncoder(client).Encode(Request{Version: 2, Op: "models"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for len(pending) == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if len(pending) == 0 {
+		t.Fatal("request was not queued during the blocked commit")
+	}
+	releaseOnce.Do(func() { close(release) })
+	if err := <-finished; err == nil || err.Error() != "disk full" {
+		t.Fatalf("save error = %v; want disk full", err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var response Response
+	if err := json.NewDecoder(client).Decode(&response); err != nil || response.Error != "storage commit failed: disk full" {
+		t.Fatalf("queued request did not receive the save failure: response=%+v error=%v", response, err)
 	}
 }
 

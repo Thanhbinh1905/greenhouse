@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -59,11 +60,15 @@ func reply(c net.Conn, q Request, v Response) {
 	_ = json.NewEncoder(progressDeadlineConn{Conn: c, timeout: 5 * time.Second}).Encode(v)
 }
 
-func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan net.Conn, pending chan<- net.Conn, save func() error) error {
+func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan net.Conn, pending chan net.Conn, save func() error) error {
 	var snapshot *Store
 	done := make(chan error, 1)
 	stopped := make(chan struct{})
-	defer close(stopped)
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(stopped) }) }
+	defer stop()
+	var stopErr error
+	var workers sync.WaitGroup
 	decoders := make(chan struct{}, 64)
 	waiting := make(chan struct{}, 64)
 	decoded := make(chan struct {
@@ -76,6 +81,24 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 	for {
 		select {
 		case err := <-done:
+			if err == nil {
+				return nil
+			}
+			stopErr = err
+			stop()
+			for len(pending) > 0 {
+				conn := <-pending
+				if queued, ok := conn.(*queuedConnection); ok {
+					workers.Add(1)
+					go func() {
+						defer workers.Done()
+						reply(queued.Conn, queued.request, Response{Outcome: "error", Error: "storage commit failed: " + err.Error()})
+					}()
+				} else {
+					_ = conn.Close()
+				}
+			}
+			workers.Wait()
 			return err
 		case c, ok := <-connections:
 			if !ok {
@@ -85,10 +108,12 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 			select {
 			case decoders <- struct{}{}:
 			default:
-				go reply(c, Request{}, Response{Outcome: "refused", Error: "storage commit is busy; retry the same `greenhouse axi` command"})
+				reply(c, Request{}, Response{Outcome: "refused", Error: "storage commit is busy; retry the same `greenhouse axi` command"})
 				continue
 			}
+			workers.Add(1)
 			go func() {
+				defer workers.Done()
 				defer func() { <-decoders }()
 				arrived := time.Now()
 				q, err := decodeRequest(c)
@@ -100,8 +125,12 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 					arrived time.Time
 				}{c, q, err, arrived}:
 				case <-stopped:
+					if stopErr != nil {
+						reply(c, q, Response{Outcome: "error", Error: "storage commit failed: " + stopErr.Error()})
+						return
+					}
 					if err != nil {
-						go reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
+						reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
 						return
 					}
 					queueAfterCommit(c, q, arrived, pending)
@@ -110,43 +139,49 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 		case request := <-decoded:
 			c, q, err, arrived := request.conn, request.request, request.err, request.arrived
 			if err != nil {
-				go reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
+				reply(c, q, Response{Outcome: "refused", Error: requestReadError(err)})
 			} else if q.Op == "inspect" || q.Op == "transcript" {
 				if snapshot == nil {
 					snapshot, err = readSnapshot()
 					if err != nil {
-						go reply(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()})
+						reply(c, q, Response{Outcome: "error", Error: "load committed state: " + err.Error()})
 						continue
 					}
 				}
 				v := handle(snapshot, q)
 				go reply(c, q, v)
 			} else if len(pending) == cap(pending) && q.Op != "watch" && q.Op != "models" && q.Op != "logs" {
-				go reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"})
+				reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same request and action_id"})
 			} else {
 				if len(pending) == cap(pending) {
 					select {
 					case waiting <- struct{}{}:
+						workers.Add(1)
 						go func() {
+							defer workers.Done()
 							defer func() { <-waiting }()
 							<-stopped
+							if stopErr != nil {
+								reply(c, q, Response{Outcome: "error", Error: "storage commit failed: " + stopErr.Error()})
+								return
+							}
 							queueAfterCommit(c, q, arrived, pending)
 						}()
 					default:
-						go reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same `greenhouse axi` command"})
+						reply(c, q, Response{Outcome: "refused", Error: "storage commit queue is full; retry the same `greenhouse axi` command"})
 					}
 				} else {
 					data, _ := json.Marshal(q)
-					pending <- &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived}
+					pending <- &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived, request: q}
 				}
 			}
 		}
 	}
 }
 
-func queueAfterCommit(c net.Conn, q Request, arrived time.Time, pending chan<- net.Conn) {
+func queueAfterCommit(c net.Conn, q Request, arrived time.Time, pending chan net.Conn) {
 	data, _ := json.Marshal(q)
-	queued := &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived}
+	queued := &queuedConnection{Conn: c, input: io.MultiReader(bytes.NewReader(append(data, '\n')), c), arrived: arrived, request: q}
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	select {
@@ -160,6 +195,7 @@ type queuedConnection struct {
 	net.Conn
 	input   io.Reader
 	arrived time.Time
+	request Request
 }
 
 func (c *queuedConnection) Read(p []byte) (int, error) { return c.input.Read(p) }
