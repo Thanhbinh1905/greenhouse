@@ -1533,13 +1533,36 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 }
 
 func worktreeClean(dir, head string) error {
-	id, e := repository.Resolve(dir)
-	if e != nil || id.Head != head {
+	id, err := repository.Resolve(dir)
+	if err != nil {
+		return fmt.Errorf("could not read the worktree: %w", err)
+	}
+	if id.Head != head {
 		return errors.New("candidate head moved during command")
 	}
-	b, e := repository.Read(dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if e != nil || len(b) != 0 {
-		return errors.New("command modified the candidate worktree; mechanical autofix is unsupported")
+	b, err := repository.Read(dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return fmt.Errorf("could not read the worktree: %w", err)
+	}
+	if len(b) != 0 {
+		paths := make([]string, 0, 5)
+		entries := nulSeparatedNames(b)
+		for i := 0; i < len(entries); i++ {
+			entry := entries[i]
+			if len(entry) < 4 || entry[2] != ' ' {
+				continue
+			}
+			paths = append(paths, entry[3:])
+			if strings.ContainsAny(entry[:2], "RC") && i+1 < len(entries) {
+				i++
+				paths = append(paths, entries[i])
+			}
+			if len(paths) >= 5 {
+				paths = paths[:5]
+				break
+			}
+		}
+		return fmt.Errorf("command modified the candidate worktree; mechanical autofix is unsupported: %s", strings.Join(paths, ", "))
 	}
 	return nil
 }
