@@ -482,7 +482,7 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 		inputFiles, inputSubmodules, inputGenerated = filteredFiles, filteredSubmodules, filteredGenerated
 		instructions := contract
 		if selected != nil {
-			instructions += " ChangeMap uses p for path, h for hunk ranges, a for additions and d for deletions."
+			instructions += " ChangeMap uses p for path, h for hunk ranges, a for additions and d for deletions. ChangeMap describes the whole change; coverage must list every path in Paths and no other path."
 		}
 		if shard != nil {
 			instructions += shard.contract()
@@ -1367,9 +1367,9 @@ func reviewerHeadMatches(head, candidate string) bool {
 	return strings.HasPrefix(candidate, head)
 }
 
-func parseCoverageRange(entry string, expected map[string]bool) (string, int, int, bool) {
-	paths := make([]string, 0, len(expected))
-	for path := range expected {
+func parseCoverageRange(entry string, changedPaths map[string]bool) (string, int, int, bool) {
+	paths := make([]string, 0, len(changedPaths))
+	for path := range changedPaths {
 		paths = append(paths, path)
 	}
 	slices.SortFunc(paths, func(a, b string) int { return len(b) - len(a) })
@@ -1459,6 +1459,10 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	for _, u := range x.Uncovered {
 		delete(expected, u.Path)
 	}
+	changedPaths := map[string]bool{}
+	for _, p := range slices.Concat(x.Paths, x.AllPaths) {
+		changedPaths[p] = true
+	}
 	covered := map[string]bool{}
 	rangeCoverage := map[string][][2]int{}
 	entryPaths := map[string]string{}
@@ -1468,15 +1472,15 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 			return nil, fmt.Errorf("duplicate coverage entry %q", entry)
 		}
 		seenEntries[entry] = true
-		if expected[entry] {
+		if changedPaths[entry] {
 			if entryPaths[entry] == "range" {
 				return nil, fmt.Errorf("duplicate coverage entry %q", entry)
 			}
-			covered[entry] = true
+			covered[entry] = expected[entry]
 			entryPaths[entry] = "plain"
 			continue
 		}
-		path, start, end, ok := parseCoverageRange(entry, expected)
+		path, start, end, ok := parseCoverageRange(entry, changedPaths)
 		if !ok {
 			return nil, fmt.Errorf("invalid coverage entry %q", entry)
 		}
@@ -1533,6 +1537,9 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	files := map[string][]string{}
 	kept := make([]Finding, 0, len(v.Findings))
 	ranges := changedRanges(x.Diff)
+	for _, entry := range x.ChangeMap {
+		ranges[entry.Path] = entry.Hunks
+	}
 	for i := range v.Findings {
 		f := &v.Findings[i]
 		if f.Origin == "policy" && !rules[f.Rule] && len(bareRules[f.Rule]) == 1 {
