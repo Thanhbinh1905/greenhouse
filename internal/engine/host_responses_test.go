@@ -88,7 +88,7 @@ if responses:
  assert all(r['prior']['id']==r['finding'] for r in responses)
  assert responses[1]['reason']=='The behavior is intentional'
  vcheck='rejected' if roundno==2 else 'confirmed'
- v['resolutions']=[{'finding':r['finding'],'check':vcheck,'reason':'Independently checked '+r['response'],'file':r['prior']['file'],'start':r['prior']['start'],'end':r['prior']['end']} for r in responses]
+ v['resolutions']=[{'finding':r['finding'],'check':vcheck,'kind':'fixed' if r['response']=='fixed' else 'not-a-problem','reason':'Independently checked '+r['response'],'file':r['prior']['file'],'start':r['prior']['start'],'end':r['prior']['end']} for r in responses]
  if roundno==2:
   v['findings']=[dict(r['prior'],head=b['Head']) for r in responses]
  else:

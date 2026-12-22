@@ -99,10 +99,11 @@ if b.get('Responses') or b.get('PriorFindings'):
     for response in b.get('Responses',[]):
         prior.setdefault(response['finding'],{})
     for finding, item in prior.items():
-        if check == 'none':
+        item_check='rejected' if item.get('priority') in ('P2','P3') else check
+        if item_check == 'none':
             continue
-        resolution={'finding':finding,'check':check,'reason':'checked against the candidate'}
-        if check == 'confirmed':
+        resolution={'finding':finding,'check':item_check,'reason':'checked against the candidate'}
+        if item_check == 'confirmed':
             response=next((r for r in b.get('Responses',[]) if r['finding']==finding),None)
             resolution.update(kind='fixed' if response is None or response['response']=='fixed' else ('deferred' if response['response']=='deferred' else 'not-a-problem'),file=item.get('file','sample.txt'),start=item.get('start',1),end=item.get('end',1))
         v['resolutions'].append(resolution)

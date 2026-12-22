@@ -249,7 +249,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		seen[c.Finding] = true
 		if c.Check == "confirmed" {
 			if expected := responseKinds[c.Finding]; expected != "" {
-				if c.Kind != "" && c.Kind != expected && !(expected == "dispute-upheld" && c.Kind == "not-a-problem") {
+				if c.Kind != "" && c.Kind != expected && (expected != "dispute-upheld" || c.Kind != "not-a-problem") {
 					return errors.New("resolution kind does not match fixer response")
 				}
 				c.Kind = expected
@@ -266,6 +266,20 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		valid = append(valid, c)
 	}
 	v.Resolutions = valid
+	for _, c := range valid {
+		if c.Check != "confirmed" || c.Kind != "not-a-problem" || reported[c.Finding] {
+			continue
+		}
+		prior, ok := priorByID[c.Finding]
+		if !ok || slices.ContainsFunc(v.Dismissed, func(f Finding) bool { return f.ID == c.Finding }) {
+			continue
+		}
+		v.Dismissed = append(v.Dismissed, prior)
+		if v.DismissalReasons == nil {
+			v.DismissalReasons = map[string]string{}
+		}
+		v.DismissalReasons[c.Finding] = c.Reason
+	}
 	return nil
 }
 

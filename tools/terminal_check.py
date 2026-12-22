@@ -218,7 +218,7 @@ if open("sample.txt").read()!="repaired\\n":
     v["verdict"]="findings"
     v["findings"]=[{"id":"x","priority":"P1","origin":"correctness","file":"sample.txt","start":1,"end":1,"explanation":"Sample text is wrong","action":"Rewrite it","rule":"","head":b["Head"]}]
 if b.get("Responses"):
-    v["resolutions"]=[{"finding":r["finding"],"check":"confirmed","reason":"the line now reads repaired"} for r in b["Responses"]]
+    v["resolutions"]=[{"finding":r["finding"],"check":"confirmed","kind":"fixed","reason":"the line now reads repaired","file":"sample.txt","start":1,"end":1} for r in b["Responses"]]
 requested=sys.argv[sys.argv.index('--model')+1]
 provider,model=requested.split('/',1) if '/' in requested else ('native',requested)
 print(json.dumps({"type":"message_end","message":{"role":"assistant","provider":provider,"model":model,"stopReason":"stop","content":[{"type":"text","text":json.dumps(v)}]}}))
@@ -385,7 +385,9 @@ if sys.argv[1:] == ['--list-models']:
 root=os.path.dirname(__file__)
 b=json.JSONDecoder().raw_decode(sys.stdin.read())[0]
 mode=open(root+"/full-review-mode").read() if os.path.exists(root+"/full-review-mode") else "clean"
-resolutions=[{"finding":r["finding"],"check":"confirmed","reason":"checked against the candidate"} for r in b.get("Responses") or []]
+resolution_by_finding={p["id"]:{"finding":p["id"],"check":"confirmed","kind":"fixed","reason":"checked against the candidate","file":p["file"],"start":p["start"],"end":p["end"]} for p in b.get("PriorFindings") or []}
+resolution_by_finding.update({r["finding"]:{"finding":r["finding"],"check":"confirmed","kind":"fixed","reason":"checked against the candidate","file":"sample.txt","start":1,"end":1} for r in b.get("Responses") or []})
+resolutions=list(resolution_by_finding.values())
 v={"head":b["Head"],"verdict":"clean","coverage":b["Paths"],"findings":[],"documentation":{"status":"not-needed","reason":"fixture changes no public behavior"}}
 if mode=="findings":
     v["verdict"]="findings"
