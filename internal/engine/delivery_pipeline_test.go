@@ -102,7 +102,7 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 }
 
 func TestSuccessorPipelineReusesItsEarlierOpenPullRequest(t *testing.T) {
-	for _, mode := range []string{"reuse", "foreign-head", "merged", "third-run", "github-error", "crash-before-pr", "pr-failed-third-run", "closed-between-push-and-pr"} {
+	for _, mode := range []string{"reuse", "foreign-head", "merged", "third-run", "github-error", "crash-before-pr", "pr-failed-third-run", "closed-between-push-and-pr", "archived"} {
 		t.Run(mode, func(t *testing.T) { successorPullRequestScenario(t, mode) })
 	}
 }
@@ -260,8 +260,22 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		prs[0].state = "merged"
 		mu.Unlock()
 	}
-	next := mutate(t, bin, repo, home, first, "new", "successor-new", nil)
+	replace := "new"
+	if mode == "archived" {
+		replace = "rerun-from-start"
+	}
+	next := mutate(t, bin, repo, home, first, replace, "successor-new", nil)
 	settings := map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	if mode == "archived" {
+		stopDaemon(t, home)
+		stored, err := load(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id := first["run_id"].(string); stored.Runs[id] != nil || !stored.RunIndex[id] {
+			t.Fatalf("replaced run %s was not archived", id)
+		}
+	}
 	next = mutate(t, bin, repo, home, next, "apply", "successor-settings", settings)
 	prepare, _ := json.Marshal(map[string]any{"version": 1, "op": "prepare", "run_id": next["run_id"], "input_id": next["input_id"], "expected": next["token"], "gate_id": next["gate_id"], "action_id": "successor-prepare", "intent": "Change the sample", "target": runOf(t, first)["target"]})
 	next = axi(t, bin, repo, home, string(prepare))
@@ -334,7 +348,7 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		}
 		return
 	}
-	if mode == "reuse" || mode == "github-error" || mode == "crash-before-pr" {
+	if mode == "reuse" || mode == "github-error" || mode == "crash-before-pr" || mode == "archived" {
 		remoteBranch := runOf(t, done)["pipeline"].(map[string]any)["pull_reuse"].(map[string]any)["branch"].(string)
 		remoteHead := strings.TrimSpace(git(t, bare, "rev-parse", "refs/heads/"+remoteBranch))
 		if creates.Load() != 1 || updates.Load() != 1 || openCount != 1 || firstPR["number"] != secondPR["number"] || firstPR["url"] != secondPR["url"] || firstHead == secondHead || remoteHead != secondHead || !strings.Contains(updatedBody, "Validated head: `"+secondHead+"`") || updatedTitle != "feat: Change the sample" {
@@ -573,9 +587,7 @@ func TestInterruptedPRMutationReconcilesWithoutDuplicateDelivery(t *testing.T) {
 		if err := json.Unmarshal(pidBytes, &pid); err != nil || pid <= 0 {
 			t.Fatalf("invalid daemon pid %q: %v", pidBytes, err)
 		}
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-			t.Fatal(err)
-		}
+		signalExpectedDaemon(t, pid, home, syscall.SIGKILL)
 		lock, err := os.OpenFile(filepath.Join(home, "lock"), os.O_RDWR, 0600)
 		if err != nil {
 			t.Fatal(err)

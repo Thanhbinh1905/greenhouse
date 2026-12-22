@@ -212,12 +212,14 @@ type Receipt struct {
 }
 type Store struct {
 	home           string
+	historyLimit   int
 	Version        int                `json:"version"`
 	Defaults       Settings           `json:"defaults"`
 	DefaultsSource string             `json:"defaults_source"`
 	Runs           map[string]*Run    `json:"runs"`
 	Slots          map[string]string  `json:"slots"`
 	RunIndex       map[string]bool    `json:"run_index,omitempty"`
+	Pushes         pushIndex          `json:"pushes"`
 	Retention      retentionIndex     `json:"diagnostic_retention,omitempty"`
 	ReceiptIndex   map[string]string  `json:"receipt_index,omitempty"`
 	Receipts       map[string]Receipt `json:"receipts"`
@@ -1458,6 +1460,7 @@ func Daemon(h string) (retErr error) {
 	pipelineProgress := make(chan repairProgress)
 	reconcileHandbacks(s)
 	reconcileRecoveries(s)
+	releaseRemovedWorktrees(s)
 	releaseDeadLeases(s)
 	if err := commit(s); err != nil {
 		return err
@@ -1775,8 +1778,10 @@ func Daemon(h string) (retErr error) {
 				return err
 			}
 			if o.PullReuse != nil && o.Stage.Status == "passed" && o.Stage.Name == "push" {
-				if prior := s.Runs[o.PullReuse.PriorRun]; prior != nil && prior.Pipeline != nil {
+				prior, err := historicalRun(s, o.PullReuse.PriorRun)
+				if err == nil && prior != nil && prior.Pipeline != nil {
 					prior.Pipeline.SupersededBy = r.ID
+					s.Runs[prior.ID] = prior
 				}
 			}
 			if err := commit(s); err != nil {
@@ -1868,7 +1873,7 @@ func Daemon(h string) (retErr error) {
 			}
 			c = conn
 		}
-		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err := c.SetReadDeadline(time.Now().Add(requestReadTimeout)); err != nil {
 			_ = c.Close() // A connection with no read timeout cannot be serviced safely.
 			continue
 		}
@@ -1876,6 +1881,9 @@ func Daemon(h string) (retErr error) {
 		dec := json.NewDecoder(io.LimitReader(c, 65536))
 		dec.DisallowUnknownFields()
 		e = dec.Decode(&q)
+		if queued, ok := c.(*queuedConnection); ok && q.Op == "watch" {
+			q.WaitMS = max(0, q.WaitMS-int(time.Since(queued.arrived).Milliseconds()))
+		}
 		var v Response
 		committed := events.seq
 		if e == nil && q.Op == "stop" {
@@ -1903,7 +1911,7 @@ func Daemon(h string) (retErr error) {
 				continue
 			}
 		} else if e != nil {
-			v = Response{Version: 1, Outcome: "refused", Error: "invalid request: " + e.Error()}
+			v = Response{Version: 1, Outcome: "refused", Error: requestReadError(e)}
 		} else if q.Op == "inspect" || q.Op == "transcript" || q.Op == "models" {
 			v = handle(s, q)
 		} else {
@@ -1916,6 +1924,7 @@ func Daemon(h string) (retErr error) {
 				return err
 			}
 			next.home = h
+			releaseRemovedWorktrees(&next)
 			v = handle(&next, q)
 			if e = commit(&next); e != nil {
 				v = Response{Version: 1, Outcome: "error", Error: "storage commit failed: " + e.Error()}

@@ -40,7 +40,9 @@ Protocol and configuration versions follow the [compatibility policy](compatibil
 - Disk corruption has no automatic repair.
 - A directory-sync failure can leave an uncertain commit. Inspect after restart instead of inventing another mutation.
 - Back up the state directory while the daemon is stopped.
-- The store keeps the active run of each worktree. On each save, finished runs and all action receipts move to `history/runs/` and `history/receipts/`. Each kind keeps at most 128 files or 64 MiB; the oldest files beyond that are deleted. A request for a pruned run fails with `historical data may have been pruned`.
+- The store keeps the active run of each worktree. On each save, finished runs and all action receipts move to `history/runs/` and `history/receipts/`. Each kind keeps at most 512 files or 256 MiB; the oldest files beyond that are deleted. A request for a pruned run fails with `historical data may have been pruned`.
+- When a worktree is removed, its run leaves the store too. The run stays while it is active, paused or waiting for a decision, while its candidate has uncommitted edits or commits that neither the source branch nor a passed push holds, or while the repository cannot be read.
+- `pushes` in the store holds the last pull request push of each worktree and branch, so a new run still finds that pull request after the run that pushed it is archived or deleted. A record is removed 30 days after its run settled, but only if the worktree no longer exists.
 - Storage also grows with events and snapshots, which are not compacted. Executor records, stage logs and transcripts for durably settled runs are removed after 30 days. Cleanup runs at daemon startup and every 24 hours. Runs that are active, paused, awaiting a decision, or recovery-required are retained. A durable retention index keeps eligibility evidence across run-history pruning; it does not change verdict or run-history retention.
 
 ## Execution and cancellation
