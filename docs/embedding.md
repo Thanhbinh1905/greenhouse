@@ -26,7 +26,7 @@ P0 and P1 findings with valid actions are blocking and must be resolved or expli
 
 `run.pipeline.pre_existing_findings` lists IDs of P0 and P1 findings whose file is outside the candidate's changed paths. Those findings remain in `run.findings` as context but do not block the pipeline. Changed paths include added, modified, deleted, and the old and new paths of a rename.
 
-A completed clean review resolves an inherited finding only when the reviewed candidate contains the finding's head and changes the finding's file. Partial reviews and candidates that do not meet both conditions leave the finding open.
+A completed clean review resolves an inherited finding only when the reviewed candidate contains the finding's head and changes the finding's file. A partial review with no findings does the same when its only gaps are [skipped files](#skipped-files) and it covered the finding's file. Other partial reviews and candidates that do not meet both conditions leave the finding open.
 
 ## Blocking finding confirmation
 
@@ -190,7 +190,7 @@ The complete rendered reviewer input, including the JSON metadata header and pla
 |---|---|
 | `review_input_too_large` | The rendered bundle, a candidate blob, or combined hunk windows exceed a limit. For a complete diff up to 64 MiB, when its size exceeds 1 MiB Greenhouse keeps changed paths whose diffs fit within 1 MiB and lists the rest in `uncovered`. Their reason is `diff_bound`. Generated paths count in short form. A diff above 64 MiB is refused with its limit and cause. A refusal names the limit and underlying cause. Rendered-input errors list byte contributors: `diff`, `files`, `criteria`, `responses`, and `total`, plus the largest available paths. The `diff` and `files` values count their literal plain-text representation, including file headings and numbering. Earlier read or window refusals name the path and limit, and identify sizes not yet measured. The check also reports encoded `submodules` metadata and plain-text range bytes when present. |
 | `prepare_failed` | Preparation could not capture or validate its input. The error includes the underlying cause. |
-| `unsupported_binary_diff` | A binary patch cannot be reviewed. The error names the path. |
+| `unsupported_binary_diff` | A submodule range contains a binary change. The error names the path. Binary files in the repository itself are [skipped](#skipped-files). |
 | `submodule_unavailable` | A submodule pin is unavailable locally. The error names the path and both pins. |
 | `prompt_exceeds_context` | The prompt does not fit the reviewer model's context window, and omitting another changed path would leave nothing to review. The error names the estimated and allowed tokens. See [model context window](#model-context-window). |
 
@@ -224,6 +224,20 @@ A changed file whose hunk windows exceed 64 KiB and that is not generated become
 - a well-formed reviewer answer that omits coverage for a path adds that path with reason `not covered by reviewer within budget`. Greenhouse retries those paths while review budget remains. If the budget runs out, remaining paths use reason `review_budget` and the verdict is partial.
 
 When a reviewer omits paths, Greenhouse uses another review-budget unit for a follow-up pass limited to those paths. It merges coverage and findings across passes. This applies to standalone reviews and the full pipeline. If the budget runs out before all paths are covered, Greenhouse settles `partial` and marks remaining skipped paths `review_budget`. Paths excluded for another reason, such as `diff_bound` or `prompt exceeds model context`, keep that reason. Greenhouse does not retry those paths.
+
+### Skipped files
+
+Greenhouse reviews the text of a change and lists what it cannot read in `uncovered` with one of these reasons:
+
+| Reason | When |
+|---|---|
+| `binary` | The candidate file's content is not text. |
+| `binary deleted` | The change deletes such a file. |
+| `vendored` | The target commit marks the file `linguist-vendored` and it is too large to review completely. Smaller vendored files are reviewed like any other. |
+
+File content decides what is binary: more than half NUL bytes, or more than 10% other unreadable bytes. A `-diff` or `binary` attribute, or a stray NUL byte, does not skip a source file. The vendored attribute follows the same target-only rule as `linguist-generated`, so a candidate cannot skip its own files.
+
+A review with skipped files is `partial`, never `clean`. When every changed file is skipped, it settles as `partial` without a reviewer call. The [full pipeline](pipeline.md#skipped-files) continues past these three reasons only.
 
 ### Model context window
 
@@ -272,9 +286,9 @@ AXI `inspect` includes these execution fields:
 - `run.attempts[].tokens` and `run.attempts[].usage`: the same aggregate for each attempt, including full-pipeline reviews.
 - `run.review.reason`: `review_budget` only when no usable verdict is available at budget expiry. A complete result keeps its `clean` or `findings` verdict; an incomplete result settles as `partial` with uncovered paths marked `review_budget`.
 
-The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend. A stopped attempt keeps the usage of events it already emitted, including Claude per-message usage when no final result arrived, and sets `usage.incomplete`. Cache accounting retains backend semantics.
+The budget bounds wall time, not an exact token count. Tokens are the totals reported by the native backend. A stopped attempt keeps the usage of events it already emitted, including Claude per-message usage when no final result arrived, and sets `usage.incomplete`. When it emitted no usage, `usage` has `unknown: true` and omits the token and cost fields, as does its entry in `run.attempts`. Cache accounting retains backend semantics.
 
-When no usable verdict remains, the `review_budget` diagnostic names the limit, its source (`backends.json review_budget` or `default`) and the number of attempts, for example `review wall-time budget 30m0s (default) exhausted after 2 attempts`.
+When no usable verdict remains or the result is partial, the diagnostic names the limit, its source (`backends.json review_budget` or `default`) and the number of attempts, for example `review wall-time budget 30m0s (default) exhausted after 2 attempts`.
 
 Reviews saved before budgets were introduced remain loadable without rewriting their evidence. When `review_budget` is absent, durable validation also accepts the exact historical reviewer prompt arguments. Other arguments and evidence digests remain validated. A resumed attempt without a stored budget uses the default `30m`.
 

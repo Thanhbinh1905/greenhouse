@@ -2090,6 +2090,7 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		if len(remaining) > 0 {
 			if r.ReviewUsed+r.RepairUsed >= settings.Limit {
+				nameRoundLimit(r.Review, settings.Limit)
 				for i := range done.Result.Uncovered {
 					if done.Result.Uncovered[i].Reason == "not covered by reviewer within budget" {
 						done.Result.Uncovered[i].Reason = "review_budget"

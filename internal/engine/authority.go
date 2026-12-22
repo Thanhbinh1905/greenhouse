@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -254,7 +255,12 @@ func recordReview(r *Run, x *Execution) {
 }
 
 func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
-	if x.Status != "clean-review" || x.Result == nil || x.Result.Verdict != "clean" || len(x.Result.Uncovered) != 0 {
+	if x.Result == nil {
+		return false
+	}
+	clean := x.Status == "clean-review" && x.Result.Verdict == "clean" && len(x.Result.Uncovered) == 0
+	cleanExceptSkips := x.Status == "partial-review" && len(x.Result.Uncovered) > 0 && onlySkips(x.Result.Uncovered) && len(x.Result.Findings) == 0 && slices.Contains(x.Result.Coverage, finding.File)
+	if !clean && !cleanExceptSkips {
 		return false
 	}
 	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {

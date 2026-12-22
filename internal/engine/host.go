@@ -252,11 +252,15 @@ func classifyHostFindings(r *Run) error {
 	if err != nil {
 		return err
 	}
-	diff, err := repository.Read(r.Submitted.Worktree, reviewDiffArgs(base, r.Candidate, "--unified=0")...)
+	binary, err := binaryPaths(r.Submitted.Worktree, base, r.Candidate)
+	if err != nil {
+		return err
+	}
+	diff, err := reviewDiff(r.Submitted.Worktree, base, r.Candidate, nil, binary, reviewDiffLimit, "--unified=0")
 	if err != nil {
 		return errors.New("cannot classify carried host findings against current diff")
 	}
-	ranges := changedRanges(string(diff))
+	ranges := changedRanges(diff)
 	findings := append([]Finding(nil), r.HostFindings...)
 	if len(r.HostCarried) > 0 {
 		findings = make([]Finding, 0, len(r.HostCarried))
