@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,7 +38,7 @@ type DeferralAuthority struct {
 
 const responseContract = `Finish with only a JSON object {"responses":[{"finding":"selected finding id","response":"fixed|disputed|deferred","reason":"what changed, or why not","authority":"Authorities id, deferred only"}]} holding exactly one response per Selected finding. Use fixed only after editing the candidate to resolve the finding, disputed when the finding is not a real defect, and deferred only when an Authorities entry covers postponing it. A dispute or deferral is not a fix; leave its lines unchanged. Edit only to resolve a finding you answer fixed, and change only the lines that resolution requires. Unselected findings are out of scope: leave every other line as it is, even one that seems to break a criterion or hold another defect. Criteria apply to the lines you change.`
 
-const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, confirmed means the current candidate resolves the finding; cite non-empty candidate lines changed since the finding was reported. For disputed, confirmed means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, confirmed means the cited Decision covers postponing it; no code citation is needed. Confirmed checks need a kind and reason. Report a defect that remains as a finding again.`
+const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, confirmed means the current candidate resolves the finding; cite non-empty candidate lines changed from the review target. For disputed, confirmed means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, confirmed means the cited Decision covers postponing it; no code citation is needed. Confirmed checks need a kind and reason. Report a defect that remains as a finding again.`
 
 var resolutionKinds = map[string]string{"fixed": "fixed", "disputed": "dispute-upheld", "deferred": "deferred"}
 
@@ -232,6 +233,13 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		want[response.Finding] = true
 		responseKinds[response.Finding] = resolutionKinds[response.Response]
 	}
+	reported := map[string]bool{}
+	for _, finding := range v.Findings {
+		reported[finding.ID] = true
+	}
+	for id, prior := range priorByID {
+		reported[id] = findingReported(prior, v.Findings)
+	}
 	seen := map[string]bool{}
 	valid := make([]ResolutionCheck, 0, len(v.Resolutions))
 	for _, c := range v.Resolutions {
@@ -248,8 +256,10 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 			} else if c.Kind != "fixed" && c.Kind != "not-a-problem" {
 				return errors.New("confirmed resolution needs a kind")
 			}
-			if c.Kind != "deferred" && !resolutionEvidenceExists(x, priorByID[c.Finding], c) {
-				v.Diagnostics = append(v.Diagnostics, "ignored resolution for "+c.Finding+": code evidence is missing, unchanged or invalid")
+			if reported[c.Finding] || resolutionReported(c, v.Findings) {
+				c.Check = "rejected"
+			} else if c.Kind != "deferred" && !resolutionEvidenceExists(x, priorByID[c.Finding], c) {
+				v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution for %s: code evidence %s:%d-%d is missing, unchanged or invalid", c.Finding, c.File, c.Start, c.End))
 				continue
 			}
 		}
@@ -271,7 +281,7 @@ func resolutionEvidenceExists(x *Execution, prior Finding, c ResolutionCheck) bo
 	if c.End > len(lines) {
 		return false
 	}
-	if c.Kind == "fixed" && (prior.Head == "" || !resolutionEvidenceChanged(x, prior.Head, c)) {
+	if c.Kind == "fixed" && (x.ReviewBase == "" || !resolutionEvidenceChanged(x, x.ReviewBase, c)) {
 		return false
 	}
 	if (c.Kind == "not-a-problem" || c.Kind == "dispute-upheld") && (c.File != prior.File || c.Start > prior.End || prior.Start > c.End) {
@@ -319,6 +329,18 @@ func resolutionEvidenceChanged(x *Execution, base string, c ResolutionCheck) boo
 		}
 	}
 	return false
+}
+
+func resolutionReported(check ResolutionCheck, reported []Finding) bool {
+	return slices.ContainsFunc(reported, func(finding Finding) bool {
+		return finding.File == check.File && finding.Start <= check.End && check.Start <= finding.End
+	})
+}
+
+func findingReported(prior Finding, reported []Finding) bool {
+	return slices.ContainsFunc(reported, func(finding Finding) bool {
+		return finding.ID == prior.ID || (finding.File == prior.File && finding.Start <= prior.End && prior.Start <= finding.End)
+	})
 }
 
 func ResolvedKinds(r *Run) map[string]string {

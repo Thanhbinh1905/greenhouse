@@ -55,7 +55,7 @@ func TestResolutionEvidenceMustSupportThePriorFinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: priorHead}
 	prior := Finding{ID: "prior", File: "finding.go", Start: 1, End: 1, Head: priorHead}
 	if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "fix.go", Start: 1, End: 1}) {
 		t.Fatal("evidence from the changed fix file was rejected")
