@@ -64,6 +64,7 @@ func hostPrepare(t *testing.T, bin, repo, home string, v map[string]any, target,
 func TestStandaloneFreshInputReplacesSettledHostRunBeforeReview(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
+	installFake(t, home, `print(json.dumps({'type':'agent_settled','aborted':False}))`)
 	attached := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
 	if attached["outcome"] != "ok" {
 		t.Fatal(attached)
@@ -72,9 +73,13 @@ func TestStandaloneFreshInputReplacesSettledHostRunBeforeReview(t *testing.T) {
 	if runOf(t, prepared)["review_used"] != float64(0) {
 		t.Fatal("test unexpectedly started review")
 	}
+	emptyHome := filepath.Join(filepath.Dir(home), "empty-home")
+	if err := os.Mkdir(emptyHome, 0700); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(bin, "axi", "new")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GREENHOUSE_HOME="+home, "HOME="+filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "PI_CODING_AGENT_DIR="+filepath.Join(filepath.Dir(home), "native-agent"))
+	cmd.Env = []string{"GREENHOUSE_HOME=" + home, "HOME=" + emptyHome, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GREENHOUSE_TEST_PROVIDER_KEY=fixture-secret", "PATH=/usr/bin:/bin"}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("new: %v: %s", err, output)
