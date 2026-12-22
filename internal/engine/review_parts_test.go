@@ -112,6 +112,91 @@ func TestBudgetedPartsCoverLargeReviewThroughHost(t *testing.T) {
 	}
 }
 
+func TestPartCoverageListsFilesOfOtherParts(t *testing.T) {
+	for _, tc := range []struct {
+		name, omitted, status string
+		uncovered             int
+	}{
+		{"own files covered", "", "clean-review", 0},
+		{"own file missing", "pkg00/file.txt", "partial-review", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bin, repo, home := fixture(t)
+			target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			for i := range 4 {
+				writeFixtureFile(t, repo, fmt.Sprintf("pkg%02d/file.txt", i), proseOf(40*1024))
+			}
+			commitReviewFixture(t, repo, "add large files")
+			coverage := fmt.Sprintf("[e['p'] for e in b['ChangeMap'] if not (e['p']=='%s' and e['p'] in b['Paths'])]", tc.omitted)
+			settled := hostReviewWithContext(t, bin, repo, home, target, strings.Replace(cleanFakeReview, "b['Paths']", coverage, 1), "40K")
+			result := settled["host_result"].(map[string]any)
+			uncovered, _ := result["uncovered"].([]any)
+			if result["status"] != tc.status || len(uncovered) != tc.uncovered {
+				t.Fatalf("status = %v, uncovered = %v, log = %v", result["status"], uncovered, runOf(t, settled)["review"].(map[string]any)["log"])
+			}
+			if tc.omitted != "" && uncovered[0].(map[string]any)["path"] != tc.omitted {
+				t.Fatalf("uncovered = %v, want %s", uncovered, tc.omitted)
+			}
+			invocations, err := os.ReadFile(filepath.Join(filepath.Dir(home), "invocations"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, _ := result["parts"].([]any)
+			if got := strings.Count(string(invocations), "invoked"); len(parts) < 2 || got != len(parts) {
+				t.Fatalf("reviewer calls = %d, parts = %d", got, len(parts))
+			}
+		})
+	}
+}
+
+func TestPartVerdictKeepsOtherPartsApart(t *testing.T) {
+	diffOf := func(path string) string {
+		return fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1,2 @@\n-old\n+one\n+two\n", path)
+	}
+	x := &Execution{
+		Paths: []string{"own.go"}, AllPaths: []string{"other.go", "own.go"},
+		Diff: diffOf("own.go"), ChangeMap: buildChangeMap(diffOf("other.go") + diffOf("own.go")),
+		Rules: InputIdentity{Candidate: "candidate"},
+	}
+	parse := func(verdict string, coverage []string, findings ...Finding) (*Verdict, error) {
+		if findings == nil {
+			findings = []Finding{}
+		}
+		part := *x
+		return verdictFrom(agentAnswer{Text: mustJSON(t, map[string]any{"head": "candidate", "verdict": verdict, "coverage": coverage, "findings": findings}), Provider: "fixture", Model: "model"}, &part)
+	}
+	for _, coverage := range [][]string{{"own.go", "other.go"}, {"own.go:1-2", "other.go:1-1"}} {
+		got, err := parse("clean", coverage)
+		if err != nil || got.Verdict != "clean" || !slices.Equal(got.Coverage, []string{"own.go"}) {
+			t.Errorf("coverage %v: verdict = %+v, err = %v", coverage, got, err)
+		}
+	}
+	got, err := parse("clean", []string{"other.go"})
+	if err != nil || got.Verdict != "partial" || len(got.Coverage) != 0 || !slices.Equal(uncoveredPaths(got.Uncovered), []string{"own.go"}) {
+		t.Errorf("only another part listed: verdict = %+v, err = %v", got, err)
+	}
+	for _, coverage := range [][]string{
+		{"own.go", "outside.go"}, {"own.go", "outside.go:1-2"},
+		{"own.go", "other.go", "other.go"}, {"own.go", "other.go", "other.go:1-2"},
+		{"own.go", "other.go:2-1"}, {"own.go", "other.go:bad"},
+	} {
+		if got, err := parse("clean", coverage); err == nil {
+			t.Errorf("coverage %v was accepted: %+v", coverage, got)
+		}
+	}
+	finding := Finding{Priority: "P1", Origin: "correctness", File: "other.go", Start: 1, End: 1, Explanation: "Defect", Action: "Fix it", Head: "candidate"}
+	got, err = parse("findings", []string{"own.go", "other.go"}, finding)
+	if err != nil || got.Verdict != "findings" || len(got.Findings) != 1 || !slices.Equal(got.Coverage, []string{"own.go"}) {
+		t.Errorf("finding on another part: verdict = %+v, err = %v", got, err)
+	}
+	finding.Start, finding.End = 9, 9
+	got, err = parse("findings", []string{"own.go"}, finding)
+	if err != nil || len(got.Findings) != 0 || len(got.RejectedFindings) != 1 {
+		t.Errorf("finding outside the changed hunks of another part: verdict = %+v, err = %v", got, err)
+	}
+}
+
 func TestFilesAggregateAbove768KiBSplitsAndReviewsEveryPath(t *testing.T) {
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
