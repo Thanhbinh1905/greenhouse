@@ -367,6 +367,24 @@ func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) er
 	return b, nil
 }
 
+func hasUnknownWriter(r *Run) bool {
+	if repairUnknown(r.Repair) || repairUnknown(r.HostResponses) {
+		return true
+	}
+	if r.Pipeline != nil {
+		for i := range r.Pipeline.Repairs {
+			if repairUnknown(&r.Pipeline.Repairs[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func repairUnknown(repair *Repair) bool {
+	return repair != nil && (repair.Status == "unknown-outcome" || repair.Writer == "unknown")
+}
+
 func load(h string) (*Store, error) {
 	s := &Store{home: h, Version: 1, Defaults: Settings{Mode: "auto", Preset: "one-pass", Limit: 4, Rules: []string{"unslop", "no-comments"}, ReviewerBackend: defaultAgent(), FixerBackend: defaultAgent(), ExecutorTimeout: "45m"}, DefaultsSource: "built-in default", Runs: map[string]*Run{}, Slots: map[string]string{}, Receipts: map[string]Receipt{}, Trust: map[string]Trust{}}
 	b, e := os.ReadFile(filepath.Join(h, "state.json"))
@@ -444,8 +462,25 @@ func load(h string) (*Store, error) {
 				}
 			}
 		}
+		if r.Status == "cancelling" && (r.Pipeline == nil || r.Pipeline.Active == nil) && r.Recovery == nil && !hasUnknownWriter(r) {
+			r.Status, r.Token = "cancelled", opaque()
+			if r.Pipeline != nil {
+				r.Pipeline.Status = "cancelled"
+			}
+			r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
+			continue
+		}
 		if (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing") && (r.Review == nil || r.Review.Unverifiable == "") {
-			if p := r.Pipeline; p != nil && p.Active != nil && p.Active.Kind == "delivery" && r.Status == "running" {
+			if p := r.Pipeline; p != nil && p.Active != nil && p.Active.Kind == "delivery" && (r.Status == "running" || p.Active.Stage == "ci" && r.Recovery == nil && !hasUnknownWriter(r)) {
+				if r.Status == "cancelling" {
+					if st := p.stage(p.Active.Stage); st != nil && st.Status == "running" {
+						st.Status = "cancelled"
+					}
+					p.Active, p.Status = nil, "cancelled"
+					r.Status, r.Token = "cancelled", opaque()
+					r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
+					continue
+				}
 				st := p.stage(p.Active.Stage)
 				if st == nil {
 					return nil, errors.New("interrupted delivery stage is missing")
@@ -974,7 +1009,7 @@ func handleRequest(s *Store, q Request) Response {
 	if !replaces && q.Op != "cancel" && q.Op != "recover" && moved && !handbackReconcile {
 		return failTarget("source head or branch moved")
 	}
-	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
+	if q.Op == "cancel" && (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
 		r.Status = "cancelling"
 		r.Token = opaque()
 	} else if q.Op != "recover" && (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing" || r.Status == "recovery-required") {

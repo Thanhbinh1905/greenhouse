@@ -139,6 +139,76 @@ func stopDaemon(t *testing.T, home string) {
 		t.Fatal(err)
 	}
 }
+func TestRestartSettlesOrphanedCancellation(t *testing.T) {
+	t.Parallel()
+	bin, repo, home := fixture(t)
+	attached := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+	stopDaemon(t, home)
+	b, err := os.ReadFile(filepath.Join(home, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Store
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	r := s.Runs[attached["run_id"].(string)]
+	r.Status = "cancelling"
+	if err := persist(home, &s); err != nil {
+		t.Fatal(err)
+	}
+	recovered := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+	if runOf(t, recovered)["status"] != "cancelled" {
+		t.Fatalf("orphaned cancellation did not settle: %v", runOf(t, recovered))
+	}
+	if secondCancel := mutate(t, bin, repo, home, recovered, "cancel", "cancel-after-settlement", nil); secondCancel["outcome"] != "refused" {
+		t.Fatalf("cancel after settlement did not return a clear refusal: %v", secondCancel)
+	}
+	if next := mutate(t, bin, repo, home, recovered, "new", "new-after-cancel", nil); next["outcome"] != "ok" {
+		t.Fatalf("new run refused after cancellation: %v", next)
+	}
+}
+
+func TestRestartSettlesCancelledCIAndPreservesUncertainForgeWrites(t *testing.T) {
+	for _, stage := range []string{"ci", "push", "pr"} {
+		t.Run(stage, func(t *testing.T) {
+			bin, repo, home := fixture(t)
+			attached := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+			stopDaemon(t, home)
+			b, err := os.ReadFile(filepath.Join(home, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var s Store
+			if err := json.Unmarshal(b, &s); err != nil {
+				t.Fatal(err)
+			}
+			r := s.Runs[attached["run_id"].(string)]
+			r.Status = "cancelling"
+			r.Pipeline = &Pipeline{Status: "running", Active: &Step{ID: stage, Stage: stage, Kind: "delivery"}, Stages: []StageResult{{Name: stage, Status: "running"}}}
+			if err := persist(home, &s); err != nil {
+				t.Fatal(err)
+			}
+			recovered := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+			want := "cancelled"
+			if stage == "push" || stage == "pr" {
+				want = "recovery-required"
+			}
+			if got := runOf(t, recovered)["status"]; got != want {
+				t.Fatalf("cancelled %s step recovered as %q, want %q", stage, got, want)
+			}
+			if stage == "ci" {
+				if stageOf(t, recovered, "ci")["status"] != "cancelled" {
+					t.Fatalf("cancelled CI step did not settle at restart: %v", runOf(t, recovered))
+				}
+				if mutate(t, bin, repo, home, recovered, "new", "new-after-ci-cancel", nil)["outcome"] != "ok" {
+					t.Fatal("new run refused after cancelled CI settled")
+				}
+			}
+		})
+	}
+}
+
 func TestRestartAndUnknownWriter(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
