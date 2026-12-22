@@ -176,7 +176,7 @@ func worktreeRemoved(source repository.Identity) bool {
 
 func releaseRemovedWorktrees(s *Store) {
 	for slot, id := range s.Slots {
-		if r := s.Runs[id]; r != nil && r.Status != "paused" && worktreeRemoved(r.Submitted) && hostReplaceable(r) {
+		if r := s.Runs[id]; r != nil && r.Status != "paused" && r.Status != "needs-decision" && worktreeRemoved(r.Submitted) && hostReplaceable(r) {
 			delete(s.Slots, slot)
 		}
 	}
