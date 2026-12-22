@@ -169,8 +169,7 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 		return "cd " + shellQuote(holder.Submitted.Worktree) + " && " + nextCommand(s, holder, err != nil || id != effectiveSource(holder), ownedWork(holder))
 	}
 	p := r.Pipeline
-	ready := p != nil && (p.Status == "ci-ready" || p.Status == "locally-ready")
-	if moved || w.Altered || p != nil && !ready && !released(p) && planChanged(s, r) {
+	if moved || w.Altered || p != nil && !passedEveryGate(p) && !released(p) && planChanged(s, r) {
 		return freshCommand(r, w.Owned, "")
 	}
 	if r.Pause != nil {
@@ -214,6 +213,10 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 	return command(r, "new")
 }
 
+func passedEveryGate(p *Pipeline) bool {
+	return p.Status == "ci-ready" || p.Status == "locally-ready"
+}
+
 func nextPipelineCommand(r *Run, w candidateWork) string {
 	p := r.Pipeline
 	d := p.Open()
@@ -228,7 +231,7 @@ func nextPipelineCommand(r *Run, w candidateWork) string {
 		return decideCommand(r, "rethink")
 	case released(p):
 		return command(r, "new")
-	case p.Status == "ci-ready" || p.Status == "locally-ready":
+	case passedEveryGate(p):
 		if r.Candidate != r.Submitted.Head && p.Handback != "handed-back" {
 			return command(r, "handback")
 		}
