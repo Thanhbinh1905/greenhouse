@@ -321,6 +321,9 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 						t.Fatalf("blocked line names no command: %q", reason)
 					}
 				}
+				if op := strings.Fields(next)[2]; act == commit && row.state != "unverifiable" && !has(stringsOf(stopped["actions"]), op) {
+					t.Fatalf("actions %v lack %s, which next names", stopped["actions"], op)
+				}
 				offersNew := has(stringsOf(stopped["actions"]), "new")
 				if want != "new" && act == commit && offersNew {
 					t.Fatalf("inspect offers new, which is refused: %v", stopped["actions"])

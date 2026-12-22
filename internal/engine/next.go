@@ -57,7 +57,7 @@ func ownedWork(r *Run) candidateWork {
 		w.Dirty = err != nil || len(status) != 0
 	}
 	if b, err := repository.Read(source, "rev-list", "--count", head, "--not", r.Submitted.Head, r.Target); err == nil {
-		w.Commits, _ = strconv.Atoi(strings.TrimSpace(string(b))) // Git prints a decimal count.
+		w.Commits, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
 	if r.Repair != nil {
 		w.Owned = r.Repair.Head == "" || w.Dirty || !contains(source, head)

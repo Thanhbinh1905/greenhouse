@@ -565,7 +565,7 @@ func view(s *Store, r *Run) Response {
 		} else {
 			v.Delivery = nil
 		}
-		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
+		stoppedHere := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
 		var work candidateWork
 		if !executionActive(r) {
@@ -574,7 +574,7 @@ func view(s *Store, r *Run) Response {
 		if held {
 			v.Blocked = append(v.Blocked, "another run holds unpublished or ambiguous candidate custody for "+writerScope(r.Submitted)+"; writer actions blocked")
 		}
-		if safe {
+		if stoppedHere {
 			if id == expectedSource {
 				v.Actions = append(v.Actions, "apply", "save", "resolve-rules")
 				if !held && r.Status == "outstanding-findings" && r.Repair == nil && r.RepairUsed == 0 && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit && repairable(r) {
@@ -621,7 +621,7 @@ func view(s *Store, r *Run) Response {
 				v.Run = &snapshot
 			}
 			v.Blocked = append(v.Blocked, "source head or branch moved; old-run advancement blocked")
-			if p := r.Pipeline; safe && !held && p != nil && p.Open() != nil {
+			if p := r.Pipeline; stoppedHere && !held && p != nil && p.Open() != nil {
 				v.Actions = append(v.Actions, "decide")
 			}
 		}
@@ -631,16 +631,16 @@ func view(s *Store, r *Run) Response {
 		if r.Pause != nil {
 			v.Explanation = pauseSentence(r)
 			v.Blocked = append(v.Blocked, "paused: backend "+r.Pause.Reason)
-			if safe && id == expectedSource {
+			if stoppedHere && id == expectedSource {
 				v.Actions = append(v.Actions, "resume", "rerun")
 				if r.Pause.AutoResumeAt != "" {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}
 			}
-		} else if safe && id == expectedSource && rerunnable(r) {
+		} else if stoppedHere && id == expectedSource && rerunnable(r) {
 			v.Actions = append(v.Actions, "rerun")
 		}
-		if safe && r.Successor == "" && (work.Owned || id == expectedSource && (r.Pause != nil || rerunnable(r))) {
+		if stoppedHere && r.Successor == "" && (work.Owned || id == expectedSource && (r.Pause != nil || rerunnable(r))) {
 			v.Actions = append(v.Actions, "rerun-from-start")
 		}
 		if r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit {
@@ -680,7 +680,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "decision required: "+v.Decision.Kind+" ("+strings.Join(v.Decision.Options, ", ")+")")
 		}
 		if r.Host != nil {
-			hostView(&v, r, e == nil && id == expectedSource, safe && id == expectedSource)
+			hostView(&v, r, e == nil && id == expectedSource, stoppedHere && id == expectedSource)
 		}
 		if r.Review != nil && r.Review.Unverifiable != "" {
 			v.Blocked = append(v.Blocked, "run "+r.ID+" is unverifiable because the "+r.Review.Unverifiable+"; start a new run")
