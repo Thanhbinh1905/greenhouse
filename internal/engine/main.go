@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 	"golang.org/x/sys/unix"
 )
+
+var stateCommitMu sync.Mutex
 
 type executorDuration string
 
@@ -380,6 +383,8 @@ func persistWithWriter(h string, s *Store, write func(string, []byte) error) err
 }
 
 func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) error) ([]byte, error) {
+	stateCommitMu.Lock()
+	defer stateCommitMu.Unlock()
 	rememberDiagnosticRetention(s)
 	garbage, err := compactHistory(h, s, write)
 	if err != nil {

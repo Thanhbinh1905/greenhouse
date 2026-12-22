@@ -191,15 +191,16 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 		} else if !diagnosticsExpired(run, now) {
 			continue
 		}
-		if _, live := s.Runs[id]; live {
-			matches, stateErr := cleanupStateMatches(home, s, id)
-			if stateErr != nil {
-				errs = append(errs, stateErr)
-				continue
-			}
-			if !matches {
-				continue
-			}
+		stateCommitMu.Lock()
+		matches, stateErr := cleanupStateMatches(home, s, id)
+		if stateErr != nil {
+			stateCommitMu.Unlock()
+			errs = append(errs, stateErr)
+			continue
+		}
+		if !matches {
+			stateCommitMu.Unlock()
+			continue
 		}
 		transcriptLock.Lock()
 		if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
@@ -268,6 +269,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 				}
 			}
 		}
+		stateCommitMu.Unlock()
 		if recorded && !pending && len(errs) == initialErrors {
 			finished = append(finished, id)
 		}
