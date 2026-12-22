@@ -21,7 +21,7 @@ func pipelineStageSummary(t *testing.T, result map[string]any) string {
 	var summaries []string
 	for _, raw := range stages {
 		stage := raw.(map[string]any)
-		summaries = append(summaries, fmt.Sprint(stage["name"], "=", stage["status"], ": ", stage["reason"]))
+		summaries = append(summaries, fmt.Sprint(stage["name"], " status=", stage["status"], " reason=", stage["reason"]))
 	}
 	return strings.Join(summaries, "; ")
 }
