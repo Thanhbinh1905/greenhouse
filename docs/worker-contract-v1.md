@@ -18,8 +18,8 @@ greenhouse axi pipeline --intent 'Describe the intended change' --target main --
 ```
 
 The command attaches the current worktree when no run exists. `pipeline` with an
-intent prepares a new full run and resolves its rules. Omit `--target` to use the
-repository's default target resolution. The intent and resolved target commit
+intent prepares a new full run and resolves its rules. A new run needs
+`--target`. The intent and resolved target commit
 become immutable after preparation. A supplied target must resolve to that same
 commit. An existing prepared run continues with:
 
@@ -146,6 +146,12 @@ Explicit `--run_id`, `--input_id`, `--gate_id`, `--expected`, and `--action_id`
 flags preserve a script's inspected identities. A changed gate or token then
 returns `outcome: "refused"` with `error: "stale run/input/gate/token"`.
 After a decision starts work, follow `watch` until the next stop.
+
+## Continue a stopped run
+
+`greenhouse axi inspect` returns the command that continues the run in `next`. Run it as printed, after replacing any text in `<...>`. See [the table of stopped states](pipeline.md#continue-a-stopped-run).
+
+The subcommands `rerun`, `rerun-from-start`, `resume`, `handback`, `recover`, `repair`, `resolve-conflict`, `resolve-rules`, `review` and `migrate` send the JSON operation of the same name and resolve the current identities, as `decide` does.
 
 ## Read output through Greenhouse
 
