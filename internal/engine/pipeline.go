@@ -40,21 +40,23 @@ type CommandPlan struct {
 	Grants         []PlanGrant       `json:"grants,omitempty"`
 }
 type StageResult struct {
-	StartedAt  string             `json:"started_at,omitempty"`
-	FinishedAt string             `json:"finished_at,omitempty"`
-	Checks     []forge.CheckState `json:"checks,omitempty"`
-	Name       string             `json:"name"`
-	URL        string             `json:"url,omitempty"`
-	Head       string             `json:"head,omitempty"`
-	Number     int                `json:"number,omitempty"`
-	Status     string             `json:"status"`
-	Inputs     string             `json:"inputs,omitempty"`
-	Candidate  string             `json:"candidate,omitempty"`
-	Reason     string             `json:"reason,omitempty"`
-	Commands   []CheckResult      `json:"commands,omitempty"`
-	Executions []string           `json:"executions,omitempty"`
-	Runs       int                `json:"runs"`
-	Repairs    int                `json:"repairs"`
+	StartedAt    string             `json:"started_at,omitempty"`
+	FinishedAt   string             `json:"finished_at,omitempty"`
+	Checks       []forge.CheckState `json:"checks,omitempty"`
+	Name         string             `json:"name"`
+	URL          string             `json:"url,omitempty"`
+	Head         string             `json:"head,omitempty"`
+	Number       int                `json:"number,omitempty"`
+	Status       string             `json:"status"`
+	Inputs       string             `json:"inputs,omitempty"`
+	Candidate    string             `json:"candidate,omitempty"`
+	PushBranch   string             `json:"push_branch,omitempty"`
+	PushExpected string             `json:"push_expected,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
+	Commands     []CheckResult      `json:"commands,omitempty"`
+	Executions   []string           `json:"executions,omitempty"`
+	Runs         int                `json:"runs"`
+	Repairs      int                `json:"repairs"`
 }
 type Step struct {
 	ID    string `json:"id"`
@@ -827,6 +829,9 @@ func advancePipeline(s *Store, r *Run) *Step {
 			step.Kind = "commands"
 		}
 		st.Status, st.Inputs, st.Candidate, st.Reason = "running", in, r.Candidate, ""
+		if st.Name == "push" && p.PullReuse != nil {
+			st.PushBranch, st.PushExpected = p.PullReuse.Branch, p.PullReuse.Head
+		}
 		st.StartedAt, st.FinishedAt = time.Now().UTC().Format(time.RFC3339), ""
 		if step.Kind != "delivery" {
 			st.Commands = nil
@@ -1046,9 +1051,6 @@ func completeStep(r *Run, o stepOutcome) error {
 		st.Status, st.Reason, st.Head, st.URL, st.Number = o.Status, o.Log, o.Head, o.URL, o.Stage.Number
 		st.Commands = append(st.Commands, o.Stage.Commands...)
 		p.PullReuse = o.PullReuse
-		if step.Stage == "push" && st.Status == "passed" && p.PullReuse != nil {
-			p.PullReuse.Head = r.Candidate
-		}
 		if o.PullNotice != "" {
 			p.PullNotice = o.PullNotice
 		}
@@ -1334,7 +1336,7 @@ func runDeliveryStageMutable(ctx context.Context, p *Pipeline, stage, candidate 
 				p.PullReuse = nil
 			} else {
 				found, err := prs.FindPullRequests(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, p.PullReuse.Branch)
-				if err != nil || len(found) != 1 || found[0].Number != p.PullReuse.Number || found[0].URL != p.PullReuse.URL || found[0].Base != p.Plan.PullBase || found[0].Head != p.PullReuse.Head && found[0].Head != candidate {
+				if err != nil || len(found) != 1 || found[0].Number != p.PullReuse.Number || found[0].URL != p.PullReuse.URL || found[0].Base != p.Plan.PullBase || found[0].Head != p.PullReuse.Head && !(found[0].Head == candidate && p.stage("push").PushBranch == p.PullReuse.Branch && p.stage("push").PushExpected == p.PullReuse.Head && p.stage("push").Candidate == candidate) {
 					p.PullNotice = fmt.Sprintf("PR %d (%s) is no longer open on Greenhouse's last pushed head; it was left untouched", p.PullReuse.Number, p.PullReuse.URL)
 					p.PullReuse = nil
 				} else {
@@ -1367,9 +1369,6 @@ func runDeliveryStageMutable(ctx context.Context, p *Pipeline, stage, candidate 
 				return out, candidate, ""
 			}
 			if fields[0] == candidate {
-				if p.PullReuse != nil {
-					p.PullReuse.Head = candidate
-				}
 				out.Status, out.Reason = "passed", "remote ref already points to exact candidate; push reconciled without replay"
 				return out, candidate, ""
 			}
@@ -1417,7 +1416,15 @@ func runDeliveryStageMutable(ctx context.Context, p *Pipeline, stage, candidate 
 		}
 		branch := strings.TrimPrefix(p.Ref, "refs/heads/")
 		if p.PullReuse != nil {
-			branch = p.PullReuse.Branch
+			found, inspectErr := client.FindPullRequests(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, p.PullReuse.Branch)
+			push := p.stage("push")
+			ownPush := push != nil && push.Status == "passed" && push.PushBranch == p.PullReuse.Branch && push.PushExpected == p.PullReuse.Head && push.Candidate == candidate
+			if inspectErr != nil || len(found) != 1 || found[0].Number != p.PullReuse.Number || found[0].URL != p.PullReuse.URL || found[0].Base != p.Plan.PullBase || found[0].Head != p.PullReuse.Head && !(found[0].Head == candidate && ownPush) {
+				p.PullNotice = fmt.Sprintf("PR %d (%s) moved after Greenhouse's last push; it was left untouched", p.PullReuse.Number, p.PullReuse.URL)
+				p.PullReuse = nil
+			} else {
+				branch = p.PullReuse.Branch
+			}
 		}
 		title := p.PullTitle
 		if title == "" {
