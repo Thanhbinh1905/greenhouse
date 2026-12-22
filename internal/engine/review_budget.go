@@ -43,6 +43,12 @@ func reviewBudget() (time.Duration, string, error) {
 	return defaultReviewBudget, "default", nil
 }
 
+func nameRoundLimit(x *Execution, limit int) {
+	if x.Diagnostic == "" {
+		x.Diagnostic = fmt.Sprintf("review round limit %d (settings limit) reached before every path was covered", limit)
+	}
+}
+
 func reviewBudgetExhausted(x *Execution, attempts int) string {
 	limit := reviewBudgetForExecution(x.ReviewBudget).String()
 	if x.BudgetSource != "" {
@@ -314,6 +320,8 @@ func settleReviewBudget(done, previous reviewOutcome, exhausted string) reviewOu
 			}
 		}
 		settled.Result.Verdict, settled.Status = "partial", "partial-review"
+		settled.Answer.Reason, settled.Answer.Diagnostic = "", exhausted
+		return settled
 	} else {
 		switch settled.Result.Verdict {
 		case "clean":

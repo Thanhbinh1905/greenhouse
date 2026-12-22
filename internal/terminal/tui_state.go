@@ -344,7 +344,7 @@ func reviewStep(v engine.Response) tuiStep {
 		return tuiStep{name, stepWaiting, "decision required · " + budget}
 	case r.Pipeline != nil && r.Pipeline.Outcome != "" && (r.Pipeline.Status == "ci-ready" || r.Pipeline.Status == "locally-ready"):
 		state := stepDone
-		if r.Pipeline.Outcome == "accepted-risk" {
+		if r.Pipeline.Outcome == "accepted-risk" || r.Pipeline.Outcome == "partial-review" {
 			state = stepWaiting
 		}
 		return tuiStep{name, state, strings.ToLower(engine.OutcomeLabel(r.Pipeline.Outcome)) + " · " + r.Pipeline.Status}
@@ -408,6 +408,10 @@ func stateNotes(v engine.Response, agents []string, fresh bool) []string {
 	}
 	if !fresh {
 		notes = append(notes, "Reconnecting to the Greenhouse daemon. The last state stays on screen; actions are disabled until fresh state arrives.")
+	}
+	if x := r.Review; x != nil && x.Result != nil && len(x.Result.Uncovered) > 0 {
+		notes = append(notes, "Partial review: some changed files were not reviewed.")
+		notes = append(notes, engine.NotReviewedLines(x.Result.Uncovered)...)
 	}
 	if followOnly(v) {
 		if r.Host != nil {

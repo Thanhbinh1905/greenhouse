@@ -167,7 +167,9 @@ func statePage(v engine.Response, live string, details bool) string {
 		}
 		fmt.Fprintln(&page, wrapWords(fmt.Sprintf("Host: %s | grant %s | %s | current %t", engine.HostLabel(&x.Host), x.Grant, outcome, x.Current), terminalWidth()))
 	}
-	if r.Review != nil && r.Review.Status != "running" {
+	if r.Review != nil && r.Review.Status != "running" && r.Review.Usage.Unknown() {
+		fmt.Fprintf(&page, "Review usage: unknown | %d ms\n", r.Review.Usage.WallMS)
+	} else if r.Review != nil && r.Review.Status != "running" {
 		fmt.Fprintf(&page, "Review usage: %d tokens | $%.6f | %d ms\n", r.Review.Usage.Tokens, r.Review.Usage.CostUSD, r.Review.Usage.WallMS)
 	}
 	for _, rule := range v.Rules {
@@ -268,6 +270,12 @@ func statePage(v engine.Response, live string, details bool) string {
 		}
 		if x.Result != nil {
 			fmt.Fprintf(&page, "Reported model: %s/%s\nCoverage: %s\n", x.Result.ReportedProvider, x.Result.ReportedModel, strings.Join(x.Result.Coverage, ", "))
+			if len(x.Result.Uncovered) > 0 {
+				fmt.Fprintln(&page, "PARTIAL REVIEW: some changed files were not reviewed")
+				for _, line := range engine.NotReviewedLines(x.Result.Uncovered) {
+					fmt.Fprintln(&page, line)
+				}
+			}
 			for _, f := range x.Result.Findings {
 				fmt.Fprintf(&page, "%s %s %s:%d-%d %s\nAction: %s\nRule: %s | ID: %s\n", f.Priority, f.Origin, f.File, f.Start, f.End, f.Explanation, f.Action, f.Rule, displayID(f.ID, terminalWidth()))
 			}
