@@ -56,10 +56,31 @@ func findingContent(worktree, head, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if mode == "160000" {
+	switch mode {
+	case "":
+		return nil, nil
+	case "160000":
 		return []byte("Subproject commit " + pin + "\n"), nil
 	}
 	return repository.ReadBounded(worktree, reviewBlobLimit, "cat-file", "blob", head+":"+path)
+}
+
+func findingLines(x *Execution, f Finding) ([]string, error) {
+	headsBeforeDeletion := append([]string{x.ReviewBase}, x.AcceptedHeads...)
+	for _, head := range append([]string{f.Head}, headsBeforeDeletion...) {
+		if head == "" {
+			continue
+		}
+		content, err := findingContent(x.Source.Worktree, head, f.File)
+		if err != nil {
+			return nil, errors.New("cannot read finding content at reviewed head")
+		}
+		lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
+		if len(content) > 0 && f.End <= len(lines) {
+			return lines[f.Start-1 : f.End], nil
+		}
+	}
+	return nil, errors.New("finding range outside reviewed file")
 }
 
 type reviewSubmodule struct {
