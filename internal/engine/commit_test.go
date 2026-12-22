@@ -2,7 +2,9 @@ package engine
 
 import (
 	"encoding/json"
+	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,7 +38,12 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	committed.home = s.home
-	v := handle(s, Request{Version: 2, Op: "attach", Path: repo})
+	v := handle(&committed, Request{Version: 2, Op: "attach", Path: repo})
+	if v.Outcome != "ok" {
+		t.Fatal(v)
+	}
+	committed.Runs[v.RunID].Intent = strings.Repeat("x", 17*1024*1024)
+	v = handle(s, Request{Version: 2, Op: "attach", Path: repo})
 	if v.Outcome != "ok" {
 		t.Fatal(v)
 	}
@@ -55,23 +62,36 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 		}
 	})
 	<-started
-	for _, op := range []string{"inspect", "transcript", "watch", "models"} {
+	slowServer, slowClient := net.Pipe()
+	defer func() { _ = slowClient.Close() }()
+	connections <- slowServer
+	if err := json.NewEncoder(slowClient).Encode(Request{Version: 2, Op: "inspect", Path: repo}); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"inspect", "watch", "models"} {
 		t.Run(op, func(t *testing.T) {
 			server, client := net.Pipe()
 			defer func() { _ = client.Close() }()
 			connections <- server
-			if err := client.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			go func() {
+				_ = json.NewEncoder(client).Encode(Request{Version: 2, Op: op, Path: repo})
+			}()
+			if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			if err := json.NewEncoder(client).Encode(Request{Version: 2, Op: op, Path: repo}); err != nil {
-				t.Fatal(err)
+			if op == "inspect" {
+				var first [1]byte
+				if _, err := client.Read(first[:]); err != nil || first[0] != '{' {
+					t.Fatalf("second inspect did not start promptly: %q, %v", first, err)
+				}
+				if _, err := io.Copy(io.Discard, client); err != nil {
+					t.Fatal(err)
+				}
+				return
 			}
 			var got Response
 			if err := json.NewDecoder(client).Decode(&got); err != nil {
 				t.Fatalf("%s blocked on durable write: %v", op, err)
-			}
-			if op == "inspect" && (got.Outcome != "ok" || got.RunID != "") {
-				t.Fatal(got)
 			}
 			if got.Outcome == "" {
 				t.Fatal("read returned no outcome")

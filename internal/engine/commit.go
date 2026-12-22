@@ -28,7 +28,7 @@ func (c progressDeadlineConn) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
 		n := min(len(p), 16*1024)
-		if err := c.Conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
+		if err := c.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
 			return written, err
 		}
 		count, err := c.Conn.Write(p[:n])
@@ -74,7 +74,8 @@ func commitWhileServing(readSnapshot func() (*Store, error), connections <-chan 
 						continue
 					}
 				}
-				reply(c, q, handle(snapshot, q))
+				v := handle(snapshot, q)
+				go reply(c, q, v)
 			} else if q.Op == "watch" || q.Op == "models" {
 				reply(c, q, Response{Outcome: "refused", Error: "storage commit in progress; retry the read request"})
 			} else if len(pending) == cap(pending) {
