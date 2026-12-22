@@ -114,7 +114,7 @@ elif os.path.exists(root+'/sleep-'+name):
     time.sleep(float(open(root+'/sleep-'+name).read()))
 if os.path.exists(root+'/kill-'+name):
     import signal
-    ` + runnerKill("os.getppid()", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"") + `
+    ` + runnerKillChild("os.getppid()", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"") + `
 required=root+'/require-'+name
 if os.path.exists(required):
     want=open(required).read()
@@ -1222,8 +1222,8 @@ func gitWrapper(t *testing.T, root string) string {
 	}
 	writeExecutable(t, filepath.Join(dir, "git"), `#!/bin/sh
 case " $* " in
-*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKill("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
-*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKill("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
+*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKillChild("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
+*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKillChild("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
 esac
 exec "`+real+`" "$@"
 `)

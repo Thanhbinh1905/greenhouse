@@ -181,9 +181,7 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 		if err != nil || json.Unmarshal(b, &pid) != nil {
 			t.Fatalf("daemon pid: %v %s", err, b)
 		}
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-			t.Fatal(err)
-		}
+		signalExpectedDaemon(t, pid, s.home, syscall.SIGKILL)
 		waitDaemonExit(t, s.home)
 		if err := os.Remove(filepath.Join(s.root, "block-test")); err != nil {
 			t.Fatal(err)

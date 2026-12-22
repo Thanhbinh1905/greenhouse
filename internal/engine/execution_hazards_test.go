@@ -49,9 +49,7 @@ func TestReviewMovementAndUnknownRestart(t *testing.T) {
 				if json.Unmarshal(pidBytes, &pid) != nil || pid <= 0 {
 					t.Fatal("invalid fixture daemon identity")
 				}
-				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-					t.Fatal(err)
-				}
+				signalExpectedDaemon(t, pid, home, syscall.SIGKILL)
 				lock, err := os.OpenFile(filepath.Join(home, "lock"), os.O_RDWR, 0600)
 				if err != nil {
 					t.Fatal(err)

@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from daemon_cleanup import sweep_daemons
+from process_signal import signal_expected
 
 binary = str(Path(sys.argv[1]).resolve())
 evidence = Path(sys.argv[2])
@@ -123,15 +124,11 @@ class Fixture:
         pid = self.state / "pid"
         if pid.exists():
             value = json.loads(pid.read_text())
-            try:
-                cmd = Path(f"/proc/{value}/cmdline").read_bytes().split(b"\0")
-            except FileNotFoundError:
+            if not signal_expected(value, signal.SIGTERM, command=lambda args: args[:2] == [binary.encode(), b"daemon"], expected_executable=binary, home=self.state):
                 return
-            if cmd[:2] == [binary.encode(), b"daemon"]:
-                os.kill(value, signal.SIGTERM)
-                end = time.monotonic() + 5
-                while Path(f"/proc/{value}").exists() and time.monotonic() < end:
-                    time.sleep(0.05)
+            end = time.monotonic() + 5
+            while Path(f"/proc/{value}").exists() and time.monotonic() < end:
+                time.sleep(0.05)
 
 
 class Session:
@@ -548,4 +545,4 @@ finally:
     try:
         tmux("kill-server", check=False)
     finally:
-        sweep_daemons(root)
+        sweep_daemons(root, binary)
