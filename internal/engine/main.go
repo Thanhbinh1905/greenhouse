@@ -2220,6 +2220,9 @@ func finishReview(r *Run, done reviewOutcome) {
 	r.Status, r.Review.Status, r.Review.Log = status, status, done.Log
 	r.Review.Result = done.Result
 	if done.Result != nil {
+		if status == "clean-review" || status == "outstanding-findings" {
+			dismissAccepted(r.Review, done.Result)
+		}
 		if r.Host != nil && (status == "clean-review" || status == "outstanding-findings") {
 			r.HostFindings = append([]Finding{}, done.Result.Findings...)
 			checks := map[string]ResolutionCheck{}
@@ -2254,6 +2257,12 @@ func finishReview(r *Run, done reviewOutcome) {
 					r.HostHistory[i].Finding = finding
 				} else {
 					r.HostHistory = append(r.HostHistory, PriorFinding{Finding: finding, State: "open"})
+				}
+			}
+			for i, prior := range r.HostHistory {
+				_, dismissed := findingByID(done.Result.Dismissed, prior.ID)
+				if dismissed && done.Result.DismissalReasons[prior.ID] == acceptedDismissal {
+					r.HostHistory[i].State = "dismissed"
 				}
 			}
 			for _, conflict := range done.Result.Conflicts {

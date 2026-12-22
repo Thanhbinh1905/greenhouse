@@ -271,6 +271,7 @@ func FindingIDs(findings []Finding) []string {
 
 func recordReview(r *Run, x *Execution) {
 	p := r.Pipeline
+	dismissAccepted(x, x.Result)
 	carried, informational := Outstanding(r)
 	carried = append(carried, informational...)
 	index := map[string]int{}
@@ -304,6 +305,9 @@ func recordReview(r *Run, x *Execution) {
 	}
 	responder, _ := pendingResponses(r)
 	for _, finding := range carried {
+		if _, dismissed := findingByID(x.Result.Dismissed, finding.ID); dismissed {
+			continue
+		}
 		check, answered := checks[finding.ID]
 		repair := ""
 		if responder != nil {

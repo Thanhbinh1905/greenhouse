@@ -725,7 +725,7 @@ func TestHostAcceptedHeadTargetMergeReview(t *testing.T) {
 		name, targetLine string
 		introduced       bool
 	}{
-		{name: "unchanged finding remains open without a resolution", targetLine: "third baseline"},
+		{name: "unchanged finding is dismissed", targetLine: "third baseline"},
 		{name: "target-introduced finding remains blocking", targetLine: "target change", introduced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -813,18 +813,11 @@ v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[f]}`
 			if !tc.introduced {
 				dismissed, _ := result["dismissed_findings"].([]any)
 				reasons, _ := result["dismissal_reasons"].(map[string]any)
-				if result["status"] != "outstanding-findings" || len(findings) != 1 || len(dismissed) != 1 || dismissed[0].(map[string]any)["id"] != first["id"] || reasons[first["id"].(string)] != "out of scope: byte-identical finding code since accepted head" || result["accepted_heads"].([]any)[0].(map[string]any)["candidate"] != acceptedHead {
-					t.Fatalf("accepted code still needs an explicit resolution: %v", result)
+				if result["status"] != "clean-review" || len(findings) != 0 || len(dismissed) != 1 || dismissed[0].(map[string]any)["id"] != first["id"] || reasons[first["id"].(string)] != "out of scope: byte-identical finding code since accepted head" || result["accepted_heads"].([]any)[0].(map[string]any)["candidate"] != acceptedHead {
+					t.Fatalf("unchanged accepted code should be dismissed: %v", result)
 				}
-			} else {
-				introducedFinding := false
-				for _, item := range findings {
-					finding := item.(map[string]any)
-					introducedFinding = introducedFinding || finding["priority"] == "P1" && finding["start"] == float64(3)
-				}
-				if result["status"] != "outstanding-findings" || !introducedFinding {
-					t.Fatalf("target-introduced finding should block: %v", result)
-				}
+			} else if result["status"] != "outstanding-findings" || len(findings) != 1 || findings[0].(map[string]any)["priority"] != "P1" || findings[0].(map[string]any)["start"] != float64(3) {
+				t.Fatalf("target-introduced finding should block: %v", result)
 			}
 		})
 	}

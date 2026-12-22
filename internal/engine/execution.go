@@ -1352,6 +1352,33 @@ func parseReview(b []byte, x *Execution) (*Verdict, error) {
 	}
 	return verdictFrom(answer, x)
 }
+
+const acceptedDismissal = "out of scope: byte-identical finding code since accepted head"
+
+// dismissAccepted closes carried blocking findings on lines of an accepted head; that decision needs no reviewer answer.
+func dismissAccepted(x *Execution, v *Verdict) {
+	for _, prior := range x.PriorFindings {
+		f := prior.Finding
+		if _, reported := findingByID(v.Findings, f.ID); reported || f.Priority != "P0" && f.Priority != "P1" {
+			continue
+		}
+		if _, dismissed := findingByID(v.Dismissed, f.ID); dismissed {
+			continue
+		}
+		if !slices.ContainsFunc(x.AcceptedHeads, func(accepted string) bool {
+			return findingBytesMatchAcceptedHead(x.Source.Worktree, f.Head, accepted, f.File, f.Start, f.End) &&
+				findingBytesMatchAcceptedHead(x.Source.Worktree, x.Rules.Candidate, accepted, f.File, f.Start, f.End)
+		}) {
+			continue
+		}
+		v.Dismissed = append(v.Dismissed, f)
+		if v.DismissalReasons == nil {
+			v.DismissalReasons = map[string]string{}
+		}
+		v.DismissalReasons[f.ID] = acceptedDismissal
+	}
+}
+
 func findingUnchangedSinceAccepted(x *Execution, f Finding) bool {
 	for _, accepted := range x.AcceptedHeads {
 		if findingBytesMatchAcceptedHead(x.Source.Worktree, f.Head, accepted, f.File, f.Start, f.End) {
@@ -1667,7 +1694,7 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 			if v.DismissalReasons == nil {
 				v.DismissalReasons = map[string]string{}
 			}
-			v.DismissalReasons[f.ID] = "out of scope: byte-identical finding code since accepted head"
+			v.DismissalReasons[f.ID] = acceptedDismissal
 			continue
 		}
 		if len(f.Conflicts) > 0 {

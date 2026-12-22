@@ -200,6 +200,30 @@ func TestPipelineAcceptedHeadsRequireMatchingReviewInputs(t *testing.T) {
 	}
 }
 
+func TestPipelineReviewClosesAcceptedFindingWithoutAnAnswer(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("accepted code\nother line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "accepted head")
+	accepted := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	finding := Finding{ID: "kept", Priority: "P1", Action: "Fix it", File: "sample.txt", Start: 1, End: 1, Head: accepted}
+	changed := Finding{ID: "changed", Priority: "P1", Action: "Fix it", File: "sample.txt", Start: 2, End: 2, Head: accepted}
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("accepted code\nedited line\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "edit")
+	r := &Run{Findings: []Finding{finding, changed}, Pipeline: &Pipeline{}}
+	x := &Execution{Source: repository.Identity{Worktree: repo}, Rules: InputIdentity{Candidate: strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))}, AcceptedHeads: []string{accepted}, PriorFindings: []PriorFinding{{Finding: finding}, {Finding: changed}}, Result: &Verdict{Verdict: "clean"}}
+	recordReview(r, x)
+	blocking, _ := Outstanding(r)
+	if len(blocking) != 1 || blocking[0].ID != "changed" || len(x.Result.Dismissed) != 1 {
+		t.Fatalf("only the finding on changed lines may stay open: %+v dismissed %+v", blocking, x.Result.Dismissed)
+	}
+}
+
 func TestFindingBytesMatchAcceptedHead(t *testing.T) {
 	_, repo, _ := fixture(t)
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("accepted code\nother line\n"), 0600); err != nil {
