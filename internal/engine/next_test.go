@@ -403,3 +403,25 @@ func TestStoppedHostRunNamesTheCommandThatContinues(t *testing.T) {
 		t.Fatalf("%s gave no fresh host run on the merged head: host %v, submitted %v", next, run["host"], run["submitted"])
 	}
 }
+
+func TestNextCommandReleasesTheRunThatHoldsTheBranch(t *testing.T) {
+	t.Parallel()
+	s := stoppedPipeline(t, "auto", 6, stoppedPlan, map[string]string{"review-mode": "findings", "fix-content": "APPEND", "fix-then-review": "docs-missing"}).settle()
+	holder := runOf(t, s.v)
+	other := *s
+	other.repo = filepath.Join(s.root, "second")
+	git(t, s.repo, "worktree", "add", "-q", "--force", other.repo, strings.TrimSpace(git(t, s.repo, "branch", "--show-current")))
+	other.shell("greenhouse axi pipeline --intent 'Change the sample' --target " + holder["target"].(string))
+	other.commit(other.repo, "author.txt")
+
+	next, _ := other.shell("greenhouse axi inspect")["next"].(string)
+	if want := "cd '" + s.repo + "' && greenhouse axi rerun-from-start --run " + holder["id"].(string); next != want {
+		t.Fatalf("next = %q, want %q", next, want)
+	}
+	if got := other.shell(next); got["outcome"] != "ok" {
+		t.Fatalf("%s refused: %v", next, got["error"])
+	}
+	if next, _ = other.shell("greenhouse axi inspect")["next"].(string); strings.HasPrefix(next, "cd ") {
+		t.Fatalf("the released branch still names the old holder: %q", next)
+	}
+}

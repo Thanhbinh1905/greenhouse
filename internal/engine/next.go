@@ -164,14 +164,14 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 	if r.Recovery != nil {
 		return command(r, "recover", "--choice "+recoverChoice(r, moved), "--reason '<why>'")
 	}
+	if holder := custodyHolder(s, r); holder != nil && !w.Owned {
+		id, err := repository.Resolve(holder.Submitted.Worktree)
+		return "cd " + shellQuote(holder.Submitted.Worktree) + " && " + nextCommand(s, holder, err != nil || id != effectiveSource(holder), ownedWork(holder))
+	}
 	p := r.Pipeline
 	ready := p != nil && (p.Status == "ci-ready" || p.Status == "locally-ready")
 	if moved || w.Altered || p != nil && !ready && !released(p) && planChanged(s, r) {
 		return freshCommand(r, w.Owned, "")
-	}
-	if holder := custodyHolder(s, r); holder != nil {
-		id, err := repository.Resolve(holder.Submitted.Worktree)
-		return "cd " + shellQuote(holder.Submitted.Worktree) + " && " + nextCommand(s, holder, err != nil || id != effectiveSource(holder), ownedWork(holder))
 	}
 	if r.Pause != nil {
 		return command(r, "resume")
