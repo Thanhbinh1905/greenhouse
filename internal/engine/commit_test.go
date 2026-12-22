@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+func TestProgressDeadlineConnStopsWritingToSilentClient(t *testing.T) {
+	server, client := net.Pipe()
+	defer func() { _ = server.Close() }()
+	defer func() { _ = client.Close() }()
+	started := time.Now()
+	_, err := (progressDeadlineConn{Conn: server, timeout: 50 * time.Millisecond}).Write(make([]byte, 1024*1024))
+	if err == nil {
+		t.Fatal("write to a silent client succeeded")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("write to a silent client took %s", elapsed)
+	}
+}
+
 func TestReadsDuringBlockedCommit(t *testing.T) {
 	_, repo, home := fixture(t)
 	s, err := load(home)
