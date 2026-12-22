@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -226,6 +227,31 @@ func (g GitHubForge) Checks(ctx context.Context, owner, repo, head string, pullN
 	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/commits/" + url.PathEscape(head) + "/check-runs?per_page=100"
 	if err := g.request(ctx, http.MethodGet, path, nil, &result); err != nil {
 		return false, "", err
+	}
+	progress := CheckProgress{Known: result.TotalCount <= len(result.CheckRuns)}
+	progressStates := make([]CheckState, 0, len(result.CheckRuns))
+	for _, check := range result.CheckRuns {
+		if check.HeadSHA != head {
+			continue
+		}
+		state := CheckState{Name: check.Name, Status: check.Status, Conclusion: check.Conclusion, Head: check.HeadSHA}
+		progressStates = append(progressStates, state)
+		if check.Status != "completed" {
+			progress.Running = append(progress.Running, check.Name)
+		}
+	}
+	sort.Slice(progressStates, func(i, j int) bool {
+		if progressStates[i].Name != progressStates[j].Name {
+			return progressStates[i].Name < progressStates[j].Name
+		}
+		return progressStates[i].Status < progressStates[j].Status
+	})
+	sort.Strings(progress.Running)
+	progress.Checks = progressStates
+	stateBytes, _ := json.Marshal(progressStates)
+	progress.State = string(stateBytes)
+	if observe, ok := ctx.Value(checkProgressObserverKey{}).(func(CheckProgress)); ok {
+		observe(progress)
 	}
 	if observe, ok := ctx.Value(checkObserverKey{}).(func([]CheckState)); ok {
 		states := make([]CheckState, 0, len(required))
