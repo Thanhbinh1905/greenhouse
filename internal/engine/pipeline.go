@@ -334,7 +334,7 @@ func pullRequestBody(p *Pipeline, head string) string {
 	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", strings.Join(strings.Fields(p.Intent), " "))
 	findings := map[string]Finding{}
 	for _, review := range p.Reviews {
-		if review.Result != nil {
+		if review.Result != nil && review.Unverifiable == "" {
 			for _, finding := range review.Result.Findings {
 				findings[finding.ID] = finding
 			}
