@@ -87,7 +87,9 @@ The docs stage also needs the current review to report documentation as `documen
 - The PR adapter updates an existing PR instead of creating a duplicate. The PR number and URL persist for CI reconciliation.
 - `GREENHOUSE_GITHUB_API` can point to a local fixture; production defaults to GitHub's API. For each forge request, Greenhouse resolves authentication from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`. If none is available, the PR stage fails with `forge auth: no GitHub token; set GH_TOKEN or run gh auth login`.
 - CI requires each named check exactly once, completed successfully for the exact candidate SHA. During polling, the adapter verifies that the persisted PR number still points to that SHA.
-- Unlisted green checks do not establish readiness. Missing, duplicate, pending, failed, stale and unknown checks block CI readiness.
+- CI waits up to 10 minutes without a queued or running check or a check-state change. It then parks with `no check is running and required check <name> has not appeared for 10 minutes`. A queued or running check, or changed check state, resets the idle timer.
+- CI also has a 60-minute total limit. It parks with `CI still running after 60 minutes: <names>` when a check never finishes. Incomplete check-run pages make progress unknown, so they do not trigger the idle limit; the total limit still applies.
+- Failed checks outside `required_checks` do not fail the stage. Missing, duplicate, pending, failed, stale and unknown required checks block CI readiness.
 - Transport failures get at most three attempts (two retries) with persisted exponential backoff. Exhaustion parks the run without dispatching a fixer.
 
 ### Unconfigured and not-applicable stages

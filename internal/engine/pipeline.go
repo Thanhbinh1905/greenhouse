@@ -109,6 +109,18 @@ type stepOutcome struct {
 var pipelineStages = []string{"intent", "sync", "review", "test", "docs", "lint", "push", "pr", "ci"}
 var gateStages = map[string]bool{"test": true, "lint": true, "docs": true, "ci": true}
 
+type ciLimitsKey struct{}
+
+type ciLimits struct {
+	idle  time.Duration
+	total time.Duration
+	poll  time.Duration
+}
+
+func withCILimits(ctx context.Context, idle, total, poll time.Duration) context.Context {
+	return context.WithValue(ctx, ciLimitsKey{}, ciLimits{idle: idle, total: total, poll: poll})
+}
+
 func trustedPlanFor(s *Store, id repository.Identity) (CommandPlan, map[string]string, error) {
 	var plan CommandPlan
 	path, b, repoStatus := repositoryPipeline(s, id)
@@ -1350,11 +1362,53 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 				log(append(b, '\n'))
 			}
 		})
-		deadline := time.NewTimer(10 * time.Minute)
-		defer deadline.Stop()
+		limits := ciLimits{idle: 10 * time.Minute, total: 60 * time.Minute, poll: 5 * time.Second}
+		if injected, ok := ctx.Value(ciLimitsKey{}).(ciLimits); ok {
+			if injected.idle > 0 {
+				limits.idle = injected.idle
+			}
+			if injected.total > 0 {
+				limits.total = injected.total
+			}
+			if injected.poll > 0 {
+				limits.poll = injected.poll
+			}
+		}
+		started := time.Now()
+		totalCtx, cancelTotal := context.WithTimeout(ctx, limits.total)
+		defer cancelTotal()
+		ctx = totalCtx
+		lastProgress := started
+		lastState := ""
+		var running []string
+		known := false
+		progressCtx := ctx
+		ctx = forge.WithCheckProgressObserver(progressCtx, func(progress forge.CheckProgress) {
+			if progress.State != lastState || progress.Known != known {
+				lastProgress = time.Now()
+				lastState = progress.State
+			}
+			running = progress.Running
+			known = progress.Known
+			if notify, ok := progressCtx.Value(checkProgressKey{}).(func([]forge.CheckState)); ok {
+				notify(progress.Checks)
+			}
+			b, _ := json.Marshal(progress.Checks)
+			if log, ok := progressCtx.Value(stageLogKey{}).(func([]byte)); ok {
+				log(append(b, '\n'))
+			}
+		})
 		for {
 			passed, reason, err := client.Checks(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, candidate, pr.Number, p.Plan.RequiredChecks)
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) && time.Since(started) >= limits.total {
+					names := strings.Join(running, ", ")
+					if names == "" {
+						names = strings.Join(p.Plan.RequiredChecks, ", ")
+					}
+					out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+					return out, candidate, ""
+				}
 				out.Status, out.Reason = "failed", "check inspection failed: "+err.Error()
 				if forge.IsAuthError(err) {
 					out.Reason = err.Error()
@@ -1372,15 +1426,54 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 				}
 				return out, candidate, ""
 			}
-			poll := time.NewTimer(5 * time.Second)
+			if time.Since(started) >= limits.total {
+				names := strings.Join(running, ", ")
+				if names == "" {
+					names = strings.TrimPrefix(reason, "missing required check: ")
+					if names == reason {
+						names = strings.TrimPrefix(reason, "checks pending: ")
+					}
+					if names == reason || names == "" {
+						names = strings.Join(p.Plan.RequiredChecks, ", ")
+					}
+				}
+				out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+				return out, candidate, ""
+			}
+			idleElapsed := time.Since(lastProgress)
+			if known && len(running) == 0 && idleElapsed >= limits.idle {
+				missing := strings.TrimPrefix(reason, "missing required check: ")
+				if missing == reason {
+					missing = "required check"
+				}
+				out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not appeared for 10 minutes", missing)
+				return out, candidate, ""
+			}
+			wait := limits.poll
+			if remaining := limits.total - time.Since(started); remaining < wait {
+				wait = remaining
+			}
+			if known && len(running) == 0 {
+				if remaining := limits.idle - idleElapsed; remaining < wait {
+					wait = remaining
+				}
+			}
+			if wait < 0 {
+				wait = 0
+			}
+			poll := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				poll.Stop()
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) && time.Since(started) >= limits.total {
+					names := strings.Join(running, ", ")
+					if names == "" {
+						names = strings.Join(p.Plan.RequiredChecks, ", ")
+					}
+					out.Status, out.Reason = "needs-decision", "CI still running after 60 minutes: "+names
+					return out, candidate, ""
+				}
 				out.Status, out.Reason = "cancelled", "CI polling cancelled"
-				return out, candidate, ""
-			case <-deadline.C:
-				poll.Stop()
-				out.Status, out.Reason = "needs-decision", "CI checks did not become ready within 10 minutes: "+reason
 				return out, candidate, ""
 			case <-poll.C:
 			}

@@ -9,8 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/forge"
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
@@ -110,6 +113,122 @@ func TestDeliveryPipelinePushesCreatesPRAndWaitsForExactChecks(t *testing.T) {
 	ci, _, _ := runDeliveryStage(context.Background(), p, "ci", id.Head)
 	if ci.Status != "passed" {
 		t.Fatalf("CI stage failed: %+v", ci)
+	}
+}
+
+func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		responses  []string
+		wantStatus string
+		wantReason string
+	}{
+		{
+			name: "running optional check outlives idle limit",
+			responses: []string{
+				`{"total_count":1,"check_runs":[{"name":"race","status":"in_progress","head_sha":"HEAD"}]}`,
+				`{"total_count":2,"check_runs":[{"name":"race","status":"completed","conclusion":"success","head_sha":"HEAD"},{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
+			},
+			wantStatus: "passed",
+		},
+		{
+			name:       "idle names missing required check",
+			responses:  []string{`{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"failure","head_sha":"HEAD"}]}`},
+			wantStatus: "needs-decision",
+			wantReason: "no check is running and required check test has not appeared for 10 minutes",
+		},
+		{
+			name: "state change resets idle limit",
+			responses: []string{
+				`{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
+				`{"total_count":1,"check_runs":[{"name":"optional","status":"completed","conclusion":"failure","head_sha":"HEAD"}]}`,
+				`{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
+			},
+			wantStatus: "passed",
+		},
+		{
+			name:       "failed optional check does not fail stage",
+			responses:  []string{`{"total_count":2,"check_runs":[{"name":"optional","status":"completed","conclusion":"failure","head_sha":"HEAD"},{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`},
+			wantStatus: "passed",
+		},
+		{
+			name:       "total names running check",
+			responses:  []string{`{"total_count":1,"check_runs":[{"name":"race","status":"in_progress","head_sha":"HEAD"}]}`},
+			wantStatus: "needs-decision",
+			wantReason: "CI still running after 60 minutes: race",
+		},
+		{
+			name: "incomplete pages do not count as idle",
+			responses: []string{
+				`{"total_count":2,"check_runs":[{"name":"race","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
+				`{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"success","head_sha":"HEAD"}]}`,
+			},
+			wantStatus: "passed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := filepath.Join(t.TempDir(), "repo")
+			if err := os.Mkdir(repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "init", "-b", "greenhouse/test")
+			if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("candidate\\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "add", "README.md")
+			git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+			id, err := repository.Resolve(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/repos/acme/garden/pulls/8" {
+					_, _ = w.Write([]byte(`{"number":8,"head":{"sha":"` + id.Head + `"}}`))
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/check-runs") {
+					i := int(calls.Add(1)) - 1
+					if tc.name == "running optional check outlives idle limit" && i == 0 || tc.name == "state change resets idle limit" && i == 1 {
+						time.Sleep(150 * time.Millisecond)
+					}
+					if i >= len(tc.responses) {
+						i = len(tc.responses) - 1
+					}
+					_, _ = w.Write([]byte(strings.ReplaceAll(tc.responses[i], `HEAD`, id.Head)))
+					return
+				}
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			t.Setenv("GREENHOUSE_GITHUB_API", server.URL)
+			p := Pipeline{Plan: CommandPlan{Remote: "fixture", GitHubOwner: "acme", GitHubRepo: "garden", RequiredChecks: []string{"test"}}, Worktree: repo, Ref: id.Branch}
+			p.Stages = []StageResult{{Name: "pr", Number: 8, Head: id.Head}}
+			idle, total := 100*time.Millisecond, 3*time.Second
+			if tc.name == "total names running check" {
+				idle, total = 100*time.Millisecond, time.Second
+			}
+			var observed [][]forge.CheckState
+			ctx := withCILimits(context.Background(), idle, total, time.Millisecond)
+			ctx = context.WithValue(ctx, checkProgressKey{}, func(checks []forge.CheckState) {
+				observed = append(observed, checks)
+			})
+			ci, _, _ := runDeliveryStage(ctx, p, "ci", id.Head)
+			if ci.Status != tc.wantStatus || tc.wantReason != "" && ci.Reason != tc.wantReason {
+				t.Fatalf("CI stage = %q %q, want %q %q (calls=%d)", ci.Status, ci.Reason, tc.wantStatus, tc.wantReason, calls.Load())
+			}
+			if tc.name == "running optional check outlives idle limit" && (calls.Load() < 2 || len(ci.Checks) != 1 || ci.Checks[0].Name != "test" || len(observed) < 2 || observed[0][0].Name != "race" || observed[0][0].Status != "in_progress") {
+				t.Fatalf("running check did not stay under observation until test appeared or leaked into required checks: calls=%d checks=%v progress=%v", calls.Load(), ci.Checks, observed)
+			}
+			if tc.name == "state change resets idle limit" && calls.Load() < 3 {
+				t.Fatalf("state change did not reset idle timer: calls=%d", calls.Load())
+			}
+			if tc.name == "incomplete pages do not count as idle" && calls.Load() < 2 {
+				t.Fatalf("incomplete page response incorrectly ended CI polling: calls=%d", calls.Load())
+			}
+		})
 	}
 }
 
