@@ -67,6 +67,8 @@ func resolveToken(ctx context.Context) (string, error) {
 		if token := strings.TrimSpace(string(token)); token != "" {
 			return token, nil
 		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	return "", AuthError{message: "no GitHub token; set GH_TOKEN or run gh auth login"}
 }

@@ -1109,6 +1109,25 @@ func completeStep(r *Run, o stepOutcome) error {
 		}
 	}()
 	cancelling := r.Status == "cancelling"
+	if cancelling {
+		defer func() {
+			if p.Status == "recovery-required" {
+				return
+			}
+			if st.Status == "running" || st.Status == "paused" || st.Status == "pending" || st.Status == "needs-decision" {
+				st.Status = "cancelled"
+			}
+			if decision := p.Open(); decision != nil {
+				decision.Status = "cancelled"
+				if p.Gate == decision.ID {
+					p.Gate = ""
+				}
+			}
+			p.Status, r.Status = "cancelled", "cancelled"
+			r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
+			r.Token = opaque()
+		}()
+	}
 	switch step.Kind {
 	case "commands", "sync":
 		st.Status, st.Reason, st.Commands = o.Stage.Status, o.Stage.Reason, o.Stage.Commands
@@ -1138,9 +1157,12 @@ func completeStep(r *Run, o stepOutcome) error {
 			st.URL, st.Number = p.PullReuse.URL, p.PullReuse.Number
 		}
 		st.Checks = o.Stage.Checks
-		if o.Status == "unknown-outcome" {
+		if o.Status == "unknown-outcome" && (st.Name == "push" || st.Name == "pr") {
 			holdRecovery(r, "delivery", st.Name, step.ID, o.Log)
 			return nil
+		}
+		if o.Status == "unknown-outcome" {
+			st.Status, st.Reason = "failed", "read-only delivery outcome could not be confirmed: "+o.Log
 		}
 		if retry, exhausted := deliveryRetry(st); retry {
 			r.Status, p.Status = "running", "running"
@@ -1331,12 +1353,6 @@ func completeStep(r *Run, o stepOutcome) error {
 			park(r, st, "failed", st.Reason)
 			return nil
 		}
-	}
-	if cancelling {
-		if st.Status == "running" || o.Status == "cancelled" || o.Stage.Status == "cancelled" {
-			st.Status = "cancelled"
-		}
-		p.Status, r.Status = "cancelled", "cancelled"
 	}
 	if p.Active == nil && (p.Status != "running" && r.Status != "running") && r.Status != "needs-decision" && r.Status != "recovery-required" && r.Status != "paused" {
 		r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)

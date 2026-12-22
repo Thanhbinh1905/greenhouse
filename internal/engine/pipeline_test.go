@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
+	"github.com/Thanhbinh1905/greenhouse/internal/forge"
 )
 
 func TestReviewStageFailsWhenSplitPathIsUncoveredBesideBinarySkip(t *testing.T) {
@@ -903,6 +904,105 @@ func TestChangedInputsInvalidateOnlyAffectedEvidence(t *testing.T) {
 	}
 }
 
+func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		kind      string
+		stage     string
+		outcome   stepOutcome
+		setup     func(*Run)
+		wantStage string
+		wantRun   string
+	}{
+		{
+			name:      "pending CI returns failed",
+			kind:      "delivery",
+			stage:     "ci",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "failed", Log: "CI still pending"}, Stage: StageResult{Checks: []forge.CheckState{{Name: "required", Status: "in_progress"}}}},
+			wantStage: "failed",
+		},
+		{
+			name:      "delivery retry",
+			kind:      "delivery",
+			stage:     "ci",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "failed", Log: "check inspection failed: unavailable"}},
+			wantStage: "failed",
+		},
+		{
+			name:      "not-passed delivery",
+			kind:      "delivery",
+			stage:     "pr",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "failed", Log: "PR request failed"}},
+			wantStage: "failed",
+		},
+		{
+			name:    "review follow-up",
+			kind:    "review",
+			stage:   "review",
+			outcome: stepOutcome{reviewOutcome: reviewOutcome{Status: "clean-review", Result: &Verdict{Uncovered: []UncoveredPath{{Path: "a.go", Reason: "not covered by reviewer within budget"}}}}},
+			setup: func(r *Run) {
+				r.Review = &Execution{ID: "step"}
+				r.Configs = []Snapshot{{Settings: Settings{Limit: 4}}}
+			},
+			wantStage: "cancelled",
+		},
+		{
+			name:    "needs authority",
+			kind:    "repair",
+			stage:   "test",
+			outcome: stepOutcome{Repair: &Repair{ID: "step", Status: "needs-authority", Authority: "write"}},
+			setup: func(r *Run) {
+				r.Pipeline.Repairs = []Repair{{ID: "step"}}
+				r.Configs = []Snapshot{{Settings: Settings{Limit: 4}}}
+			},
+			wantStage: "cancelled",
+		},
+		{
+			name:      "default repair outcome",
+			kind:      "repair",
+			stage:     "test",
+			outcome:   stepOutcome{Repair: &Repair{ID: "step", Status: "failed", Log: "fixer failed"}},
+			setup:     func(r *Run) { r.Pipeline.Repairs = []Repair{{ID: "step"}} },
+			wantStage: "failed",
+		},
+		{
+			name:      "unknown repair write outcome keeps recovery custody",
+			kind:      "repair",
+			stage:     "test",
+			outcome:   stepOutcome{Repair: &Repair{ID: "step", Status: "unknown-outcome", Log: "writer tree unknown"}},
+			setup:     func(r *Run) { r.Pipeline.Repairs = []Repair{{ID: "step"}} },
+			wantStage: "unknown-outcome",
+			wantRun:   "recovery-required",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Run{Status: "cancelling", Token: "current", Pipeline: &Pipeline{Status: "running", Active: &Step{ID: "step", Stage: tc.stage, Kind: tc.kind}, Stages: []StageResult{{Name: tc.stage, Status: "running"}}}}
+			if tc.setup != nil {
+				tc.setup(r)
+			}
+			tc.outcome.Step = "step"
+			if err := completeStep(r, tc.outcome); err != nil {
+				t.Fatal(err)
+			}
+			wantRun := tc.wantRun
+			if wantRun == "" {
+				wantRun = "cancelled"
+			}
+			if r.Status != wantRun || r.Pipeline.Status != wantRun || r.Pipeline.Active != nil {
+				t.Fatalf("step outcome did not settle: run=%q pipeline=%q active=%v", r.Status, r.Pipeline.Status, r.Pipeline.Active)
+			}
+			if got := r.Pipeline.stage(tc.stage).Status; got != tc.wantStage {
+				t.Fatalf("stage status = %q, want %q", got, tc.wantStage)
+			}
+			if tc.stage == "ci" && tc.name == "pending CI returns failed" {
+				if got := r.Pipeline.stage("ci").Checks; len(got) != 1 || got[0].Status != "in_progress" {
+					t.Fatalf("CI evidence was lost: %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestPipelineCancellationStopsCommandAndKeepsBudget(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := pipelineFixture(t, repairPlan)
@@ -918,6 +1018,10 @@ func TestPipelineCancellationStopsCommandAndKeepsBudget(t *testing.T) {
 	current := axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
 	if cancelled := mutate(t, bin, repo, home, current, "cancel", "cancel", nil); cancelled["outcome"] != "ok" {
 		t.Fatal(cancelled)
+	}
+	current = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
+	if repeated := mutate(t, bin, repo, home, current, "cancel", "cancel-again", nil); repeated["outcome"] != "ok" && repeated["outcome"] != "refused" {
+		t.Fatalf("second cancel had no clear result: %v", repeated)
 	}
 	done := waitPipeline(t, bin, repo, home)
 	if runOf(t, done)["status"] != "cancelled" || stageOf(t, done, "test")["status"] != "cancelled" || runOf(t, done)["review_used"] != float64(1) {

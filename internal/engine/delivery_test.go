@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,72 @@ func TestSafeRemoteRejectsCredentialAndAliasInputs(t *testing.T) {
 		if !safeRemote(remote) {
 			t.Errorf("rejected safe remote %q", remote)
 		}
+	}
+}
+
+func TestCancellingCIWhileForgeCheckIsPendingSettlesAfterDeliveryReturns(t *testing.T) {
+	pending := make(chan struct{})
+	candidate := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/repos/acme/garden/pulls/8" {
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"number":8,"head":{"sha":%q}}`, candidate)))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			select {
+			case <-pending:
+			default:
+				close(pending)
+			}
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"total_count":1,"check_runs":[{"name":"required","status":"in_progress","head_sha":%q}]}`, candidate)))
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	t.Setenv("GREENHOUSE_GITHUB_API", server.URL)
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "candidate"), []byte("candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "candidate")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+	identity, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate = identity.Head
+	p := &Pipeline{Ref: identity.Branch, Worktree: repo, Plan: CommandPlan{Remote: "fixture", GitHubOwner: "acme", GitHubRepo: "garden", RequiredChecks: []string{"required"}}}
+	p.Stages = []StageResult{{Name: "pr", Number: 8, Head: candidate}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan StageResult, 1)
+	go func() {
+		stage, _, _ := runDeliveryStage(ctx, p, "ci", candidate)
+		result <- stage
+	}()
+	select {
+	case <-pending:
+	case <-time.After(5 * time.Second):
+		t.Fatal("forge did not report pending CI")
+	}
+	cancel()
+	stage := <-result
+	if stage.Status != "failed" || !strings.HasPrefix(stage.Reason, "check inspection failed:") {
+		t.Fatalf("cancelled pending CI returned stage %+v", stage)
+	}
+	r := &Run{Status: "cancelling", Token: "current", Pipeline: &Pipeline{Status: "running", Active: &Step{ID: "ci-step", Stage: "ci", Kind: "delivery"}, Stages: []StageResult{{Name: "ci", Status: "running"}}}}
+	if err := completeStep(r, stepOutcome{Step: "ci-step", reviewOutcome: reviewOutcome{Status: stage.Status, Log: stage.Reason}, Stage: stage}); err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "cancelled" || r.Pipeline.Status != "cancelled" {
+		t.Fatalf("cancelled pending CI left run at %q", r.Status)
 	}
 }
 

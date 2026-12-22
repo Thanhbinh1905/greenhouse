@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestGitHubForgeResolvesTokenForEachRequest(t *testing.T) {
@@ -36,6 +37,43 @@ func TestGitHubForgeResolvesTokenForEachRequest(t *testing.T) {
 		if got := authorization[len(authorization)-1]; got != tc.want {
 			t.Errorf("Authorization = %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestResolveTokenPreservesCancelledAndTimedOutContextErrors(t *testing.T) {
+	gh := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\nexec /bin/sleep 30"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(gh))
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want error
+	}{
+		{"cancelled", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, func() {}
+		}, context.Canceled},
+		{"timed out", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			return ctx, cancel
+		}, context.DeadlineExceeded},
+		{"gh command timed out", func() (context.Context, context.CancelFunc) {
+			return context.Background(), func() {}
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			_, err := resolveToken(ctx)
+			if err != tc.want || IsAuthError(err) {
+				t.Fatalf("token lookup error = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 
