@@ -187,8 +187,8 @@ fi
 status=$?
 if [ "$status" -eq 0 ] && [ -f `+quotePython(marker)+` ]; then
     /usr/bin/python3 - <<'PYTHON'
-import json,os
-os.kill(json.load(open(os.path.join(os.environ['GREENHOUSE_HOME'],'pid'))),9)
+import json,os,signal,sys
+`+runnerKill("json.load(open(os.path.join(os.environ['GREENHOUSE_HOME'],'pid'))) ", "len(args)>1 and args[1]=='daemon' and b'GREENHOUSE_HOME='+os.fsencode(os.environ['GREENHOUSE_HOME'])+b'\\0' in open('/proc/'+str(pid)+'/environ','rb').read()")+`
 os.unlink(`+quotePython(marker)+`)
 PYTHON
 fi

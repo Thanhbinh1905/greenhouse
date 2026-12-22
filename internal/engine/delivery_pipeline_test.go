@@ -573,9 +573,7 @@ func TestInterruptedPRMutationReconcilesWithoutDuplicateDelivery(t *testing.T) {
 		if err := json.Unmarshal(pidBytes, &pid); err != nil || pid <= 0 {
 			t.Fatalf("invalid daemon pid %q: %v", pidBytes, err)
 		}
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-			t.Fatal(err)
-		}
+		signalExpectedDaemon(t, pid, home, syscall.SIGKILL)
 		lock, err := os.OpenFile(filepath.Join(home, "lock"), os.O_RDWR, 0600)
 		if err != nil {
 			t.Fatal(err)

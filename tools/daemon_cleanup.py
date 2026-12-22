@@ -3,6 +3,8 @@ from pathlib import Path
 import signal
 import time
 
+from process_signal import signal_expected
+
 
 def _proc_info(pid):
     try:
@@ -15,6 +17,10 @@ def _proc_info(pid):
 def _same_process_alive(pid, starttime):
     info = _proc_info(pid)
     return info is not None and info[1] == starttime and info[0] != "Z"
+
+
+def _signal_expected_daemon(pid, home, starttime, sig):
+    return signal_expected(pid, sig, command=lambda args: args[1] == b"daemon", home=home, starttime=starttime)
 
 
 def _fixture_daemons(roots):
@@ -50,13 +56,10 @@ def stop_expected_daemons(roots, timeout=5):
         roots = [roots]
     roots = [Path(root).resolve() for root in roots]
     found = _fixture_daemons(roots)
-    for pid, _, starttime in found:
+    for pid, home, starttime in found:
         if not _same_process_alive(pid, starttime):
             continue
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        _signal_expected_daemon(pid, home, starttime, signal.SIGTERM)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and any(_same_process_alive(pid, starttime) for pid, _, starttime in found):
         time.sleep(0.05)
@@ -78,10 +81,7 @@ def sweep_daemons(roots, term_timeout=2, kill_timeout=2):
             if not _same_process_alive(pid, starttime):
                 continue
             print(f"daemon cleanup: terminating pid {pid} GREENHOUSE_HOME={home}", flush=True)
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+            _signal_expected_daemon(pid, home, starttime, signal.SIGTERM)
 
         deadline = time.monotonic() + term_timeout
         while time.monotonic() < deadline and any(_same_process_alive(pid, starttime) for pid, _, starttime in found):
@@ -91,10 +91,7 @@ def sweep_daemons(roots, term_timeout=2, kill_timeout=2):
             if not _same_process_alive(pid, starttime):
                 continue
             print(f"daemon cleanup: killing pid {pid} GREENHOUSE_HOME={home}", flush=True)
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _signal_expected_daemon(pid, home, starttime, signal.SIGKILL)
 
         deadline = time.monotonic() + kill_timeout
         while time.monotonic() < deadline and _fixture_daemons(roots):

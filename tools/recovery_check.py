@@ -72,7 +72,8 @@ p=subprocess.run([REAL]+args)
 if p.returncode == 0 and 'commit' in args and any('/candidates/' in a for a in args) and os.path.exists(MARKER):
     os.unlink(MARKER)
     home=os.environ['GREENHOUSE_HOME']
-    os.kill(json.load(open(os.path.join(home,'pid'))),9)
+    from process_signal import signal_expected
+    signal_expected(json.load(open(os.path.join(home,'pid'))), 9, command=lambda argv: argv[1] == b'daemon', home=home)
 sys.exit(p.returncode)
 '''
 
@@ -90,7 +91,7 @@ def fixture(width):
     wrapper.write_text(GIT_WRAPPER.replace("REAL", repr(shutil.which("git"))).replace("MARKER", repr(str(marker))))
     wrapper.chmod(0o700)
     env = dict(os.environ, TERM="dumb", HOME=str(root), GREENHOUSE_HOME=str(state), PATH=f"{bindir}:{os.environ['PATH']}",
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
+               PYTHONPATH=str(Path(__file__).resolve().parent), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GREENHOUSE_TEST_PROVIDER_KEY="fixture-secret")
     native_bin = root / "native-bin"
     native_bin.mkdir()
     (native_bin / "pi").write_text("#!/usr/bin/python3\nimport json,os,sys\nstate=os.environ['GREENHOUSE_HOME']\nrole='fixer' if any('read,edit,write' in a for a in sys.argv) else 'reviewer'\nwith open(os.path.join(state,role+'.json')) as f: target=json.load(f)['executable']\nos.execv(target,[target]+sys.argv[1:])\n")

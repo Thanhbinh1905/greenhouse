@@ -150,7 +150,7 @@ func TestDaemonCrashAfterRepairCommitPreservesUnknownOutcome(t *testing.T) {
 	cfg.Checks = [][]string{{check}}
 	writeFixerConfig(t, home, cfg)
 	wrapper := `#!/usr/bin/python3
-import json,os,subprocess,sys
+import json,os,signal,subprocess,sys
 real=sys.argv[1]
 args=sys.argv[1:]
 p=subprocess.run([real]+args)
@@ -163,7 +163,7 @@ if 'commit' in args:
         open(` + quotePython(log) + `,'a').write('commit\n')
         home=os.environ['GREENHOUSE_HOME']
         pid=json.load(open(os.path.join(home,'pid')))
-        os.kill(pid,9)
+        ` + runnerKill("pid", "len(args)>1 and args[1]=='daemon' and b'GREENHOUSE_HOME='+os.fsencode(home)+b'\\0' in open('/proc/'+str(pid)+'/environ','rb').read()") + `
 sys.exit(p.returncode)
 `
 	if err := os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(strings.Replace(wrapper, "real=sys.argv[1]", "real="+quotePython(realGit), 1)), 0700); err != nil {
