@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,6 +44,18 @@ type Attempt struct {
 	At        string  `json:"at"`
 
 	Usage TokenUsage `json:"usage"`
+}
+
+func (a Attempt) MarshalJSON() ([]byte, error) {
+	type known Attempt
+	if !a.Usage.Unknown() {
+		return json.Marshal(known(a))
+	}
+	return json.Marshal(struct {
+		known
+		CostUSD *float64 `json:"cost_usd,omitempty"`
+		Tokens  *int     `json:"tokens,omitempty"`
+	}{known: known(a)})
 }
 
 var backendNames = map[string]string{BackendPi: "Pi", BackendClaude: "Claude", BackendCodex: "Codex"}
@@ -422,7 +435,11 @@ func prepareRun(s *Store, r *Run, intent, requested string) error {
 	if err != nil {
 		return err
 	}
-	diff, err := repository.ReadBounded(r.Submitted.Worktree, reviewDiffLimit, reviewDiffArgs(base, r.Candidate)...)
+	binary, err := binaryPaths(r.Submitted.Worktree, base, r.Candidate)
+	if err != nil {
+		return err
+	}
+	diff, err := reviewDiff(r.Submitted.Worktree, base, r.Candidate, nil, binary, reviewDiffLimit)
 	if errors.Is(err, repository.ErrReadLimit) {
 		return &reviewRefusal{"review_input_too_large", fmt.Sprintf("review diff exceeds %d bytes: %v", reviewDiffLimit, err)}
 	}
@@ -449,7 +466,7 @@ func prepareRun(s *Store, r *Run, intent, requested string) error {
 		inherit(r)
 	}
 	r.Reviewer = &cfg
-	r.SelectedDiff = string(diff)
+	r.SelectedDiff = diff
 	r.Intent, r.Target = intent, target
 	r.ReviewBase, r.ReviewBaseReason = base, baseReason
 	return nil

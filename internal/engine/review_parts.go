@@ -428,6 +428,9 @@ func aggregateReviewParts(parts []reviewOutcome, paths []string) reviewOutcome {
 			blocking = true
 		}
 		partial = partial || part.Status == "partial-review"
+		if part.Status == "partial-review" && done.Answer.Diagnostic == "" {
+			done.Answer.Diagnostic = part.Answer.Diagnostic
+		}
 		if done.Result == nil {
 			copy := *part.Result
 			copy.Coverage, copy.Uncovered, copy.Findings = nil, nil, nil
