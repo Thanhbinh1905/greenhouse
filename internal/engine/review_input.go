@@ -92,17 +92,6 @@ func renderReviewSubmodules(modules []reviewSubmodule) []byte {
 	return rendered.Bytes()
 }
 
-func refuseBinaryDiff(diff string) error {
-	for _, section := range strings.Split(diff, "diff --git ") {
-		if !strings.Contains(section, "\nGIT binary patch\n") {
-			continue
-		}
-		path := strings.SplitN(section, "\n", 2)[0]
-		return &reviewRefusal{"unsupported_binary_diff", "binary review unsupported: " + path}
-	}
-	return nil
-}
-
 func submoduleLocations(worktree, candidate, path string) []string {
 	locations := []string{filepath.Join(worktree, path)}
 	if b, err := os.ReadFile(filepath.Join(worktree, path, ".git")); err == nil {
