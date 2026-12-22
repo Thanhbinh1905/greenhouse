@@ -32,7 +32,7 @@ func prepareReviewAdmission(t *testing.T, bin, repo, home, target string) map[st
 
 func TestGitlinkReview(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"only", "mixed", "missing", "uninitialized", "truncated", "binary"} {
+	for _, mode := range []string{"only", "mixed", "missing", "uninitialized", "truncated", "binary", "binary-attr"} {
 		t.Run(mode, func(t *testing.T) {
 			bin, repo, home := fixture(t)
 			sub := filepath.Join(filepath.Dir(home), "local-sub")
@@ -42,6 +42,11 @@ func TestGitlinkReview(t *testing.T) {
 			git(t, sub, "init", "-b", "main")
 			if err := os.WriteFile(filepath.Join(sub, "code.txt"), []byte("old\n"), 0600); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "binary-attr" {
+				if err := os.WriteFile(filepath.Join(sub, ".gitattributes"), []byte("*.txt binary\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			old := commitReviewFixture(t, sub, "old")
 			git(t, repo, "-c", "protocol.file.allow=always", "submodule", "add", "--name", "library", sub, "deps/lib")
@@ -56,6 +61,11 @@ func TestGitlinkReview(t *testing.T) {
 			}
 			if mode == "binary" {
 				if err := os.WriteFile(filepath.Join(sub, "code.txt"), []byte{0, 1, 2, 3}, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "binary-attr" {
+				if err := os.WriteFile(filepath.Join(sub, "code.txt"), []byte("new text content\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -91,8 +101,12 @@ func TestGitlinkReview(t *testing.T) {
 			}
 			v = mutate(t, bin, repo, home, v, "review", "review", nil)
 			if mode == "binary" {
-				if v["error_code"] != "unsupported_binary_diff" || v["retryable"] != false || !strings.Contains(v["error"].(string), "deps/lib") {
-					t.Fatal(v)
+				if v["outcome"] != "ok" {
+					t.Fatalf("binary submodule review refused: %v", v)
+				}
+				review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
+				if !strings.Contains(mustJSON(t, review["result"].(map[string]any)["uncovered"]), `"path":"deps/lib/code.txt","reason":"binary"`) {
+					t.Fatalf("binary submodule was not listed as uncovered: %v", review)
 				}
 				return
 			}

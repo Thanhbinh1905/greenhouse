@@ -11,6 +11,17 @@ import (
 	"testing"
 )
 
+func TestUncoveredPartOverridesCoverageFromAnotherPart(t *testing.T) {
+	covered := reviewOutcome{Status: "clean-review", Result: &Verdict{Coverage: []string{"big.go"}, Findings: []Finding{}}}
+	uncovered := reviewOutcome{Status: "partial-review", Result: &Verdict{Coverage: []string{}, Uncovered: []UncoveredPath{{Path: "big.go", Reason: "prompt_budget"}}, Findings: []Finding{}}}
+	for _, parts := range [][]reviewOutcome{{covered, uncovered}, {uncovered, covered}} {
+		got := aggregateReviewParts(parts, []string{"big.go"})
+		if got.Status != "partial-review" || len(got.Result.Coverage) != 0 || len(got.Result.Uncovered) != 1 || got.Result.Uncovered[0].Reason != "prompt_budget" {
+			t.Fatalf("aggregate = %+v; uncovered part must override coverage in either order", got)
+		}
+	}
+}
+
 func TestInconclusivePartDoesNotExposeAggregateVerdict(t *testing.T) {
 	finding := Finding{Priority: "P1", File: "a.go", Start: 1, End: 1, Explanation: "Defect"}
 	blocking := reviewOutcome{Status: "outstanding-findings", Result: &Verdict{Head: "head", Verdict: "findings", Coverage: []string{"a.go"}, Findings: []Finding{finding}}}

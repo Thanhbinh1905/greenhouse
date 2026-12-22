@@ -79,15 +79,19 @@ func TestReviewPromptOverTheContextWindowIsPackedIntoParts(t *testing.T) {
 
 	v := hostReviewWithContext(t, bin, repo, home, target, cleanFakeReview, "40K")
 	result := v["host_result"].(map[string]any)
-	if result["status"] != "partial-review" || result["verdict"] != "partial" || result["uncovered"] != nil {
+	if result["status"] != "partial-review" || result["verdict"] != "partial" {
 		t.Fatalf("every part must be accounted for without exposing a clean verdict after a partial part: host=%v result=%v log=%v", result, runOf(t, v)["review"].(map[string]any)["result"], runOf(t, v)["review"].(map[string]any)["log"])
+	}
+	uncovered, ok := result["uncovered"].([]any)
+	if !ok || len(uncovered) != 1 || uncovered[0].(map[string]any)["path"] != "notes.txt" || uncovered[0].(map[string]any)["reason"] != "prompt exceeds model context (34185 tokens > 20000)" {
+		t.Fatalf("dropped notes.txt part must remain uncovered with its reason: %v", result["uncovered"])
 	}
 	parts, ok := result["parts"].([]any)
 	if !ok || len(parts) == 0 || len(parts) > maxReviewParts {
 		t.Fatalf("unexpected packed parts: %v", result["parts"])
 	}
 	coverage := runOf(t, v)["review"].(map[string]any)["result"].(map[string]any)["coverage"].([]any)
-	if len(coverage) != 2 || coverage[0] != "notes.txt" || coverage[1] != "sample.txt" {
+	if len(coverage) != 1 || coverage[0] != "sample.txt" {
 		t.Fatalf("review coverage = %v", coverage)
 	}
 }
