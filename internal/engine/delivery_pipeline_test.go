@@ -25,6 +25,10 @@ func startPipelineWithTitle(t *testing.T, bin, repo, home string, v map[string]a
 
 func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 	t.Parallel()
+	intent := "## Requirements\n\nKeep these details:\n\n- Preserve headings.\n- Preserve lists."
+	if title := conventionalPullTitle(intent); strings.ContainsAny(title, "\r\n") || !validPullTitle(title) {
+		t.Fatalf("derived title is invalid or multiline: %q", title)
+	}
 	var bare, prBranch, prTitle, prBody string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -67,13 +71,13 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 	}))
 	defer server.Close()
 	setForgeAPI(t, server.URL)
-	bin, repo, home, attached := pipelineFixture(t, func(root string) map[string]any {
+	bin, repo, home, attached := pipelineFixtureWithIntent(t, func(root string) map[string]any {
 		bare = filepath.Join(root, "remote.git")
 		if err := exec.Command("git", "init", "--bare", bare).Run(); err != nil {
 			t.Fatal(err)
 		}
 		return map[string]any{"name": "Test", "email": "test@example.invalid", "remote": bare, "github_owner": "acme", "github_repo": "garden", "pull_base": "main", "required_checks": []string{"fixture-ci"}, "test": [][]string{gateArgv(root, "test")}, "lint": [][]string{gateArgv(root, "lint")}, "not_applicable": map[string]string{"docs": "fixture has no docs"}}
-	})
+	}, nil, intent)
 	started := startPipelineWithTitle(t, bin, repo, home, attached, "start", "feat(pipeline): publish reviewed candidate")
 	if started["outcome"] != "ok" {
 		t.Fatal(started)
@@ -81,9 +85,10 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 	done := waitPipeline(t, bin, repo, home)
 	assertDeliveryReady(t, done)
 	run := runOf(t, done)
-	if prTitle != "feat(pipeline): publish reviewed candidate" || !strings.Contains(prBody, "## Summary") || !strings.Contains(prBody, "## Review evidence") || !strings.Contains(prBody, "No findings reported.") || !strings.Contains(prBody, "test: passed") || !strings.Contains(prBody, "lint: passed") || !strings.Contains(prBody, "Validated head: `"+run["candidate"].(string)+"`") {
+	if prTitle != "feat(pipeline): publish reviewed candidate" || strings.ContainsAny(conventionalPullTitle(intent), "\r\n") || !strings.Contains(prBody, "## Summary\n\n"+intent+"\n\n## Review evidence") || !strings.Contains(prBody, "Fixes issue 168") || !strings.Contains(prBody, "No findings reported.") || !strings.Contains(prBody, "test: passed") || !strings.Contains(prBody, "lint: passed") || !strings.Contains(prBody, "Validated head: `"+run["candidate"].(string)+"`") {
 		t.Fatalf("PR text omitted supplied title or delivery evidence: title=%q body=%q", prTitle, prBody)
 	}
+	t.Logf("forge received PR title %q and body:\n%s", prTitle, prBody)
 	if stageOf(t, done, "pr")["url"] != "https://example.invalid/acme/garden/pull/12" || stageOf(t, done, "pr")["number"] != float64(12) || stageOf(t, done, "ci")["head"] != run["candidate"] {
 		t.Fatalf("PR identity or head evidence missing: %v", run["pipeline"])
 	}
@@ -91,6 +96,47 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 		t.Fatalf("delivery command-runner evidence was lost: %v", stageOf(t, done, "push"))
 	}
 	verifyDeliveryEvidence(t, home, bare, run)
+}
+
+func TestStoppedPipelineNamesRunnableFreshInputCommand(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, prepared := pipelineFixture(t, func(root string) map[string]any {
+		return map[string]any{"name": "Test", "email": "test@example.invalid", "docs": [][]string{gateArgv(root, "docs")}, "repairs": []string{"docs"}, "repair_limit": 1, "not_applicable": map[string]string{"test": "fixture", "lint": "fixture"}}
+	})
+	if err := os.WriteFile(filepath.Join(filepath.Dir(home), "require-docs"), []byte("wrong content\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepared = mutate(t, bin, repo, home, prepared, "apply", "ask-mode", map[string]any{"mode": "ask", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"})
+	started := startPipelineWithTitle(t, bin, repo, home, prepared, "start", "")
+	if started["outcome"] != "ok" {
+		t.Fatal(started)
+	}
+	stopped := waitPipeline(t, bin, repo, home)
+	if runOf(t, stopped)["status"] != "needs-decision" || stopped["decision"] == nil || stageOf(t, stopped, "docs")["status"] != "failed" {
+		t.Fatalf("pipeline did not stop at the docs decision: %v", runOf(t, stopped))
+	}
+
+	command := exec.Command(bin, "axi", "pipeline", "--intent", "A different intent", "--title", "fix(pipeline): keep multiline intent")
+	command.Dir = repo
+	command.Env = append(os.Environ(), "GREENHOUSE_HOME="+home, "HOME="+filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GREENHOUSE_TEST_PROVIDER_KEY=fixture-secret", "PATH="+filepath.Join(filepath.Dir(home), "native-bin")+":"+os.Getenv("PATH"), "PI_CODING_AGENT_DIR="+filepath.Join(filepath.Dir(home), "native-agent"), "GORACE=atexit_sleep_ms=0")
+	command.Env = append(command.Env, forgeEnv(t)...)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("changed intent command failed: %v: %s", err, output)
+	}
+	var changed map[string]any
+	if err := json.Unmarshal(output, &changed); err != nil {
+		t.Fatalf("decode changed intent response: %v: %s", err, output)
+	}
+	if changed["outcome"] != "refused" || !strings.Contains(changed["error"].(string), "greenhouse axi new") {
+		t.Fatalf("changed intent refusal omitted runnable command: %v", changed)
+	}
+	t.Logf("changed intent refusal: %s", changed["error"])
+	fresh := workerCommand(t, bin, repo, home, "new")
+	if fresh["outcome"] != "ok" || runOf(t, fresh)["status"] != "unconfigured" {
+		t.Fatalf("fresh input command did not start a new input: %v", fresh)
+	}
+	t.Logf("greenhouse axi new -> outcome=%s status=%s host=%v", fresh["outcome"], runOf(t, fresh)["status"], runOf(t, fresh)["host"])
 }
 
 func TestPipelineWithoutFullPresetRefusesWithoutCrashingDaemon(t *testing.T) {
