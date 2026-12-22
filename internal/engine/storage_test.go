@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -223,8 +224,24 @@ func TestMainReviewStateLoadsWithoutBudgetFields(t *testing.T) {
 	if err = persist(home, loaded); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = load(home); err == nil {
-		t.Fatal("modified historical review arguments accepted")
+	loaded, err = load(home)
+	if err != nil {
+		t.Fatalf("modified historical review arguments stopped load: %v", err)
+	}
+	unverifiable := loaded.Runs["2ba5b5a65b0f25e5b3e097c39a98679c"]
+	if unverifiable == nil || unverifiable.Review.Unverifiable == "" || unverifiable.Review.Status != "unverifiable" || unverifiable.Status != "unverifiable" {
+		t.Fatal("mismatched historical review was not marked unverifiable")
+	}
+	if _, held := loaded.Slots[Digest([]string{unverifiable.Submitted.Repository, unverifiable.Submitted.Worktree})]; held {
+		t.Fatal("unverifiable run retained its active slot")
+	}
+	response := view(loaded, unverifiable)
+	if response.Run.Status != "unverifiable" || response.Run.Review.Result != nil || response.Delivery != nil || !strings.Contains(response.Explanation, "Start a new run") || slices.Contains(response.Actions, "resume") || slices.Contains(response.Actions, "accept-head") {
+		t.Fatalf("unverifiable run remained actionable or exposed its verdict: %+v", response)
+	}
+	unverifiable.Pause = &BackendPause{}
+	if err := resumeRun(loaded, unverifiable, "test"); err == nil || !strings.Contains(err.Error(), "start a new run") {
+		t.Fatalf("unverifiable run resumed: %v", err)
 	}
 }
 

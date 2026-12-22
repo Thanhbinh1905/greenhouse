@@ -200,6 +200,9 @@ func pauseSentence(r *Run) string {
 }
 
 func resumeRun(s *Store, r *Run, actor string) error {
+	if r.Review != nil && r.Review.Unverifiable != "" {
+		return errors.New("run is unverifiable because the " + r.Review.Unverifiable + "; start a new run")
+	}
 	p := r.Pause
 	if p == nil {
 		return errors.New("no backend pause to resume")
