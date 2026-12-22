@@ -529,7 +529,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 				assertHostGrant(t, adopted, "round-1", 1)
 				return
 			}
-			kill := "import os,signal,sys; " + runnerKill("sys.argv[1]", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
+			kill := "import os,signal,sys; " + runnerKillChild("sys.argv[1]", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
 			if out, err := exec.Command("python3", "-c", kill, strconv.Itoa(runnerPID)).CombinedOutput(); err != nil {
 				t.Fatalf("kill executor runner: %v: %s", err, out)
 			}

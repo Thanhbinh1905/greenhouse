@@ -163,7 +163,7 @@ if 'commit' in args:
         open(` + quotePython(log) + `,'a').write('commit\n')
         home=os.environ['GREENHOUSE_HOME']
         pid=json.load(open(os.path.join(home,'pid')))
-        ` + runnerKill("pid", "len(args)>1 and args[1]=='daemon' and os.path.basename(os.readlink('/proc/'+str(pid)+'/exe'))=='greenhouse' and b'GREENHOUSE_HOME='+os.fsencode(home)+b'\\0' in open('/proc/'+str(pid)+'/environ','rb').read()") + `
+        ` + runnerKill(t, "pid", "len(args)>1 and args[1]==b'daemon'") + `
 sys.exit(p.returncode)
 `
 	if err := os.WriteFile(filepath.Join(wrapperDir, "git"), []byte(strings.Replace(wrapper, "real=sys.argv[1]", "real="+quotePython(realGit), 1)), 0700); err != nil {
