@@ -325,7 +325,29 @@ func pipelineFixtureWithIntent(t *testing.T, plan func(root string) map[string]a
 	if v["outcome"] != "ok" {
 		t.Fatal(v)
 	}
+	t.Cleanup(func() { logStoppedPipelines(t, home) })
 	return bin, repo, home, v
+}
+
+func logStoppedPipelines(t *testing.T, home string) {
+	if !t.Failed() {
+		return
+	}
+	store, err := load(home)
+	if err != nil {
+		t.Logf("read the stopped pipeline: %v", err)
+		return
+	}
+	for _, r := range store.Runs {
+		if p := r.Pipeline; p != nil && p.Failed != "" {
+			t.Logf("pipeline %s stopped at stage %s (%s): %s", r.ID, p.Failed, p.Status, p.Reason)
+			for _, c := range p.stage(p.Failed).Commands {
+				if c.Status != "passed" {
+					t.Logf("%s %s: %s; output: %s", strings.Join(DisplayArgs(c.Args), " "), c.Status, c.Log, c.Output)
+				}
+			}
+		}
+	}
 }
 
 func gateArgv(root, name string) []string { return []string{filepath.Join(root, "gate"), name} }

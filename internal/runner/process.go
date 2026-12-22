@@ -235,6 +235,39 @@ func reapExitedChildren() {
 	}
 }
 
+func openPipes(pid string) map[string]bool {
+	dir := filepath.Join("/proc", pid, "fd")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	pipes := map[string]bool{}
+	for _, entry := range entries {
+		if target, err := os.Readlink(filepath.Join(dir, entry.Name())); err == nil && strings.HasPrefix(target, "pipe:") {
+			pipes[target] = true
+		}
+	}
+	return pipes
+}
+
+func killDescendants() (heldRunnerPipe bool) {
+	descendants, err := processDescendants(os.Getpid())
+	if err != nil {
+		return false
+	}
+	own := openPipes("self")
+	for pid := range descendants {
+		shared := false
+		for pipe := range openPipes(strconv.Itoa(pid)) {
+			shared = shared || own[pipe]
+		}
+		if syscall.Kill(pid, syscall.SIGKILL) == nil {
+			heldRunnerPipe = heldRunnerPipe || shared
+		}
+	}
+	return heldRunnerPipe
+}
+
 func reapChildTree() bool {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
