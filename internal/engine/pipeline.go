@@ -568,19 +568,22 @@ func sharesSource(a, b repository.Identity) bool {
 	return a.Repository == b.Repository && (a.Worktree == b.Worktree || a.Branch != "" && a.Branch == b.Branch)
 }
 
-func custodyHeld(s *Store, r *Run) bool {
-	for _, other := range s.Runs {
-		if other.ID == r.ID || !sharesSource(other.Submitted, r.Submitted) {
+func custodyHolder(s *Store, r *Run) *Run {
+	for _, id := range s.Slots {
+		other := s.Runs[id]
+		if other == nil || other.ID == r.ID || !sharesSource(other.Submitted, r.Submitted) {
 			continue
 		}
-		if repairHeld(other.Repair) {
-			return true
-		}
-		if other.Pipeline != nil && other.Pipeline.Worktree != "" && !released(other.Pipeline) && other.Pipeline.Handback != "handed-back" && (other.Candidate != other.Submitted.Head || other.Status == "running" || other.Status == "cancelling" || other.Status == "recovery-required") {
-			return true
+		active := other.Pipeline != nil && other.Pipeline.Worktree != "" && (executionActive(other) || other.Status == "recovery-required")
+		if active || ownedWork(other).Owned {
+			return other
 		}
 	}
-	return false
+	return nil
+}
+
+func custodyHeld(s *Store, r *Run) bool {
+	return custodyHolder(s, r) != nil
 }
 
 func custodyError(r *Run) error {
@@ -1647,7 +1650,7 @@ func executeConflictRepair(ctx context.Context, x *Repair, p Pipeline, target st
 		if !save() {
 			return errors.New("progress not accepted")
 		}
-		agentDir, e := os.MkdirTemp(os.Getenv("TMPDIR"), "greenhouse-fixer-")
+		agentDir, e := os.MkdirTemp(os.TempDir(), "greenhouse-fixer-")
 		if e != nil {
 			return e
 		}

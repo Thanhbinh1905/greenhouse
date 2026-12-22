@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/engine"
@@ -14,9 +16,11 @@ import (
 
 func axiCommand(home, path string, args []string) (engine.Response, error) {
 	var zero engine.Response
-	op := args[0]
+	op, mutation := args[0], false
 	switch op {
-	case "inspect", "watch", "pipeline", "decide", "cancel", "new", "transcript", "logs":
+	case "inspect", "watch", "transcript", "logs":
+	case "pipeline", "decide", "cancel", "new", "handback", "migrate", "recover", "repair", "rerun", "rerun-from-start", "resolve-conflict", "resolve-rules", "resume", "review":
+		mutation = true
 	default:
 		return zero, fmt.Errorf("unsupported AXI command: %s", op)
 	}
@@ -53,6 +57,7 @@ func axiCommand(home, path string, args []string) (engine.Response, error) {
 	flags.IntVar(&q.WaitMS, "wait_ms", 0, "wait in milliseconds")
 	flags.IntVar(&q.Limit, "limit", 0, "decision budget")
 	flags.Func("selected", "finding identity (repeatable)", func(value string) error { q.Selected = append(q.Selected, value); return nil })
+	allRuns := flags.Bool("all", false, "watch every run of the repository")
 	wait := flags.Duration("wait", 0, "bounded wait duration")
 	if op == "decide" && len(args) > 1 && len(args[1]) > 0 && args[1][0] != '-' {
 		q.Choice = args[1]
@@ -73,7 +78,6 @@ func axiCommand(home, path string, args []string) (engine.Response, error) {
 		}
 		q.WaitMS = int(wait.Milliseconds())
 	}
-	mutation := op == "pipeline" || op == "decide" || op == "cancel" || op == "new"
 	if mutation {
 		state, err := engine.Send(home, engine.Request{Version: q.Version, Op: "inspect", Path: path, RunID: q.RunID}, true)
 		if err != nil || state.Outcome != "ok" {
@@ -101,14 +105,33 @@ func axiCommand(home, path string, args []string) (engine.Response, error) {
 			q.Action = fmt.Sprintf("cli-%d", time.Now().UnixNano())
 		}
 	}
+	q.OwnRuns = op == "watch" && !*allRuns && q.RunID == ""
 	if op == "watch" && q.Stream == "" {
-		state, err := sendAXI(home, engine.Request{Version: q.Version, Op: "watch", Path: path, RunID: q.RunID})
+		state, err := sendAXI(home, engine.Request{Version: q.Version, Op: "watch", Path: path, RunID: q.RunID, OwnRuns: q.OwnRuns})
 		if err != nil || state.Outcome != "ok" || q.WaitMS == 0 {
 			return state, err
 		}
 		q.Stream, q.After = state.Stream, state.Sequence
 	}
 	return sendAXI(home, q)
+}
+
+func nameNext(v engine.Response) engine.Response {
+	if v.Outcome == "refused" && v.Next != "" {
+		v.Error += "; next: `" + v.Next + "`"
+	}
+	for i, reason := range v.Blocked {
+		next := v.Next
+		if strings.HasPrefix(reason, "configuration: ") && slices.Contains(v.Actions, "migrate") {
+			next = "greenhouse axi migrate --reason '<why>'"
+		} else if next == "" && v.Run != nil && v.Run.Host != nil {
+			continue
+		} else if next == "" {
+			next = "greenhouse axi new --run " + v.RunID
+		}
+		v.Blocked[i] = reason + "; next: `" + next + "`"
+	}
+	return v
 }
 
 func compactResponse(v engine.Response) map[string]any {
