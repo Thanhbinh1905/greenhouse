@@ -23,13 +23,14 @@ func TestCoverageRangesMustCoverChangedHunks(t *testing.T) {
 		Diff:  "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1,1 +1,5 @@\n-old\n+one\n+two\n+three\n+four\n+five\n",
 		Rules: InputIdentity{Candidate: "0123456789abcdef"},
 	}
-	verdict := func(coverage []string) agentAnswer {
-		data, err := json.Marshal(map[string]any{"head": x.Rules.Candidate, "verdict": "clean", "coverage": coverage, "findings": []any{}})
+	verdictFor := func(execution *Execution, coverage []string) agentAnswer {
+		data, err := json.Marshal(map[string]any{"head": execution.Rules.Candidate, "verdict": "clean", "coverage": coverage, "findings": []any{}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return agentAnswer{Text: string(data), Provider: "fixture", Model: "model"}
 	}
+	verdict := func(coverage []string) agentAnswer { return verdictFor(x, coverage) }
 
 	got, err := verdictFrom(verdict([]string{"sample.txt:1-2", "sample.txt:3-5"}), x)
 	if err != nil || got.Verdict != "clean" || len(got.Coverage) != 1 || got.Coverage[0] != "sample.txt" {
@@ -44,6 +45,22 @@ func TestCoverageRangesMustCoverChangedHunks(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), coverage[0]) {
 			t.Errorf("invalid entry should name %q, got %v", coverage[0], err)
 		}
+	}
+
+	disjoint := *x
+	disjoint.Uncovered = nil
+	disjoint.Diff = "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+one\n@@ -10 +10 @@\n-old\n+ten\n"
+	got, err = verdictFrom(verdictFor(&disjoint, []string{"sample.txt:1-1", "sample.txt:10-10"}), &disjoint)
+	if err != nil || got.Verdict != "clean" {
+		t.Fatalf("disjoint ranges should cover separate changed hunks: verdict=%+v err=%v", got, err)
+	}
+
+	deleted := *x
+	deleted.Uncovered = nil
+	deleted.Diff = "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -3 +2,0 @@\n-old\n"
+	got, err = verdictFrom(verdictFor(&deleted, []string{"sample.txt:2-2"}), &deleted)
+	if err != nil || got.Verdict != "clean" {
+		t.Fatalf("the adjacent line should cover a deleted hunk: verdict=%+v err=%v", got, err)
 	}
 
 	colonPath := Execution{Paths: []string{"file:20"}, Diff: strings.ReplaceAll(x.Diff, "sample.txt", "file:20"), Rules: x.Rules}

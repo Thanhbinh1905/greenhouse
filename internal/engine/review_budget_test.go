@@ -215,7 +215,7 @@ else:
   assert 'invalid coverage entry' in b['Controller']
   coverage=['sample.txt:bad']
  else:
-  coverage=b['Paths']
+  coverage=[b['Paths'][0]+':1-1']
 answer={'head':b['Head'],'verdict':'clean','coverage':coverage,'findings':[]}
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(answer)}]}}))
 print(json.dumps({'type':'agent_settled','aborted':False}))
