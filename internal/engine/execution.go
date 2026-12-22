@@ -1352,19 +1352,23 @@ func findingBytesMatchAcceptedHead(path, candidate, accepted, file string, start
 	return end <= len(currentLines) && end <= len(priorLines) && slices.Equal(currentLines[start-1:end], priorLines[start-1:end])
 }
 
+const maxMistypedHeadRun = 8
+
 func reviewerHeadMatches(head, candidate string) bool {
 	if head == candidate {
 		return true
 	}
-	if len(head) < 12 || len(head) > len(candidate) {
+	if len(head) < 12 || strings.Trim(head, "0123456789abcdef") != "" {
 		return false
 	}
-	for _, c := range head {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
+	shorter, start, end := min(len(head), len(candidate)), 0, 0
+	for start < shorter && head[start] == candidate[start] {
+		start++
 	}
-	return strings.HasPrefix(candidate, head)
+	for end < shorter-start && head[len(head)-1-end] == candidate[len(candidate)-1-end] {
+		end++
+	}
+	return start == len(head) || max(len(head), len(candidate))-start-end <= maxMistypedHeadRun
 }
 
 func parseCoverageRange(entry string, changedPaths map[string]bool) (string, int, int, bool) {
@@ -1534,7 +1538,6 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	for _, prior := range x.PriorFindings {
 		priorFindings[prior.ID] = prior
 	}
-	files := map[string][]string{}
 	kept := make([]Finding, 0, len(v.Findings))
 	ranges := changedRanges(x.Diff)
 	for _, entry := range x.ChangeMap {
@@ -1589,22 +1592,12 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 		case "":
 			f.ID = Digest([]any{f.Origin, f.File, f.Start, f.End, f.Rule, strings.Join(strings.Fields(f.Explanation), " ")})
 		case "code-v1":
-			lines, ok := files[f.File]
-			if !ok {
-				content, err := findingContent(x.Source.Worktree, f.Head, f.File)
-				if err != nil {
-					return nil, errors.New("cannot read finding content at reviewed head")
-				}
-				if len(content) > 0 {
-					lines = strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
-				}
-				files[f.File] = lines
-			}
-			if f.End > len(lines) {
-				return nil, errors.New("finding range outside reviewed file")
+			lines, err := findingLines(x, *f)
+			if err != nil {
+				return nil, err
 			}
 			var normalized []string
-			for _, line := range lines[f.Start-1 : f.End] {
+			for _, line := range lines {
 				if line = strings.Join(strings.Fields(line), " "); line != "" {
 					normalized = append(normalized, line)
 				}
