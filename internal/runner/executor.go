@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // An executor is one child process started through the `_run-child` runner.
@@ -155,6 +157,12 @@ func runChild(args []string) (result int) {
 	if err != nil {
 		return 127
 	}
+	runnerPIDFD, err := unix.PidfdOpen(os.Getpid(), 0)
+	if err != nil {
+		return 254
+	}
+	runnerFD := os.NewFile(uintptr(runnerPIDFD), "runner-pidfd")
+	defer func() { _ = runnerFD.Close() }()
 	child := exec.Command(args[0], args[1:]...)
 	child.Stdin = bytes.NewReader(input)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
@@ -174,7 +182,7 @@ func runChild(args []string) (result int) {
 		if err = syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			return 254
 		}
-		child.ExtraFiles = []*os.File{lease}
+		child.ExtraFiles = append(child.ExtraFiles, lease)
 		stdout, err := os.OpenFile(record+".out", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 		if err != nil {
 			return 254
@@ -197,6 +205,8 @@ func runChild(args []string) (result int) {
 		errOut = &capturedOutput{file: stderr, limit: StderrLimit + 1, pass: os.Stderr}
 		child.Stdout, child.Stderr = out, errOut
 	}
+	child.ExtraFiles = append([]*os.File{runnerFD}, child.ExtraFiles...)
+	child.Env = append(os.Environ(), "GREENHOUSE_RUNNER_PIDFD=3")
 	if err := child.Start(); err != nil {
 		return 127
 	}

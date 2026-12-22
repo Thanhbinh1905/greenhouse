@@ -113,7 +113,7 @@ elif os.path.exists(root+'/sleep-'+name):
     time.sleep(float(open(root+'/sleep-'+name).read()))
 if os.path.exists(root+'/kill-'+name):
     import signal
-    os.kill(os.getppid(), signal.SIGKILL)
+    ` + runnerKill + `
 required=root+'/require-'+name
 if os.path.exists(required):
     want=open(required).read()
@@ -1050,8 +1050,8 @@ func gitWrapper(t *testing.T, root string) string {
 	}
 	writeExecutable(t, filepath.Join(dir, "git"), `#!/bin/sh
 case " $* " in
-*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; kill -KILL $PPID; exit 0; } ;;
-*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; kill -KILL $PPID; exit 0; } ;;
+*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; python3 -c 'import os,signal; signal.pidfd_send_signal(int(os.environ["GREENHOUSE_RUNNER_PIDFD"]), signal.SIGKILL)'; exit 0; } ;;
+*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; python3 -c 'import os,signal; signal.pidfd_send_signal(int(os.environ["GREENHOUSE_RUNNER_PIDFD"]), signal.SIGKILL)'; exit 0; } ;;
 esac
 exec "`+real+`" "$@"
 `)

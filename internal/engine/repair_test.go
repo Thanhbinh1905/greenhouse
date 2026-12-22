@@ -17,6 +17,8 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
+const runnerKill = "signal.pidfd_send_signal(int(os.environ['GREENHOUSE_RUNNER_PIDFD']), signal.SIGKILL)"
+
 const fixturePiCatalog = `import sys
 if sys.argv[1:] == ['--list-models']:
     print('provider model context max-out thinking images')
@@ -140,17 +142,25 @@ func TestSelectedRepairWithGlobalGitLFSFilter(t *testing.T) {
 }
 
 func TestRepairRunnerDeathMarksWriterUnknown(t *testing.T) {
-	root := os.Getenv("TMPDIR")
+	tmp := os.Getenv("TMPDIR")
+	if tmp == "" {
+		tmp = os.Getenv("GOTMPDIR")
+	}
+	root, err := os.MkdirTemp(tmp, "greenhouse-repair-runner-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	marker := filepath.Join(root, "repair-killed-runner-marker")
 	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(root, "repair-kill-runner.py")
-	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('" + marker + "').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); os.kill(os.getppid(), signal.SIGKILL)"
+	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('" + marker + "').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKill
 	if err := os.WriteFile(script, []byte("#!/usr/bin/python3\n"+program+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := runBounded(context.Background(), root, script, nil, nil, "")
+	_, _, err = runBounded(context.Background(), root, script, nil, nil, "")
 	if !errors.Is(err, runner.ErrWriterTreeUnknown) {
 		t.Fatalf("killed runner did not preserve unknown writer outcome: %v", err)
 	}
@@ -225,7 +235,7 @@ func TestKilledWriterRunnerParksRepairCustody(t *testing.T) {
 	}
 	original := cfg
 	cfg.Executable = filepath.Join(filepath.Dir(home), "kill-runner.py")
-	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('sample.txt').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); os.kill(os.getppid(), signal.SIGKILL)"
+	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('sample.txt').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKill
 	if err = os.WriteFile(cfg.Executable, []byte("#!/usr/bin/python3\n"+fixturePiCatalog+program+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
