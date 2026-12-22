@@ -125,6 +125,7 @@ type Execution struct {
 	Confinement   *runner.Confinement      `json:"confinement,omitempty"`
 	Thinking      string                   `json:"thinking,omitempty"`
 	Status        string                   `json:"status"`
+	Unverifiable  string                   `json:"unverifiable,omitempty"`
 	Log           string                   `json:"log"`
 	Result        *Verdict                 `json:"result,omitempty"`
 	Budget        string                   `json:"budget,omitempty"`

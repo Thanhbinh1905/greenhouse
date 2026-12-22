@@ -142,7 +142,11 @@ func hostRefusal(r *Run, q Request) string {
 		return "invalid host identity: name and id are required text"
 	}
 	if r != nil && r.Host != nil && !sameHost(r.Host, q.Host) {
-		if q.Host == nil || q.Op != "attach" && q.Op != "new" || !hostReplaceable(r) {
+		if q.Host == nil {
+			if q.Op != "new" || q.Client != "axi-new" || !hostReplaceable(r) || r.ReviewUsed != 0 || r.Review != nil {
+				return "run is owned by host " + HostLabel(r.Host) + "; this client may only attach and inspect"
+			}
+		} else if q.Op != "attach" && q.Op != "new" || !hostReplaceable(r) {
 			return "run is owned by host " + HostLabel(r.Host) + "; this client may only attach and inspect"
 		}
 	}
@@ -343,7 +347,7 @@ func hostResult(r *Run, current bool) *HostResult {
 			v.Model = x.Result.ReportedModel
 		}
 	}
-	if x.Result != nil {
+	if x.Result != nil && x.Unverifiable == "" {
 		v.Verdict, v.Findings = x.Result.Verdict, append([]Finding(nil), x.Result.Findings...)
 		v.RejectedFindings = append([]FindingRejection(nil), x.Result.RejectedFindings...)
 		v.Dismissed = append([]Finding(nil), x.Result.Dismissed...)

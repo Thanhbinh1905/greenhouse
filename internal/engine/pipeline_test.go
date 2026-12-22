@@ -259,10 +259,14 @@ func installPipelineProvider(t *testing.T, home string) {
 }
 
 func pipelineFixture(t *testing.T, plan func(root string) map[string]any) (string, string, string, map[string]any) {
-	return pipelineFixtureWithChanges(t, plan, nil)
+	return pipelineFixtureWithIntent(t, plan, nil, "Change the sample")
 }
 
 func pipelineFixtureWithChanges(t *testing.T, plan func(root string) map[string]any, change func(repo string)) (string, string, string, map[string]any) {
+	return pipelineFixtureWithIntent(t, plan, change, "Change the sample")
+}
+
+func pipelineFixtureWithIntent(t *testing.T, plan func(root string) map[string]any, change func(repo string), intent string) (string, string, string, map[string]any) {
 	t.Helper()
 	bin, repo, home := fixture(t)
 	root := filepath.Dir(home)
@@ -290,7 +294,7 @@ func pipelineFixtureWithChanges(t *testing.T, plan func(root string) map[string]
 	writePrivateJSON(t, filepath.Join(home, "pipeline.json"), plan(root))
 	v := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
 	v = mutate(t, bin, repo, home, v, "apply", "full", map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"})
-	q := map[string]any{"version": 1, "op": "prepare", "run_id": v["run_id"], "input_id": v["input_id"], "expected": v["token"], "gate_id": v["gate_id"], "action_id": "prepare", "intent": "Change the sample", "target": target}
+	q := map[string]any{"version": 1, "op": "prepare", "run_id": v["run_id"], "input_id": v["input_id"], "expected": v["token"], "gate_id": v["gate_id"], "action_id": "prepare", "intent": intent, "target": target}
 	b, _ := json.Marshal(q)
 	v = axi(t, bin, repo, home, string(b))
 	if v["outcome"] != "ok" {
