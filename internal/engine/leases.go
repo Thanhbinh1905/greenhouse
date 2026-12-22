@@ -153,11 +153,41 @@ func leaseAlive(r *Run, ref string) bool {
 	return false
 }
 
+func slotOwners(s *Store) map[string]bool {
+	owners := map[string]bool{}
+	for _, id := range s.Slots {
+		owners[id] = true
+	}
+	return owners
+}
+
+func removed(path string) bool {
+	_, err := os.Stat(path)
+	return os.IsNotExist(err)
+}
+
+func worktreeRemoved(source repository.Identity) bool {
+	if !removed(source.Worktree) {
+		return false
+	}
+	_, err := os.ReadFile(filepath.Join(source.Repository, "HEAD"))
+	return err == nil
+}
+
+func releaseRemovedWorktrees(s *Store) {
+	for slot, id := range s.Slots {
+		if r := s.Runs[id]; r != nil && r.Status != "paused" && r.Status != "needs-decision" && worktreeRemoved(r.Submitted) && hostReplaceable(r) {
+			delete(s.Slots, slot)
+		}
+	}
+}
+
 func releaseDeadLeases(s *Store) {
 	owner, _, err := leaseOwner()
 	if err != nil {
 		return
 	}
+	owners := slotOwners(s)
 	repositories := map[string]bool{}
 	for _, r := range s.Runs {
 		repositories[r.Submitted.Repository] = true
@@ -171,7 +201,7 @@ func releaseDeadLeases(s *Store) {
 				continue
 			}
 			for _, r := range s.Runs {
-				if epoch, ok := leasesOf(r)[heldLease{l.Ref, r.ID}]; ok && epoch == l.Epoch && !leaseAlive(r, l.Ref) {
+				if epoch, ok := leasesOf(r)[heldLease{l.Ref, r.ID}]; ok && epoch == l.Epoch && (!leaseAlive(r, l.Ref) || !owners[r.ID] && hostReplaceable(r)) {
 					_ = withWriterLock(r.Submitted, func() error { return os.Remove(path) }) // Best-effort cleanup; a failed lock leaves the stale lease in place.
 				}
 			}

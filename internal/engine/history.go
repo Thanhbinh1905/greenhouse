@@ -6,12 +6,41 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
-const historyLimit = 128
-const historyBytes = 64 * 1024 * 1024
+const historyLimit = 512
+const historyBytes = 256 * 1024 * 1024
+
+type pushRecord struct {
+	At       string    `json:"at"`
+	Worktree string    `json:"worktree"`
+	Reuse    PullReuse `json:"reuse"`
+}
+
+type pushIndex map[string]pushRecord
+
+func recordPush(s *Store, r *Run) {
+	reuse := pushedPullRequest(r)
+	if reuse == nil {
+		return
+	}
+	key, at := pushKey(r.Submitted, r.Pipeline.Plan), settledOrder(r)
+	if s.Pushes[key].At <= at {
+		s.Pushes[key] = pushRecord{At: at, Worktree: r.Submitted.Worktree, Reuse: *reuse}
+	}
+}
+
+func expirePushes(s *Store, now time.Time) {
+	for key, push := range s.Pushes {
+		at, err := time.Parse(time.RFC3339Nano, push.At)
+		if err == nil && now.After(at.Add(diagnosticRetention)) && removed(push.Worktree) {
+			delete(s.Pushes, key)
+		}
+	}
+}
 
 func historyPath(home, kind, id string) string {
 	return filepath.Join(home, "history", kind, Digest(id)+".json")
@@ -33,7 +62,7 @@ func archiveWithWriter(home, kind, id string, value any, write func(string, []by
 	return write(path, data)
 }
 
-func historyGarbage(home, kind string) ([]string, error) {
+func historyGarbage(home, kind string, limit int) ([]string, error) {
 	dir := filepath.Join(home, "history", kind)
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -62,7 +91,7 @@ func historyGarbage(home, kind string) ([]string, error) {
 		return files[i].ModTime().Before(files[j].ModTime())
 	})
 	var garbage []string
-	for len(files) > historyLimit || size > historyBytes {
+	for len(files) > limit || size > historyBytes {
 		oldest := files[0]
 		garbage = append(garbage, filepath.Join(dir, oldest.Name()))
 		size -= oldest.Size()
@@ -78,23 +107,33 @@ func compactHistory(home string, s *Store, write func(string, []byte) error) ([]
 	if s.ReceiptIndex == nil {
 		s.ReceiptIndex = map[string]string{}
 	}
-	slots := map[string]bool{}
-	for _, id := range s.Slots {
-		slots[id] = true
+	if s.Pushes == nil {
+		s.Pushes = pushIndex{}
+		for id := range s.RunIndex {
+			if r, err := historicalRun(s, id); err == nil && r != nil {
+				recordPush(s, r)
+			}
+		}
 	}
+	expirePushes(s, time.Now())
+	slots := slotOwners(s)
 	ids := make([]string, 0, len(s.Runs))
 	for id := range s.Runs {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := settledOrder(s.Runs[ids[i]]), settledOrder(s.Runs[ids[j]])
+		return a < b || a == b && ids[i] < ids[j]
+	})
 	for _, id := range ids {
 		r := s.Runs[id]
-		if r == nil || slots[id] || !hostReplaceable(r) || hasDurableLease(home, r) {
+		if r == nil || slots[id] || hasDurableLease(home, r) || !hostReplaceable(r) {
 			continue
 		}
 		if err := archiveWithWriter(home, "runs", id, r, write); err != nil {
 			return nil, err
 		}
+		recordPush(s, r)
 		s.RunIndex[id] = true
 		delete(s.Runs, id)
 	}
@@ -110,9 +149,13 @@ func compactHistory(home string, s *Store, write func(string, []byte) error) ([]
 		s.ReceiptIndex[id] = s.Receipts[id].Digest
 		delete(s.Receipts, id)
 	}
+	limit := s.historyLimit
+	if limit == 0 {
+		limit = historyLimit
+	}
 	var garbage []string
 	for _, kind := range []string{"runs", "receipts"} {
-		paths, err := historyGarbage(home, kind)
+		paths, err := historyGarbage(home, kind, limit)
 		if err != nil {
 			return nil, err
 		}
