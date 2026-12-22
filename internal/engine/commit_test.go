@@ -51,7 +51,7 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	finished := make(chan error, 1)
-	pending := make(chan net.Conn, 64)
+	pending := make(chan net.Conn, 1)
 	go func() {
 		finished <- commitWhileServing(func() (*Store, error) { return &committed, nil }, connections, pending, func() error { close(started); <-release; return nil })
 	}()
@@ -62,6 +62,9 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 		}
 	})
 	<-started
+	queuedServer, queuedClient := net.Pipe()
+	defer func() { _ = queuedClient.Close() }()
+	pending <- queuedServer
 	slowServer, slowClient := net.Pipe()
 	defer func() { _ = slowClient.Close() }()
 	connections <- slowServer
@@ -100,16 +103,31 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 				}
 				return
 			}
-			select {
-			case queued := <-pending:
-				var got Request
-				if err := json.NewDecoder(queued).Decode(&got); err != nil || got.Op != op {
-					t.Fatalf("%s was not queued for the main loop: request=%+v error=%v", op, got, err)
-				}
-				_ = queued.Close()
-			case <-time.After(time.Second):
-				t.Fatalf("%s was not queued while the commit was active", op)
+			if err := client.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			var got Response
+			if err := json.NewDecoder(client).Decode(&got); err == nil {
+				t.Fatalf("%s was refused while the pending queue was full: %+v", op, got)
 			}
 		})
+	}
+	_ = (<-pending).Close()
+	gotOps := map[string]bool{}
+	for range 2 {
+		select {
+		case queued := <-pending:
+			var got Request
+			if err := json.NewDecoder(queued).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			gotOps[got.Op] = true
+			_ = queued.Close()
+		case <-time.After(time.Second):
+			t.Fatal("queued reads did not wait outside the full pending queue")
+		}
+	}
+	if !gotOps["watch"] || !gotOps["models"] {
+		t.Fatalf("full queue lost a read: %v", gotOps)
 	}
 }
