@@ -23,10 +23,74 @@ func (e schemaError) Error() string { return e.message }
 
 type ConfigStatus struct {
 	File    string `json:"file"`
+	Remote  string `json:"remote,omitempty"`
 	Version int    `json:"version,omitempty"`
 	Current int    `json:"current"`
 	Status  string `json:"status"`
 	Error   string `json:"error,omitempty"`
+}
+
+type pipelinePlanFile struct {
+	path   string
+	name   string
+	remote string
+	data   []byte
+	err    error
+}
+
+func discoverPipelinePlans(home string) []pipelinePlanFile {
+	paths := []string{filepath.Join(home, "pipeline.json")}
+	pipelinesDir := filepath.Join(home, "pipelines")
+	entries, err := os.ReadDir(pipelinesDir)
+	if err != nil && !os.IsNotExist(err) {
+		plans := discoverPlanPaths(home, paths)
+		plans = append(plans, pipelinePlanFile{path: pipelinesDir, name: "pipelines/", err: fmt.Errorf("%s: %w", pipelinesDir, err)})
+		return plans
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".json") {
+			paths = append(paths, filepath.Join(pipelinesDir, entry.Name()))
+		}
+	}
+	return discoverPlanPaths(home, paths)
+}
+
+func discoverPlanPaths(home string, paths []string) []pipelinePlanFile {
+	plans := make([]pipelinePlanFile, 0, len(paths))
+	for _, path := range paths {
+		name, err := filepath.Rel(home, path)
+		if err != nil {
+			name = path
+		}
+		plan := pipelinePlanFile{path: path, name: filepath.ToSlash(name)}
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			if plan.name != "pipeline.json" {
+				continue
+			}
+			plans = append(plans, plan)
+			continue
+		}
+		if err != nil {
+			plan.err = fmt.Errorf("%s: %w", path, err)
+		} else if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
+			plan.err = fmt.Errorf("%s must be a private regular file of at most 64 KiB", path)
+		} else {
+			plan.data, plan.err = os.ReadFile(path)
+			if plan.err != nil {
+				plan.err = fmt.Errorf("%s: %w", path, plan.err)
+			}
+		}
+		if plan.err == nil && plan.data != nil {
+			var fields struct {
+				Remote string `json:"remote"`
+			}
+			_ = json.Unmarshal(plan.data, &fields)
+			plan.remote = normalizeRemote(fields.Remote)
+		}
+		plans = append(plans, plan)
+	}
+	return plans
 }
 
 type Migration struct {
@@ -113,6 +177,9 @@ func configStatuses() []ConfigStatus {
 		return out
 	}
 	for _, name := range configFiles {
+		if name == "pipeline.json" {
+			continue
+		}
 		status := ConfigStatus{File: name, Current: currentConfigVersion}
 		b, err := os.ReadFile(filepath.Join(h, name))
 		switch {
@@ -142,7 +209,36 @@ func configStatuses() []ConfigStatus {
 		}
 		out = append(out, status)
 	}
+	for _, plan := range discoverPipelinePlans(h) {
+		status := ConfigStatus{File: plan.name, Remote: plan.remote, Current: currentConfigVersion}
+		switch {
+		case plan.err != nil:
+			status.Status, status.Error = "invalid", plan.err.Error()
+		case plan.data == nil:
+			status.Status = "absent"
+		default:
+			version, _, err := configVersion(plan.name, plan.data)
+			status.Version = version
+			switch {
+			case err != nil:
+				status.Status, status.Error = "invalid", fmt.Sprintf("%s: %v", plan.path, err)
+			case version > currentConfigVersion:
+				status.Status = "newer"
+				status.Error = fmt.Sprintf("%s: schema version %d is newer than this Greenhouse supports (%d); upgrade Greenhouse", plan.path, version, currentConfigVersion)
+			case version < currentConfigVersion:
+				status.Status = "older"
+				status.Error = fmt.Sprintf("%s uses schema version %d; migrate it to version %d", plan.path, version, currentConfigVersion)
+			default:
+				status.Status = "current"
+			}
+		}
+		out = append(out, status)
+	}
 	return out
+}
+
+func isPipelinePlan(name string) bool {
+	return name == "pipeline.json" || strings.HasPrefix(name, "pipelines/")
 }
 
 func legacyTarget(name string) any {
@@ -160,6 +256,7 @@ type pendingMigration struct {
 	original  []byte
 	migrated  []byte
 	path, bak string
+	mode      os.FileMode
 }
 
 func migrateConfig(actor, reason, action string) ([]Migration, error) {
@@ -168,8 +265,9 @@ func migrateConfig(actor, reason, action string) ([]Migration, error) {
 		return nil, err
 	}
 	var pending []pendingMigration
+	plans := discoverPipelinePlans(h)
 	for _, name := range configFiles {
-		if name == "providers.json" || name == "reviewer.json" {
+		if name == "providers.json" || name == "reviewer.json" || name == "pipeline.json" {
 			continue
 		}
 		path := filepath.Join(h, name)
@@ -190,38 +288,78 @@ func migrateConfig(actor, reason, action string) ([]Migration, error) {
 		if version == currentConfigVersion {
 			continue
 		}
-		before, after := legacyTarget(name), legacyTarget(name)
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.DisallowUnknownFields()
-		if d.Decode(before) != nil {
-			return nil, fmt.Errorf("%s: version 1 content is invalid; fix it before migration; no file was changed", name)
+		migration, changed, err := prepareMigration(name, path, b, actor, reason, action)
+		if err != nil {
+			return nil, err
 		}
-		head := fmt.Sprintf(`{"version":%d,`, currentConfigVersion)
-		if name == "pipeline.json" {
-			head += `"budget_unit":"rounds",`
+		if changed {
+			pending = append(pending, migration)
 		}
-		body := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(b), []byte("{")))
-		migrated := append([]byte(head), body...)
-		if bytes.Equal(body, []byte("}")) {
-			migrated = append([]byte(head[:len(head)-1]), body...)
+	}
+	for _, plan := range plans {
+		if !isPipelinePlan(plan.name) || plan.data == nil && plan.err == nil {
+			continue
 		}
-		if decodeConfig(name, migrated, after) != nil || Digest(before) != Digest(after) {
-			return nil, fmt.Errorf("%s: migration would not be lossless; no file was changed", name)
+		if plan.err != nil {
+			return nil, plan.err
 		}
-		backup := fmt.Sprintf("%s.v%d-%s.bak", name, version, runner.BytesDigest(b)[:12])
-		pending = append(pending, pendingMigration{Migration{File: name, From: version, To: currentConfigVersion, Backup: backup, Before: runner.BytesDigest(b), After: runner.BytesDigest(migrated), Actor: actor, Reason: reason, Action: action}, b, migrated, path, filepath.Join(h, backup)})
+		migration, changed, err := prepareMigration(plan.name, plan.path, plan.data, actor, reason, action)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			pending = append(pending, migration)
+		}
 	}
 	var records []Migration
 	for _, m := range pending {
 		if err := writeBackup(m.bak, m.original); err != nil {
 			return records, err
 		}
-		if err := replaceFile(m.path, m.migrated, 0600); err != nil {
+		if err := replaceFile(m.path, m.migrated, m.mode); err != nil {
 			return records, err
 		}
 		records = append(records, m.record)
 	}
 	return records, nil
+}
+
+func prepareMigration(name, path string, b []byte, actor, reason, action string) (pendingMigration, bool, error) {
+	version, _, err := configVersion(name, b)
+	if err != nil {
+		return pendingMigration{}, false, err
+	}
+	if version > currentConfigVersion {
+		return pendingMigration{}, false, fmt.Errorf("%s: schema version %d is newer than this Greenhouse supports (%d); upgrade Greenhouse; no file was changed", path, version, currentConfigVersion)
+	}
+	if version == currentConfigVersion {
+		return pendingMigration{}, false, nil
+	}
+	before, after := legacyTarget(name), legacyTarget(name)
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if d.Decode(before) != nil {
+		return pendingMigration{}, false, fmt.Errorf("%s: version 1 content is invalid; fix it before migration; no file was changed", path)
+	}
+	head := fmt.Sprintf(`{"version":%d,`, currentConfigVersion)
+	if isPipelinePlan(name) {
+		head += `"budget_unit":"rounds",`
+	}
+	body := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(b), []byte("{")))
+	migrated := append([]byte(head), body...)
+	if bytes.Equal(body, []byte("}")) {
+		migrated = append([]byte(head[:len(head)-1]), body...)
+	}
+	if decodeConfig(name, migrated, after) != nil || Digest(before) != Digest(after) {
+		return pendingMigration{}, false, fmt.Errorf("%s: migration would not be lossless; no file was changed", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return pendingMigration{}, false, err
+	}
+	backup := fmt.Sprintf("%s.v%d-%s.bak", name, version, runner.BytesDigest(b)[:12])
+	mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	return pendingMigration{Migration{File: name, From: version, To: currentConfigVersion, Backup: backup, Before: runner.BytesDigest(b), After: runner.BytesDigest(migrated), Actor: actor, Reason: reason, Action: action}, b, migrated, path, filepath.Join(filepath.Dir(path), filepath.Base(backup)), mode}, true, nil
 }
 
 func writeBackup(path string, b []byte) error {

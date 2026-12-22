@@ -147,6 +147,83 @@ func TestLegacyConfigurationMigratesExplicitlyWithBackup(t *testing.T) {
 	}
 }
 
+func TestPerRepositoryPipelinePlansInspectAndMigrate(t *testing.T) {
+	bin, repo, home, _, _ := legacyConfigFixture(t)
+	t.Setenv("GREENHOUSE_HOME", home)
+	pipelines := filepath.Join(home, "pipelines")
+	if err := os.Mkdir(pipelines, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := "greenhouse.json"
+	path := filepath.Join(pipelines, name)
+	legacy := `{"remote":"https://user:secret@GitHub.com/Thanhbinh1905/greenhouse.git","name":"Test","email":"test@example.invalid","repair_limit":2,"not_applicable":{"lint":"none","docs":"none","push":"local","pr":"local","ci":"local"}}`
+	pipelinePath := filepath.Join(home, "pipeline.json")
+	pipeline, err := os.ReadFile(pipelinePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRaw(t, pipelinePath, strings.Replace(string(pipeline), `"name":"Test"`, `"name":"Test","remote":"https://github.com/Thanhbinh1905/greenhouse.git"`, 1))
+	writeRaw(t, path, legacy)
+	writeRaw(t, filepath.Join(pipelines, "second.json"), `{"version":2,"budget_unit":"rounds","remote":"git@github.com:Thanhbinh1905/greenhouse.git","name":"Test","email":"test@example.invalid","repair_limit":2}`)
+	git(t, repo, "remote", "add", "origin", "https://token:secret@github.com/Thanhbinh1905/greenhouse.git")
+	if _, _, err := perUserPlan(repo); err == nil || !strings.Contains(err.Error(), "ambiguous pipeline") {
+		t.Fatalf("resolver changed duplicate-remote behavior: %v", err)
+	}
+	v := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+	entry := configEntry(t, v, "pipelines/"+name)
+	if entry["status"] != "older" || entry["remote"] != "github.com/Thanhbinh1905/greenhouse" {
+		t.Fatalf("per-repository plan inspection: %v", entry)
+	}
+	if second := configEntry(t, v, "pipelines/second.json"); second["status"] != "current" || second["remote"] != entry["remote"] {
+		t.Fatalf("duplicate-remote plan inspection: %v", second)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := info.Mode().Perm()
+	migrated := axi(t, bin, repo, home, `{"version":1,"op":"migrate","action_id":"migrate-repo-plan","reason":"upgrade configuration"}`)
+	if migrated["outcome"] != "ok" {
+		t.Fatalf("per-repository plan migration refused: %v", migrated)
+	}
+	records := migrated["migrations"].([]any)
+	found := false
+	for _, item := range records {
+		if item.(map[string]any)["file"] == "pipelines/"+name {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("per-repository plan missing from migration records: %v", records)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), `"version":2`) || !strings.Contains(string(after), `"budget_unit":"rounds"`) || !strings.Contains(string(after), `"remote":"https://user:secret@GitHub.com/Thanhbinh1905/greenhouse.git"`) {
+		t.Fatalf("migration lost plan fields: %s", after)
+	}
+	info, err = os.Stat(path)
+	if err != nil || info.Mode().Perm() != mode {
+		t.Fatalf("migration changed mode: got %v, want %v (stat error %v)", info.Mode().Perm(), mode, err)
+	}
+	replayed := axi(t, bin, repo, home, `{"version":1,"op":"migrate","action_id":"migrate-repo-plan-again","reason":"upgrade configuration"}`)
+	if replayed["outcome"] != "ok" {
+		t.Fatalf("second migration failed: %v", replayed)
+	}
+	if records, ok := replayed["migrations"].([]any); ok && len(records) != 0 {
+		t.Fatalf("second migration changed the plan: %v", replayed)
+	}
+	writeRaw(t, filepath.Join(pipelines, "broken.json"), "not json")
+	inspected := axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
+	if broken := configEntry(t, inspected, "pipelines/broken.json"); broken["status"] != "invalid" || !strings.Contains(broken["error"].(string), filepath.Join(pipelines, "broken.json")) {
+		t.Fatalf("broken plan inspection lacks its path: %v", broken)
+	}
+	if second := configEntry(t, inspected, "pipelines/second.json"); second["status"] != "current" {
+		t.Fatalf("broken plan hid another plan: %v", second)
+	}
+}
+
 func TestVersionTwoPipelineConfigAcceptsLegacyPullTitle(t *testing.T) {
 	data := []byte(`{"version":2,"budget_unit":"rounds","name":"Test","email":"test@example.invalid","pull_title":"feat: legacy title","repair_limit":1}`)
 	for _, name := range []string{"pipeline.json", pipelinePlanName} {

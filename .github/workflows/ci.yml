@@ -55,7 +55,22 @@ jobs:
       - run: go test ./...
 
   race:
+    name: race (${{ matrix.package }}${{ matrix.shard != 'none' && format(' shard {0}', matrix.shard) || '' }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: internal/engine
+            shard: 0
+          - package: internal/engine
+            shard: 1
+          - package: internal/engine
+            shard: 2
+          - package: internal/engine
+            shard: 3
+          - package: other
+            shard: none
     steps:
       - uses: actions/checkout@v4
       - name: Set TMPDIR
@@ -66,7 +81,69 @@ jobs:
           cache: true
       - name: Remove runner Git LFS filters
         run: sudo git lfs uninstall --system
-      - run: go test -race ./...
+      - name: Run non-engine packages
+        if: matrix.package == 'other'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package_list=$(go list ./... | grep -v '/internal/engine$')
+          if [ -z "$package_list" ]; then
+            echo 'non-engine package list is empty' >&2
+            exit 1
+          fi
+          mapfile -t packages <<< "$package_list"
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo 'non-engine package list is empty' >&2
+            exit 1
+          fi
+          listed=$(go test -list . "${packages[@]}" | awk '/^(Test|Fuzz|Example)[[:alnum:]_]*$/ { print }')
+          if [ -z "$listed" ]; then
+            echo 'non-engine test list is empty' >&2
+            exit 1
+          fi
+          test_count=$(printf '%s\n' "$listed" | wc -l)
+          start=$SECONDS
+          go test -race "${packages[@]}"
+          elapsed=$((SECONDS - start))
+          printf '### Race shard: other packages\n\n- Tests: %s\n- Elapsed: %s seconds\n' "$test_count" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and validate engine test shard
+        if: matrix.package == 'internal/engine'
+        env:
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package='./internal/engine'
+          listed=$(go test -list . "$package" | awk '/^(Test|Fuzz|Example)[[:alnum:]_]*$/ { print }')
+          if [ -z "$listed" ]; then
+            echo 'engine test list is empty' >&2
+            exit 1
+          fi
+          total=$(printf '%s\n' "$listed" | wc -l)
+          shard_count=4
+          shard="$SHARD"
+          if [ "$total" -lt "$shard_count" ]; then
+            echo "only $total engine tests for $shard_count shards" >&2
+            exit 1
+          fi
+          selected=$(printf '%s\n' "$listed" | awk -v shard="$shard" -v count="$shard_count" "(NR - 1) % count == shard")
+          if [ -z "$selected" ]; then
+            echo "engine shard $shard is empty" >&2
+            exit 1
+          fi
+          selected_count=$(printf '%s\n' "$selected" | wc -l)
+          expected_count=$(( (total + shard_count - 1 - shard) / shard_count ))
+          if [ "$selected_count" -ne "$expected_count" ]; then
+            echo "engine test shard $shard is incomplete" >&2
+            exit 1
+          fi
+          regex=$(printf '%s\n' "$selected" | paste -sd '|' -)
+          printf 'Running %s engine tests in shard %s/%s\n' "$selected_count" "$((shard + 1))" "$shard_count"
+          start=$SECONDS
+          go test -race -run "^(${regex})$" "$package"
+          elapsed=$((SECONDS - start))
+          printf 'Engine shard %s/%s completed in %d seconds\n' "$((shard + 1))" "$shard_count" "$elapsed"
+          printf '### Race shard %s/%s\n\n- Package: internal/engine\n- Tests: %s\n- Elapsed: %s seconds\n' "$((shard + 1))" "$shard_count" "$selected_count" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
 
   integration:
     runs-on: ubuntu-latest

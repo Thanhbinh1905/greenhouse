@@ -221,52 +221,42 @@ func perUserPlan(worktree string) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	paths, _ := filepath.Glob(filepath.Join(h, "pipelines", "*.json"))
-	paths = append([]string{filepath.Join(h, "pipeline.json")}, paths...)
-	type entry struct {
-		path, remote string
-		b            []byte
-	}
-	var plans, matched []entry
+	plans := discoverPipelinePlans(h)
+	var matched []pipelinePlanFile
 	candidate := candidateRemotes(worktree)
-	for _, path := range paths {
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
+	for _, plan := range plans {
+		if plan.err != nil {
+			return "", nil, plan.err
+		}
+		if plan.data == nil {
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
-			return "", nil, errors.New(planName(path) + " must be a private regular file of at most 64 KiB")
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return "", nil, err
-		}
-		var fields struct {
-			Remote string `json:"remote"`
-		}
-		_ = json.Unmarshal(b, &fields) // decodeConfig reports a malformed plan once selected.
-		e := entry{path, normalizeRemote(fields.Remote), b}
-		plans = append(plans, e)
-		if e.remote != "" && has(candidate, e.remote) {
-			matched = append(matched, e)
+		if plan.remote != "" && has(candidate, plan.remote) {
+			matched = append(matched, plan)
 		}
 	}
-	if len(plans) == 0 {
+	if len(plans) == 0 || len(plans) == 1 && plans[0].data == nil {
 		return "", nil, errors.New("full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan")
 	}
 	if len(matched) == 1 {
-		return matched[0].path, matched[0].b, nil
+		return matched[0].path, matched[0].data, nil
 	}
-	if len(matched) == 0 && len(plans) == 1 && (plans[0].remote == "" || len(candidate) == 0) {
-		return plans[0].path, plans[0].b, nil
+	var configuredPlans []pipelinePlanFile
+	for _, plan := range plans {
+		if plan.data != nil {
+			configuredPlans = append(configuredPlans, plan)
+		}
 	}
-	configured := make([]string, len(plans))
-	for i, p := range plans {
+	if len(matched) == 0 && len(configuredPlans) == 1 && (configuredPlans[0].remote == "" || len(candidate) == 0) {
+		return configuredPlans[0].path, configuredPlans[0].data, nil
+	}
+	configured := make([]string, len(configuredPlans))
+	for i, p := range configuredPlans {
 		remote := p.remote
 		if remote == "" {
 			remote = "no remote"
 		}
-		configured[i] = fmt.Sprintf("%s (%s)", planName(p.path), remote)
+		configured[i] = fmt.Sprintf("%s (%s)", p.name, remote)
 	}
 	remote := "none"
 	if len(candidate) > 0 {
@@ -1769,7 +1759,7 @@ func executeConflictRepair(ctx context.Context, x *Repair, p Pipeline, target st
 		if !save() {
 			return errors.New("progress not accepted")
 		}
-		agentDir, e := os.MkdirTemp(os.Getenv("TMPDIR"), "greenhouse-fixer-")
+		agentDir, e := os.MkdirTemp(os.TempDir(), "greenhouse-fixer-")
 		if e != nil {
 			return e
 		}

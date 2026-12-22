@@ -325,7 +325,7 @@ func gitHazards(path string) error {
 			return err
 		}
 		if !strings.HasSuffix(entry.Name(), ".sample") && info.Mode().Perm()&0111 != 0 {
-			return errors.New("executable Git hooks unsupported; requirements are not bypassed")
+			return fmt.Errorf("executable Git hook %s unsupported; requirements are not bypassed", filepath.Join(strings.TrimSpace(string(hooks)), entry.Name()))
 		}
 	}
 	return nil
@@ -528,12 +528,7 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 		fail("scope-refused", e)
 		return
 	}
-	scratch := os.Getenv("TMPDIR")
-	if scratch == "" {
-		fail("failed", errors.New("task scratch TMPDIR is required"))
-		return
-	}
-	agentDir, e := os.MkdirTemp(scratch, "greenhouse-fixer-")
+	agentDir, e := os.MkdirTemp(os.TempDir(), "greenhouse-fixer-")
 	if e != nil {
 		fail("failed", e)
 		return
