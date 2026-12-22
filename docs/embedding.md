@@ -88,7 +88,23 @@ Every host request carries `host`:
 - A worktree with a standalone run refuses a host `attach`. The host takes the worktree over only with an explicit `new` carrying `host`.
 - A different host may `attach` to a settled run, then explicitly replace it with `new`. Settled means no running or cancelling execution, scheduled resume, writer activity, candidate custody, recovery requirement, or unknown writer or executor outcome. While any of these remain, both requests retain the ownership refusal.
 - Cross-host `attach` only observes the old run. `new` creates a run owned by the requesting host with no inherited usage, findings, grants, or lineage. The old run remains available through `inspect` and is unchanged.
-- Other mutations of a host run remain restricted to its owner. The terminal and AXI clients without `host` may only observe it. Observer responses list only `attach` and `inspect` in `actions`, and `blocked` names the owning host. `next` holds the request that host can send, or `greenhouse axi new` while the run has no review and a standalone client may replace it.
+- Other mutations of a host run remain restricted to its owner. The terminal and AXI clients without `host` may only observe it. Observer responses list only `attach` and `inspect` in `actions`, and `blocked` names the owning host.
+
+## Next command for a host
+
+`next` in the response holds one shell command that continues a host run. The host runs it from the source worktree.
+
+| Run | `next` |
+| --- | --- |
+| Active | A `watch` request |
+| Recovery required | A `recover` request with an offered choice |
+| Paused, source unchanged | A `resume` request |
+| Uncommitted edits in the candidate worktree | `git -C <candidate worktree> stash push --include-untracked`, which keeps the edits |
+| Unpublished candidate commits | `git -C <source worktree> merge <candidate ref>`, which publishes the commits into the source branch |
+| Stopped, no review yet | `greenhouse axi new`, which a standalone client may also run |
+| Otherwise | A `new` request |
+
+Each request pipes complete JSON, with the host identity and current run identities, into `greenhouse axi`. Greenhouse has no request that publishes or stashes candidate work for a host, because the host owns candidate custody. After the Git command, `inspect` returns the next one.
 
 ## Review rounds
 
@@ -382,7 +398,7 @@ Response fields:
 }
 ```
 
-After the host commits an author repair, `new` captures the changed head. While a stopped local validation holds unpublished candidate work, `new` is refused; `next` names the Git command that publishes the work into the source branch or sets uncommitted edits aside, after which `new` works. It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
+After the host commits an author repair, `new` captures the changed head. While a stopped local validation holds unpublished candidate work, `new` is refused; see [the next command for a host](#next-command-for-a-host). It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
 
 ```json
 {

@@ -184,7 +184,7 @@ A person's commit or edit in the candidate worktree, or a changed pipeline plan,
 - `rerun-from-start`, `decide rethink`, `decide discard` and `recover --choice new-run` release owned work without deleting it. Their `explanation` names the candidate branch and the number of commits left there, and any worktree with uncommitted edits.
 - After `new` or `decide rethink`, start the run with `pipeline --intent '<what the change should do>' --target '<target branch>'`; `next` fills in the target when `origin/HEAD`, `main` or `master` does not already contain the branch.
 
-None of these commands moves the source branch, except `handback`. When another run on the same branch holds the work, `next` changes to that run's worktree first. For a host-owned run, `next` is the request the host sends; see the [embedding contract](embedding.md#host-identity).
+None of these commands moves the source branch, except `handback`. When another run on the same branch holds the work, `next` changes to that run's worktree first. For a host-owned run, see [the next command for a host](embedding.md#next-command-for-a-host).
 
 ## Pipeline status
 

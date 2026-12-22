@@ -255,7 +255,7 @@ func hostNext(r *Run, moved bool, w candidateWork) string {
 	case w.Dirty:
 		return "git -C " + shellQuote(w.Worktree) + " stash push --include-untracked"
 	case w.Owned:
-		return "git merge " + w.Ref
+		return "git -C " + shellQuote(r.Submitted.Worktree) + " merge " + w.Ref
 	case r.ReviewUsed == 0 && r.Review == nil:
 		return command(r, "new")
 	}
