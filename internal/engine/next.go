@@ -68,7 +68,7 @@ func ownedWork(r *Run) candidateWork {
 		return w
 	}
 	w.Altered = w.Dirty || head != r.Candidate
-	w.Owned = w.Dirty || head != r.Submitted.Head && !contains(source, head, line) && !ownMerge(r, source, head) && !(gone && pushedHead(r.Pipeline, head))
+	w.Owned = w.Dirty || head != r.Submitted.Head && !contains(source, head, line) && !ownMerge(r, source, head) && (!gone || !pushedHead(r.Pipeline, head))
 	return w
 }
 
