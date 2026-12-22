@@ -90,6 +90,23 @@ Every host request carries `host`:
 - Cross-host `attach` only observes the old run. `new` creates a run owned by the requesting host with no inherited usage, findings, grants, or lineage. The old run remains available through `inspect` and is unchanged.
 - Other mutations of a host run remain restricted to its owner. The terminal and AXI clients without `host` may only observe it. Observer responses list only `attach` and `inspect` in `actions`, and `blocked` names the owning host.
 
+## Next command for a host
+
+`next` in the response holds one shell command that continues a host run. The host runs it from the source worktree.
+
+| Run | `next` |
+| --- | --- |
+| Active | A `watch` request |
+| Recovery required | A `recover` request with an offered choice |
+| Paused, source unchanged | A `resume` request |
+| Uncommitted edits in the candidate worktree | `git -C <candidate worktree> stash push --include-untracked`, which keeps the edits |
+| Unpublished candidate commits | `git -C <source worktree> merge <candidate ref>`, which publishes the commits into the source branch |
+| Not started, source unchanged | Empty; the host sends `apply`, `resolve-rules`, then `review` or `validate` |
+| Finished, source unchanged | Empty |
+| Otherwise | A `new` request |
+
+Each request pipes complete JSON, with the host identity and current run identities, into `greenhouse axi`. Greenhouse has no request that publishes or stashes candidate work for a host, because the host owns candidate custody. After the Git command, `inspect` returns the next one.
+
 ## Review rounds
 
 1. `attach` with `host`, then `apply` the rules and reviewer model, `resolve-rules`, and `prepare` the intent and target branch or commit.
@@ -396,7 +413,7 @@ Response fields:
 }
 ```
 
-After the host commits an author repair, `new` captures the changed head. While a run is parked at a gate and holds unpublished candidate commits, `new` is refused; answer the gate with `discard` or `rethink`, which work on a moved source (see [exits from a parked gate](pipeline.md#exits-from-a-parked-gate)). It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
+After the host commits an author repair, `new` captures the changed head. While a stopped local validation holds unpublished candidate work, `new` is refused; see [the next command for a host](#next-command-for-a-host). It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
 
 ```json
 {

@@ -32,10 +32,10 @@ type FeedEvent struct {
 }
 
 type waiter struct {
-	conn       net.Conn
-	q          Request
-	repository string
-	deadline   time.Time
+	conn     net.Conn
+	q        Request
+	source   repository.Identity
+	deadline time.Time
 }
 
 // The feed is not persisted: a new stream after restart makes clients resync
@@ -113,12 +113,12 @@ func (f *feed) append(event FeedEvent) {
 	}
 }
 
-func (f *feed) since(s *Store, q Request, repository string) (events []FeedEvent, resync bool) {
+func (f *feed) since(s *Store, q Request, source repository.Identity) (events []FeedEvent, resync bool) {
 	if q.Stream != f.stream || q.After > f.seq || len(f.log) > 0 && f.log[0].Sequence > q.After+1 {
 		return nil, true
 	}
 	for _, e := range f.log {
-		if r := s.Runs[e.Run]; e.Sequence > q.After && r != nil && r.Submitted.Repository == repository && (q.RunID == "" || q.RunID == r.ID) {
+		if r := s.Runs[e.Run]; e.Sequence > q.After && r != nil && r.Submitted.Repository == source.Repository && (!q.OwnRuns || r.Submitted.Worktree == source.Worktree) && (q.RunID == "" || q.RunID == r.ID) {
 			events = append(events, e)
 		}
 	}
@@ -159,10 +159,10 @@ func (f *feed) subscribe(s *Store, c net.Conn, q Request) (Response, bool) {
 		if err := c.SetDeadline(time.Time{}); err != nil {
 			return refuse(err)
 		}
-		f.waiters = append(f.waiters, &waiter{conn: c, q: q, repository: id.Repository, deadline: time.Now().Add(time.Duration(q.WaitMS) * time.Millisecond)})
+		f.waiters = append(f.waiters, &waiter{conn: c, q: q, source: id, deadline: time.Now().Add(time.Duration(q.WaitMS) * time.Millisecond)})
 		return Response{}, true
 	}
-	events, resync := f.since(s, q, id.Repository)
+	events, resync := f.since(s, q, id)
 	switch {
 	case resync:
 		return f.answer(s, q, nil, "resync"), false
@@ -176,7 +176,7 @@ func (f *feed) subscribe(s *Store, c net.Conn, q Request) (Response, bool) {
 	if err := c.SetDeadline(time.Time{}); err != nil {
 		return refuse(err)
 	}
-	f.waiters = append(f.waiters, &waiter{conn: c, q: q, repository: id.Repository, deadline: time.Now().Add(time.Duration(q.WaitMS) * time.Millisecond)})
+	f.waiters = append(f.waiters, &waiter{conn: c, q: q, source: id, deadline: time.Now().Add(time.Duration(q.WaitMS) * time.Millisecond)})
 	return Response{}, true
 }
 
@@ -214,7 +214,7 @@ func (f *feed) flush(s *Store, now time.Time) {
 			writeWaiterResponse(w.conn, now, v)
 			continue
 		}
-		events, resync := f.since(s, w.q, w.repository)
+		events, resync := f.since(s, w.q, w.source)
 		var v Response
 		switch {
 		case resync:

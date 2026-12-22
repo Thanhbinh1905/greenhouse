@@ -528,12 +528,7 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 		fail("scope-refused", e)
 		return
 	}
-	scratch := os.Getenv("TMPDIR")
-	if scratch == "" {
-		fail("failed", errors.New("task scratch TMPDIR is required"))
-		return
-	}
-	agentDir, e := os.MkdirTemp(scratch, "greenhouse-fixer-")
+	agentDir, e := os.MkdirTemp(os.TempDir(), "greenhouse-fixer-")
 	if e != nil {
 		fail("failed", e)
 		return

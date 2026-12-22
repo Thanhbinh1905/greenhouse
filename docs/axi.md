@@ -58,7 +58,7 @@ The other mutations are described where they belong:
 
 ### Source movement
 
-When the source branch or head moves, Apply and Save are blocked on the old run. A current, token-bound `new` request can capture the moved source when no writer or unknown-outcome hazard exists. Old evidence stays unchanged.
+When the source branch or head moves, Apply and Save are blocked on the old run. `next` in the response names the command that captures the moved source; see [Continue a stopped run](pipeline.md#continue-a-stopped-run). Old evidence stays unchanged.
 
 An unknown executor or writer outcome blocks replacement until an explicit [recovery](recovery.md) answers it.
 
@@ -69,6 +69,10 @@ Replay an identical mutation with the same action ID to get its recorded result,
 - Reusing an action ID with different input is refused.
 - A new action ID needs the current token.
 - A recorded result may describe an older snapshot, so inspect the active run after a replay.
+
+### Next command
+
+`next` holds the command that continues the run. The `greenhouse axi <operation>` subcommands also end each refusal and each `blocked` line with ``; next: `<command>` ``. A JSON request returns `error` and `blocked` without that ending.
 
 ### Outcomes
 
@@ -119,6 +123,8 @@ Each answer carries the current snapshot of the worktree's run, as `inspect` ret
 Every version-2 `attach` and mutation response also carries `stream` and `sequence`: the last event the daemon committed before it handled the request. A replay returns the values recorded with its receipt.
 
 An event with a higher sequence is newer than that response, so a client can drop a watch answer that arrives late. Pass `stream` and `sequence` from each answer into the next request. A client that loses its connection reconnects with the same values and receives either the missed events or a resync.
+
+`greenhouse axi watch` returns only events of runs in the current worktree. Add `--all` for every run of the repository. A JSON request returns every run unless it sets `"own_runs": true`.
 
 Watching never creates a run or authorizes a gate. At most 64 `watch`, `logs` follow and `pipeline` waits can be pending at once.
 
