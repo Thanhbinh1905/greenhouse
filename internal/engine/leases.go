@@ -187,7 +187,6 @@ func releaseDeadLeases(s *Store) {
 	if err != nil {
 		return
 	}
-	releaseRemovedWorktrees(s)
 	owners := slotOwners(s)
 	repositories := map[string]bool{}
 	for _, r := range s.Runs {

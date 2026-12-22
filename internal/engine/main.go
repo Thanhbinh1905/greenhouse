@@ -1459,6 +1459,7 @@ func Daemon(h string) (retErr error) {
 	pipelineProgress := make(chan repairProgress)
 	reconcileHandbacks(s)
 	reconcileRecoveries(s)
+	releaseRemovedWorktrees(s)
 	releaseDeadLeases(s)
 	if err := commit(s); err != nil {
 		return err
@@ -1922,6 +1923,7 @@ func Daemon(h string) (retErr error) {
 				return err
 			}
 			next.home = h
+			releaseRemovedWorktrees(&next)
 			v = handle(&next, q)
 			if e = commit(&next); e != nil {
 				v = Response{Version: 1, Outcome: "error", Error: "storage commit failed: " + e.Error()}
