@@ -42,6 +42,14 @@ func expirePushes(s *Store, now time.Time) {
 	}
 }
 
+func expiredRemovedDecision(r *Run, now time.Time) bool {
+	if r == nil || r.Status != "needs-decision" || !worktreeRemoved(r.Submitted) || ownedWork(r).Owned {
+		return false
+	}
+	started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
+	return err == nil && !now.Before(started.Add(diagnosticRetention))
+}
+
 func historyPath(home, kind, id string) string {
 	return filepath.Join(home, "history", kind, Digest(id)+".json")
 }
@@ -127,15 +135,31 @@ func compactHistory(home string, s *Store, write func(string, []byte) error) ([]
 	})
 	for _, id := range ids {
 		r := s.Runs[id]
-		if r == nil || slots[id] || hasDurableLease(home, r) || !hostReplaceable(r) {
+		archiveDecision := expiredRemovedDecision(r, time.Now())
+		if r == nil || slots[id] && !archiveDecision || hasDurableLease(home, r) || !hostReplaceable(r) {
 			continue
 		}
 		if err := archiveWithWriter(home, "runs", id, r, write); err != nil {
 			return nil, err
 		}
+		if archiveDecision {
+			started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
+			if err == nil {
+				recordDiagnosticRetention(s, id, r, started)
+			}
+		} else if at := diagnosticsSettledAt(r); !at.IsZero() && diagnosticsExpired(r, time.Now()) {
+			recordDiagnosticRetention(s, id, r, at)
+		}
 		recordPush(s, r)
 		s.RunIndex[id] = true
 		delete(s.Runs, id)
+		if archiveDecision {
+			for slot, owner := range s.Slots {
+				if owner == id {
+					delete(s.Slots, slot)
+				}
+			}
+		}
 	}
 	ids = ids[:0]
 	for id := range s.Receipts {

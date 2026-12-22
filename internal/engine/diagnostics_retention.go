@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,20 +26,47 @@ func rememberDiagnosticRetention(s *Store) {
 	}
 	for id, run := range s.Runs {
 		at := diagnosticsSettledAt(run)
+		record, exists := s.Retention[id]
 		if at.IsZero() {
-			continue
-		}
-		if record, ok := s.Retention[id]; ok && record.SettledAt == at.UTC().Format(time.RFC3339Nano) {
-			continue
-		}
-		var executions []string
-		for execution := range runExecutionIDs(run) {
-			if execution != "" {
-				executions = append(executions, execution)
+			if exists {
+				if settled, err := time.Parse(time.RFC3339Nano, record.SettledAt); err == nil {
+					recordDiagnosticRetention(s, id, run, settled)
+				}
 			}
+			continue
 		}
-		s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: executions}
+		if exists && diagnosticRetentionMatchesRun(run, record) {
+			continue
+		}
+		if !exists && diagnosticsExpired(run, time.Now()) {
+			continue
+		}
+		recordDiagnosticRetention(s, id, run, at)
 	}
+}
+
+func recordDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
+	ids := currentDiagnosticExecutions(run)
+	if previous, ok := s.Retention[id]; ok {
+		ids = append(ids, previous.Executions...)
+	}
+	slices.Sort(ids)
+	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: slices.Compact(ids)}
+}
+
+func replaceDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
+	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: currentDiagnosticExecutions(run)}
+}
+
+func currentDiagnosticExecutions(run *Run) []string {
+	var ids []string
+	for execution := range runExecutionIDs(run) {
+		if execution != "" {
+			ids = append(ids, execution)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 func diagnosticsSettledAt(r *Run) time.Time {
@@ -72,9 +100,34 @@ func diagnosticsExpired(r *Run, now time.Time) bool {
 	return !settled.IsZero() && !now.Before(settled.Add(diagnosticRetention))
 }
 
-func cleanupDiagnostics(home string, s *Store, now time.Time) error {
+func diagnosticRetentionSettledAtMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
+	settled := diagnosticsSettledAt(r)
+	return !settled.IsZero() && settled.UTC().Format(time.RFC3339Nano) == record.SettledAt
+}
+
+func diagnosticRetentionMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
+	if !diagnosticRetentionSettledAtMatchesRun(r, record) {
+		return false
+	}
+	recorded := make(map[string]bool, len(record.Executions))
+	for _, id := range record.Executions {
+		recorded[id] = true
+	}
+	for id := range runExecutionIDs(r) {
+		if id == "" {
+			continue
+		}
+		if !recorded[id] {
+			return false
+		}
+		delete(recorded, id)
+	}
+	return len(recorded) == 0
+}
+
+func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	runs := make(map[string]*Run, len(s.Runs))
 	for id, run := range s.Runs {
@@ -87,7 +140,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		entries, err = os.ReadDir(historyDir)
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return nil, err
 	}
 	for _, entry := range entries {
 		path := filepath.Join(home, "history", "runs", entry.Name())
@@ -107,6 +160,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		}
 	}
 	var errs []error
+	var finished []string
 	for id, record := range s.Retention {
 		if _, exists := runs[id]; exists {
 			continue
@@ -121,9 +175,11 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		if id == "" || id == "." || id == ".." || filepath.Base(id) != id || strings.ContainsAny(id, `/\\`) {
 			continue
 		}
+		initialErrors := len(errs)
+		pending := false
 		record, recorded := s.Retention[id]
 		if recorded {
-			if !diagnosticsExpired(run, now) {
+			if _, active := s.Runs[id]; active && !diagnosticRetentionSettledAtMatchesRun(run, record) {
 				continue
 			}
 			settled, parseErr := time.Parse(time.RFC3339Nano, record.SettledAt)
@@ -133,70 +189,120 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		} else if !diagnosticsExpired(run, now) {
 			continue
 		}
-		transcriptLock.Lock()
-		if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
-			errs = append(errs, err)
-		}
-		transcriptLock.Unlock()
-		logLock.Lock()
-		for _, step := range []string{"review", "repair", "sync", "test", "docs", "lint", "push", "pr", "ci"} {
-			if err := removeKnownFile(filepath.Join(home, "logs", id, step+".log")); err != nil {
+		cleaned := func() bool {
+			stateCommitMu.Lock()
+			defer stateCommitMu.Unlock()
+			matches, stateErr := cleanupStateMatches(home, s, id)
+			if stateErr != nil {
+				errs = append(errs, stateErr)
+				return false
+			}
+			if !matches {
+				return false
+			}
+			transcriptLock.Lock()
+			if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
 				errs = append(errs, err)
 			}
+			transcriptLock.Unlock()
+			logLock.Lock()
+			for _, step := range []string{"review", "repair", "sync", "test", "docs", "lint", "push", "pr", "ci"} {
+				if err := removeKnownFile(filepath.Join(home, "logs", id, step+".log")); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			logLock.Unlock()
+			ids := runExecutionIDs(run)
+			for _, execution := range record.Executions {
+				ids[execution] = true
+			}
+			for execution := range ids {
+				if execution == "" || strings.ContainsAny(execution, `/\\*?[]`) {
+					continue
+				}
+				executorDir := filepath.Join(home, "executors")
+				if !safeDirectory(executorDir) {
+					if _, err := os.Lstat(executorDir); !os.IsNotExist(err) {
+						pending = true
+					}
+					continue
+				}
+				pattern := filepath.Join(executorDir, execution+".*.json")
+				records, _ := filepath.Glob(pattern)
+				for _, recordPath := range records {
+					base := strings.TrimSuffix(recordPath, ".json")
+					if !regularFile(recordPath) || !executorRecordName(executorDir, execution, recordPath) {
+						continue
+					}
+					var record struct {
+						Reaped bool `json:"reaped"`
+					}
+					recordData, readErr := os.ReadFile(recordPath)
+					if readErr != nil || json.Unmarshal(recordData, &record) != nil || !record.Reaped {
+						pending = true
+						continue
+					}
+					lease := base + ".lease"
+					if regularFile(lease) && executorLeaseHeld(lease) {
+						pending = true
+						continue
+					}
+					clean := true
+					for _, suffix := range []string{".out", ".err"} {
+						if err := removeKnownFile(base + suffix); err != nil {
+							errs = append(errs, err)
+							clean = false
+						}
+					}
+					if clean {
+						if err := removeKnownFile(lease); err != nil {
+							errs = append(errs, err)
+							clean = false
+						}
+					}
+					if clean {
+						if err := removeKnownFile(recordPath); err != nil {
+							errs = append(errs, err)
+						}
+					}
+				}
+			}
+			return true
+		}()
+		if !cleaned {
+			continue
 		}
-		logLock.Unlock()
-		ids := runExecutionIDs(run)
-		for _, execution := range record.Executions {
-			ids[execution] = true
-		}
-		for execution := range ids {
-			if execution == "" || strings.ContainsAny(execution, `/\\*?[]`) {
-				continue
-			}
-			executorDir := filepath.Join(home, "executors")
-			if !safeDirectory(executorDir) {
-				continue
-			}
-			pattern := filepath.Join(executorDir, execution+".*.json")
-			records, _ := filepath.Glob(pattern)
-			for _, recordPath := range records {
-				base := strings.TrimSuffix(recordPath, ".json")
-				if !regularFile(recordPath) || !executorRecordName(executorDir, execution, recordPath) {
-					continue
-				}
-				var record struct {
-					Reaped bool `json:"reaped"`
-				}
-				recordData, readErr := os.ReadFile(recordPath)
-				if readErr != nil || json.Unmarshal(recordData, &record) != nil || !record.Reaped {
-					continue
-				}
-				lease := base + ".lease"
-				if regularFile(lease) && executorLeaseHeld(lease) {
-					continue
-				}
-				clean := true
-				for _, suffix := range []string{".out", ".err"} {
-					if err := removeKnownFile(base + suffix); err != nil {
-						errs = append(errs, err)
-						clean = false
-					}
-				}
-				if clean {
-					if err := removeKnownFile(lease); err != nil {
-						errs = append(errs, err)
-						clean = false
-					}
-				}
-				if clean {
-					if err := removeKnownFile(recordPath); err != nil {
-						errs = append(errs, err)
-					}
-				}
-			}
+		if recorded && !pending && len(errs) == initialErrors {
+			finished = append(finished, id)
 		}
 	}
-	return errors.Join(errs...)
+	return finished, errors.Join(errs...)
+}
+
+func cleanupStateMatches(home string, snapshot *Store, id string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(home, "state.json")); os.IsNotExist(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	current, err := load(home)
+	if err != nil {
+		return false, err
+	}
+	startedRecord, startedRecorded := snapshot.Retention[id]
+	currentRecord, currentRecorded := current.Retention[id]
+	if startedRecorded != currentRecorded || startedRecorded && (startedRecord.SettledAt != currentRecord.SettledAt || !slices.Equal(startedRecord.Executions, currentRecord.Executions)) {
+		return false, nil
+	}
+	startedRun, startedPresent := snapshot.Runs[id]
+	currentRun, currentPresent := current.Runs[id]
+	if startedPresent != currentPresent {
+		return false, nil
+	}
+	if startedPresent && (!diagnosticsSettledAt(startedRun).Equal(diagnosticsSettledAt(currentRun)) || !slices.Equal(currentDiagnosticExecutions(startedRun), currentDiagnosticExecutions(currentRun))) {
+		return false, nil
+	}
+	return true, nil
 }
 
 func runExecutionIDs(r *Run) map[string]bool {

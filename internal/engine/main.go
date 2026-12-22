@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 	"golang.org/x/sys/unix"
 )
+
+var stateCommitMu sync.Mutex
 
 type executorDuration string
 
@@ -209,6 +212,37 @@ type Receipt struct {
 	Digest string   `json:"digest"`
 	Result Response `json:"result"`
 }
+type diagnosticsCleanupResult struct {
+	records  retentionIndex
+	finished []string
+}
+
+func applyDiagnosticsCleanup(s *Store, result diagnosticsCleanupResult) bool {
+	changed := false
+	for _, id := range result.finished {
+		started, ok := result.records[id]
+		current, exists := s.Retention[id]
+		if !ok || !exists || started.SettledAt != current.SettledAt || !slices.Equal(started.Executions, current.Executions) {
+			continue
+		}
+		if run := s.Runs[id]; run != nil {
+			if diagnosticRetentionMatchesRun(run, current) {
+				delete(s.Retention, id)
+				changed = true
+				continue
+			}
+			if diagnosticRetentionSettledAtMatchesRun(run, current) {
+				replaceDiagnosticRetention(s, id, run, diagnosticsSettledAt(run))
+				changed = true
+			}
+			continue
+		}
+		delete(s.Retention, id)
+		changed = true
+	}
+	return changed
+}
+
 type Store struct {
 	home           string
 	historyLimit   int
@@ -349,6 +383,8 @@ func persistWithWriter(h string, s *Store, write func(string, []byte) error) err
 }
 
 func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) error) ([]byte, error) {
+	stateCommitMu.Lock()
+	defer stateCommitMu.Unlock()
 	rememberDiagnosticRetention(s)
 	garbage, err := compactHistory(h, s, write)
 	if err != nil {
@@ -1464,21 +1500,39 @@ func Daemon(h string) (retErr error) {
 	if err := commit(s); err != nil {
 		return err
 	}
-	requestDiagnosticsCleanup := func() {
-		go func() {
-			snapshot, err := load(h)
-			if err != nil {
-				return
-			}
-			_ = cleanupDiagnostics(h, snapshot, time.Now())
-		}()
-	}
-	requestDiagnosticsCleanup()
 	defer func() {
 		for _, cancel := range active {
 			cancel()
 		}
 	}()
+	diagnosticsCleanupResults := make(chan diagnosticsCleanupResult, 1)
+	cleanupRunning := false
+	requestDiagnosticsCleanup := func() {
+		if cleanupRunning {
+			return
+		}
+		cleanupRunning = true
+		go func() {
+			snapshot, err := load(h)
+			if err != nil {
+				select {
+				case diagnosticsCleanupResults <- diagnosticsCleanupResult{}:
+				case <-stopped:
+				}
+				return
+			}
+			records := make(retentionIndex, len(snapshot.Retention))
+			for id, record := range snapshot.Retention {
+				records[id] = record
+			}
+			finished, _ := cleanupDiagnostics(h, snapshot, time.Now())
+			select {
+			case diagnosticsCleanupResults <- diagnosticsCleanupResult{records: records, finished: finished}:
+			case <-stopped:
+			}
+		}()
+	}
+	requestDiagnosticsCleanup()
 	processEvents := make(chan FeedEvent)
 	emit := func(event FeedEvent) {
 		select {
@@ -1739,6 +1793,14 @@ func Daemon(h string) (retErr error) {
 			continue
 		case <-diagnosticsCleanup.C:
 			requestDiagnosticsCleanup()
+			continue
+		case result := <-diagnosticsCleanupResults:
+			cleanupRunning = false
+			if applyDiagnosticsCleanup(s, result) {
+				if err := commit(s); err != nil {
+					return err
+				}
+			}
 			continue
 		case <-probe:
 			if reconcileRecoveries(s) {
