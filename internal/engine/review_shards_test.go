@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+func TestFollowUpWithoutResolutionKeepsPriorFindingOpen(t *testing.T) {
+	finding := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "sample.go", Start: 3, End: 3}}
+	merged := mergeFollowupResult(&Verdict{Findings: []Finding{}, Coverage: []string{"sample.go"}}, &Verdict{Findings: []Finding{}, Coverage: []string{"sample.go"}}, []string{"sample.go"}, []PriorFinding{finding})
+	if len(merged.Resolutions) != 1 || merged.Resolutions[0].Finding != finding.ID || merged.Resolutions[0].Check != "rejected" || merged.Resolutions[0].Reason != "not answered by the reviewer" {
+		t.Fatalf("omitted resolution disappeared after follow-up: %+v", merged.Resolutions)
+	}
+}
+
 const shardFakeReviewer = `#!/usr/bin/python3
 import sys,json,os,time
 if '--list-models' in sys.argv:

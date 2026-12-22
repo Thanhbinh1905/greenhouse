@@ -2111,6 +2111,13 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 	r.Status = status
 }
 
+func stateForMissingHostResolution(state string) string {
+	if state == "open" || state == "not-answered" {
+		return "not-answered"
+	}
+	return state
+}
+
 func finishReview(r *Run, done reviewOutcome) {
 	hostQuota := r.Host != nil && done.Failure != nil && done.Failure.Reason == "quota" && r.Status != "cancelling"
 	if hostQuota {
@@ -2228,7 +2235,7 @@ func finishReview(r *Run, done reviewOutcome) {
 					if reported := findingReported(prior.Finding, done.Result.Findings); reported {
 						r.HostHistory[i].State = "open"
 					} else if !answered {
-						r.HostHistory[i].State = "not-answered"
+						r.HostHistory[i].State = stateForMissingHostResolution(prior.State)
 					} else if check.Check == "confirmed" && (check.Kind == "not-a-problem" || responses[prior.ID] == "disputed") {
 						r.HostHistory[i].State = "not-a-problem"
 					} else if check.Check == "confirmed" && responses[prior.ID] == "deferred" {

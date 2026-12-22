@@ -640,7 +640,7 @@ func reviewShardPart(ctx context.Context, x *Execution, source *shardSource, pat
 			break
 		}
 		followed = true
-		done.Result = mergeFollowupResult(done.Result, follow.Result, remaining)
+		done.Result = mergeFollowupResult(done.Result, follow.Result, remaining, next.PriorFindings)
 		done.Log += "; follow-up: " + follow.Log
 	}
 	if settledReview(done) && (followed || len(budgetUncovered(done.Result)) > 0) {
@@ -695,13 +695,18 @@ func budgetUncovered(result *Verdict) []string {
 	return paths
 }
 
-func mergeFollowupResult(prior, follow *Verdict, followed []string) *Verdict {
+func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []PriorFinding) *Verdict {
 	merged := *prior
 	merged.Coverage = append(slices.Clone(prior.Coverage), follow.Coverage...)
 	merged.Findings = append(slices.Clone(prior.Findings), follow.Findings...)
 	merged.Uncovered = slices.DeleteFunc(slices.Clone(prior.Uncovered), func(u UncoveredPath) bool { return slices.Contains(followed, u.Path) })
 	merged.Uncovered = append(merged.Uncovered, follow.Uncovered...)
 	mergeVerdictRecords(&merged, follow)
+	for _, finding := range carried {
+		if !slices.ContainsFunc(merged.Resolutions, func(check ResolutionCheck) bool { return check.Finding == finding.ID }) {
+			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: "not answered by the reviewer"})
+		}
+	}
 	for _, check := range prior.Resolutions {
 		if !slices.ContainsFunc(follow.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding }) {
 			index := slices.IndexFunc(merged.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding })

@@ -11,6 +11,15 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
+func mergeReviewPassResults(passes []reviewOutcome, paths []string, prior []PriorFinding) reviewOutcome {
+	merged := mergeReviewPasses(passes, paths)
+	requirePriorConsensus(&merged, passes, prior)
+	if merged.Result != nil {
+		rejectReportedResolutions(merged.Result, prior)
+	}
+	return merged
+}
+
 func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	merged := reviewOutcome{Status: "inconclusive", Log: "merged independent review passes"}
 	if len(passes) == 0 {

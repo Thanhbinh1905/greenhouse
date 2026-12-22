@@ -11,6 +11,19 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
+func TestMissingHostResolutionDoesNotReopenResolvedFinding(t *testing.T) {
+	for _, state := range []string{"fixed", "not-a-problem", "deferred", "conflicted"} {
+		if got := stateForMissingHostResolution(state); got != state {
+			t.Errorf("stateForMissingHostResolution(%q) = %q", state, got)
+		}
+	}
+	for _, state := range []string{"open", "not-answered"} {
+		if got := stateForMissingHostResolution(state); got != "not-answered" {
+			t.Errorf("stateForMissingHostResolution(%q) = %q, want not-answered", state, got)
+		}
+	}
+}
+
 func TestFailedHostReviewAdmissionDoesNotChangeFindingHistory(t *testing.T) {
 	finding := Finding{ID: "finding-1", Priority: "P1", Origin: "correctness", File: "sample.txt", Start: 1, End: 1, Explanation: "unsafe", Action: "fix it", Head: "candidate"}
 	previousResponses := &Repair{ID: "previous"}

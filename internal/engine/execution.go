@@ -421,8 +421,12 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 	if r.Host != nil {
 		for _, historical := range r.HostHistory {
 			state := historical.State
-			if state == "open" && historical.Head != r.Candidate && !findingBytesMatchAcceptedHead(r.Submitted.Worktree, r.Candidate, historical.Head, historical.File, historical.Start, historical.End) {
+			newlyFixed := state == "open" && historical.Head != r.Candidate && !findingBytesMatchAcceptedHead(r.Submitted.Worktree, r.Candidate, historical.Head, historical.File, historical.Start, historical.End)
+			if newlyFixed {
 				state = "fixed-by-later-commit"
+			}
+			if state != "open" && state != "not-answered" && !newlyFixed {
+				continue
 			}
 			priorFindings = append(priorFindings, PriorFinding{Finding: historical.Finding, State: state})
 		}
@@ -1150,8 +1154,7 @@ func executeReviewPasses(ctx context.Context, x *Execution) reviewOutcome {
 		}(i)
 	}
 	wg.Wait()
-	merged := mergeReviewPasses(outcomes, x.Paths)
-	requirePriorConsensus(&merged, outcomes, x.PriorFindings)
+	merged := mergeReviewPassResults(outcomes, x.Paths, x.PriorFindings)
 	return confirmMergedReview(ctx, x, merged)
 }
 
@@ -1189,6 +1192,9 @@ func executeReviewPass(ctx context.Context, x *Execution, confirm bool) reviewOu
 	done.Confinement = &confinement
 	if e = repository.VerifySnapshot(x.Source.Worktree, x.Snapshot, tree); e != nil {
 		return reviewOutcome{Status: "inconclusive", Log: done.Log + "; candidate snapshot modified during review: " + e.Error(), Answer: done.Answer, Confinement: &confinement, Snapshot: "modified: " + e.Error()}
+	}
+	if done.Result != nil {
+		rejectReportedResolutions(done.Result, x.PriorFindings)
 	}
 	done.Snapshot = "unchanged"
 	return done
