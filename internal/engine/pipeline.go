@@ -1354,13 +1354,6 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 		}
 		ctx = forge.WithCheckObserver(ctx, func(checks []forge.CheckState) {
 			out.Checks = checks
-			if progress, ok := ctx.Value(checkProgressKey{}).(func([]forge.CheckState)); ok {
-				progress(checks)
-			}
-			b, _ := json.Marshal(checks)
-			if log, ok := ctx.Value(stageLogKey{}).(func([]byte)); ok {
-				log(append(b, '\n'))
-			}
 		})
 		limits := ciLimits{idle: 10 * time.Minute, total: 60 * time.Minute, poll: 5 * time.Second}
 		if injected, ok := ctx.Value(ciLimitsKey{}).(ciLimits); ok {
