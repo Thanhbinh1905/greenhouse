@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,70 @@ type ReviewPart struct {
 type reviewPartSelection struct {
 	Paths []string
 	Hunks map[string][][2]int
+}
+
+func splitReviewPartSelection(selection reviewPartSelection) (reviewPartSelection, reviewPartSelection, bool) {
+	left := reviewPartSelection{Hunks: map[string][][2]int{}}
+	right := reviewPartSelection{Hunks: map[string][][2]int{}}
+	type hunk struct {
+		path   string
+		range_ [2]int
+	}
+	var hunks []hunk
+	var unranged []string
+	total := 0
+	for _, path := range selection.Paths {
+		if len(selection.Hunks[path]) == 0 {
+			unranged = append(unranged, path)
+			continue
+		}
+		for _, span := range selection.Hunks[path] {
+			hunks = append(hunks, hunk{path: path, range_: span})
+			total += span[1] - span[0] + 1
+		}
+	}
+	if total == 0 {
+		if len(selection.Paths) < 2 {
+			return left, right, false
+		}
+		middle := len(selection.Paths) / 2
+		left.Paths = slices.Clone(selection.Paths[:middle])
+		right.Paths = slices.Clone(selection.Paths[middle:])
+		return left, right, true
+	}
+	target, seen, divided := (total+1)/2, 0, false
+	for _, item := range hunks {
+		span := item.range_
+		lines := span[1] - span[0] + 1
+		if !divided && seen < target && seen+lines > target {
+			cut := span[0] + target - seen - 1
+			left.Paths = appendPath(left.Paths, item.path)
+			left.Hunks[item.path] = append(left.Hunks[item.path], [2]int{span[0], cut})
+			right.Paths = appendPath(right.Paths, item.path)
+			right.Hunks[item.path] = append(right.Hunks[item.path], [2]int{cut + 1, span[1]})
+			divided = true
+		} else {
+			part := &right
+			if seen < target {
+				part = &left
+			}
+			part.Paths = appendPath(part.Paths, item.path)
+			part.Hunks[item.path] = append(part.Hunks[item.path], span)
+			divided = divided || seen+lines >= target
+		}
+		seen += lines
+	}
+	middle := (len(unranged) + 1) / 2
+	left.Paths = append(left.Paths, unranged[:middle]...)
+	right.Paths = append(right.Paths, unranged[middle:]...)
+	return left, right, len(left.Paths) > 0 && len(right.Paths) > 0
+}
+
+func appendPath(paths []string, name string) []string {
+	if !slices.Contains(paths, name) {
+		return append(paths, name)
+	}
+	return paths
 }
 
 func trimAddedFileDiffBodies(diff string, files []reviewFile) string {
