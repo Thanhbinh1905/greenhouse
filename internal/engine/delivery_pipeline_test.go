@@ -85,7 +85,7 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 	done := waitPipeline(t, bin, repo, home)
 	assertDeliveryReady(t, done)
 	run := runOf(t, done)
-	if prTitle != "feat(pipeline): publish reviewed candidate" || strings.ContainsAny(conventionalPullTitle(intent), "\r\n") || !strings.Contains(prBody, "## Summary\n\n"+intent+"\n\n## Review evidence") || !strings.Contains(prBody, "Fixes issue 168") || !strings.Contains(prBody, "No findings reported.") || !strings.Contains(prBody, "test: passed") || !strings.Contains(prBody, "lint: passed") || !strings.Contains(prBody, "Validated head: `"+run["candidate"].(string)+"`") {
+	if prTitle != "feat(pipeline): publish reviewed candidate" || strings.ContainsAny(conventionalPullTitle(intent), "\r\n") || !strings.Contains(prBody, "## Summary\n\n"+intent+"\n\n## Review evidence") || strings.Contains(prBody, "Fixes ") || !strings.Contains(prBody, "No findings reported.") || !strings.Contains(prBody, "test: passed") || !strings.Contains(prBody, "lint: passed") || !strings.Contains(prBody, "Validated head: `"+run["candidate"].(string)+"`") {
 		t.Fatalf("PR text omitted supplied title or delivery evidence: title=%q body=%q", prTitle, prBody)
 	}
 	t.Logf("forge received PR title %q and body:\n%s", prTitle, prBody)

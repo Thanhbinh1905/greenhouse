@@ -376,7 +376,7 @@ func pullRequestBody(p *Pipeline, head string) string {
 			body.WriteByte('\n')
 		}
 	}
-	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n\nFixes issue 168\n", head)
+	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n", head)
 	return body.String()
 }
 
