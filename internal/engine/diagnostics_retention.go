@@ -48,9 +48,7 @@ func rememberDiagnosticRetention(s *Store) {
 func recordDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
 	ids := currentDiagnosticExecutions(run)
 	if previous, ok := s.Retention[id]; ok {
-		for _, execution := range previous.Executions {
-			ids = append(ids, execution)
-		}
+		ids = append(ids, previous.Executions...)
 	}
 	slices.Sort(ids)
 	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: slices.Compact(ids)}
