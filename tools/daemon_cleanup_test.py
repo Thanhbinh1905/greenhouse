@@ -15,8 +15,9 @@ class SweepDaemonsTest(unittest.TestCase):
             home = root / "state"
             home.mkdir(mode=0o700)
             tools = Path(__file__).resolve().parent
+            expected_binary = os.environ["GREENHOUSE_TEST_BINARY"]
             binary = root / "fixture-executable"
-            binary.symlink_to(os.environ["GREENHOUSE_TEST_BINARY"])
+            binary.symlink_to(expected_binary)
             code = '''
 import os, subprocess, sys, time
 from pathlib import Path
@@ -34,7 +35,7 @@ assert (home / "pid").exists(), "fixture daemon did not start"
 try:
     raise AssertionError("forced failure")
 finally:
-    sweep_daemons(root)
+    sweep_daemons(root, os.environ["GREENHOUSE_TEST_BINARY"])
 '''
             result = subprocess.run(
                 [os.environ.get("PYTHON", "python3"), "-c", code, str(tools), str(root)],
@@ -47,15 +48,16 @@ finally:
             self.assertIn("forced failure", result.stderr)
             self.assertIn("fixture daemons required cleanup", result.stderr)
             self.assertIn("daemon cleanup: terminating pid", result.stdout)
-            sweep_daemons(root)
+            sweep_daemons(root, expected_binary)
 
     def test_stops_and_reports_fixture_daemon(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             home = root / "state"
             home.mkdir(mode=0o700)
+            expected_binary = os.environ["GREENHOUSE_TEST_BINARY"]
             binary = root / "fixture-executable"
-            binary.symlink_to(os.environ["GREENHOUSE_TEST_BINARY"])
+            binary.symlink_to(expected_binary)
             process = subprocess.Popen(
                 [str(binary), "daemon"],
                 cwd="/",
@@ -70,7 +72,7 @@ finally:
                     time.sleep(0.02)
                 self.assertTrue((home / "pid").exists(), "fixture daemon did not start")
                 with self.assertRaisesRegex(RuntimeError, str(process.pid)):
-                    sweep_daemons(root)
+                    sweep_daemons(root, expected_binary)
                 self.assertIsNotNone(process.poll())
             finally:
                 if process.poll() is None:
@@ -81,7 +83,7 @@ finally:
 
     def test_clean_fixture_is_not_reported(self):
         with tempfile.TemporaryDirectory() as directory:
-            sweep_daemons(Path(directory))
+            sweep_daemons(Path(directory), os.environ["GREENHOUSE_TEST_BINARY"])
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
-func runnerKill(pid, expected string) string {
+func runnerKillChild(pid, expected string) string {
 	return "pid=int(" + pid + "); fd=os.pidfd_open(pid,0); args=open(\"/proc/\"+str(pid)+\"/cmdline\",\"rb\").read().decode(errors=\"replace\").split(chr(0)); valid=" + expected + "; signal.pidfd_send_signal(fd,0) if valid else sys.exit(\"refusing to signal unexpected process: \"+repr(args)); signal.pidfd_send_signal(fd,signal.SIGKILL)"
 }
 
@@ -158,7 +158,7 @@ func TestRepairRunnerDeathMarksWriterUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(root, "repair-kill-runner.py")
-	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('" + marker + "').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKill("os.getppid()", "len(args)>2 and args[1]=='_run-child' and args[0].endswith('.test')")
+	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('" + marker + "').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKillChild("os.getppid()", "len(args)>2 and args[1]=='_run-child' and args[0].endswith('.test')")
 	if err := os.WriteFile(script, []byte("#!/usr/bin/python3\n"+program+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestKilledWriterRunnerParksRepairCustody(t *testing.T) {
 	}
 	original := cfg
 	cfg.Executable = filepath.Join(filepath.Dir(home), "kill-runner.py")
-	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('sample.txt').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKill("os.getppid()", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
+	program := "import os,signal,subprocess,sys; subprocess.Popen([sys.executable,'-c',\"import pathlib,time; time.sleep(.4); pathlib.Path('sample.txt').write_text('late descendant write')\"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True); " + runnerKillChild("os.getppid()", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
 	if err = os.WriteFile(cfg.Executable, []byte("#!/usr/bin/python3\n"+fixturePiCatalog+program+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -501,9 +501,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 			if err = json.Unmarshal(pidBytes, &daemonPID); err != nil || daemonPID <= 0 {
 				t.Fatalf("invalid daemon pid %q: %v", pidBytes, err)
 			}
-			if err = syscall.Kill(daemonPID, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
+			signalExpectedDaemon(t, daemonPID, home, syscall.SIGKILL)
 			waitDaemonExit(t, home)
 			if choice == "adopt" {
 				if err = os.WriteFile(filepath.Join(root, "release-review"), nil, 0600); err != nil {
@@ -531,13 +529,13 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 				assertHostGrant(t, adopted, "round-1", 1)
 				return
 			}
-			kill := "import os,signal,sys; " + runnerKill("sys.argv[1]", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
+			kill := "import os,signal,sys; " + runnerKillChild("sys.argv[1]", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
 			if out, err := exec.Command("python3", "-c", kill, strconv.Itoa(runnerPID)).CombinedOutput(); err != nil {
 				t.Fatalf("kill executor runner: %v: %s", err, out)
 			}
-			if err = syscall.Kill(reviewerPID, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
-			}
+			mustSignalExpectedProcess(t, reviewerPID, syscall.SIGKILL, func(argv []string, _ []byte, _ string) bool {
+				return len(argv) > 1 && argv[1] == fake
+			})
 			var recovered map[string]any
 			for time.Now().Before(deadline.Add(15 * time.Second)) {
 				recovered = axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)

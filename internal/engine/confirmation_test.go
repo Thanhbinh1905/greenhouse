@@ -217,9 +217,7 @@ func TestRestartDuringConfirmationAdoptsTheVerdictAsUnconfirmed(t *testing.T) {
 	if err != nil || json.Unmarshal(pidBytes, &pid) != nil || pid <= 0 {
 		t.Fatal("invalid fixture daemon identity")
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
+	signalExpectedDaemon(t, pid, home, syscall.SIGKILL)
 	if err := os.WriteFile(filepath.Join(root, "release"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -217,7 +217,7 @@ fixture_roots = []
 try:
     for width in [56, 80, 100]:
         check(width)
-        stop_expected_daemons(fixture_roots[-1:])
+        stop_expected_daemons(fixture_roots[-1:], binary)
 finally:
     try:
         provider.shutdown()
@@ -235,4 +235,4 @@ finally:
                     os.close(terminal.master)
             terminals.clear()
         finally:
-            sweep_daemons(fixture_roots)
+            sweep_daemons(fixture_roots, binary)
