@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -138,17 +139,18 @@ func submoduleLocations(worktree, candidate, path string) []string {
 	return locations
 }
 
-func reviewSubmodules(worktree, base, candidate string, names []string) ([]reviewSubmodule, error) {
+func reviewSubmodules(worktree, base, candidate string, names []string) ([]reviewSubmodule, []UncoveredPath, error) {
 	var modules []reviewSubmodule
+	var uncovered []UncoveredPath
 	rangeBytes := 0
 	for _, path := range names {
 		mode, newPin, err := treeEntry(worktree, candidate, path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		oldMode, oldPin, err := treeEntry(worktree, base, path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if mode != "160000" && oldMode != "160000" {
 			continue
@@ -182,48 +184,56 @@ func reviewSubmodules(worktree, base, candidate string, names []string) ([]revie
 			}
 		}
 		if found == "" {
-			return nil, &reviewRefusal{"submodule_unavailable", fmt.Sprintf("submodule unavailable: path=%s old=%s new=%s; both pins must be local", path, oldPin, newPin)}
+			return nil, nil, &reviewRefusal{"submodule_unavailable", fmt.Sprintf("submodule unavailable: path=%s old=%s new=%s; both pins must be local", path, oldPin, newPin)}
 		}
 		stats, err := repository.Read(found, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", oldPin, newPin, "--")
 		if err != nil {
 			if errors.Is(err, repository.ErrReadLimit) {
-				return nil, &reviewRefusal{"review_input_too_large", "submodule change listing exceeds 1 MiB: " + path}
+				return nil, nil, &reviewRefusal{"review_input_too_large", "submodule change listing exceeds 1 MiB: " + path}
 			}
-			return nil, err
+			return nil, nil, err
+		}
+		binary, err := binaryPaths(found, oldPin, newPin)
+		if err != nil {
+			return nil, nil, err
 		}
 		for _, entry := range strings.Split(string(stats), "\x00") {
 			if strings.HasPrefix(entry, "-\t-\t") {
-				return nil, &reviewRefusal{"unsupported_binary_diff", "binary review unsupported in submodule " + path + ": " + strings.TrimPrefix(entry, "-\t-\t")}
+				name := strings.TrimPrefix(entry, "-\t-\t")
+				if i := slices.IndexFunc(binary, func(item UncoveredPath) bool { return item.Path == name }); i >= 0 {
+					uncovered = append(uncovered, UncoveredPath{Path: path + "/" + name, Reason: binary[i].Reason})
+				}
 			}
 		}
 		log, err := repository.ReadBounded(found, 128*1024, "log", "--no-color", "--oneline", oldPin+".."+newPin, "--")
 		if err != nil && !errors.Is(err, repository.ErrReadLimit) {
-			return nil, err
+			return nil, nil, err
 		}
 		m.Log = string(log)
 		m.Truncated = errors.Is(err, repository.ErrReadLimit)
-		diff, err := repository.ReadBounded(found, 128*1024, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", oldPin, newPin, "--")
+		var diff string
+		if len(binary) > 0 {
+			diff, err = reviewDiff(found, oldPin, newPin, nil, binary, 128*1024)
+		} else {
+			var content []byte
+			content, err = repository.ReadBounded(found, 128*1024, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--text", oldPin, newPin, "--")
+			diff = string(content)
+		}
 		if err != nil && !errors.Is(err, repository.ErrReadLimit) {
-			return nil, err
+			return nil, nil, err
 		}
-		if e := refuseBinaryDiff(string(diff)); e != nil {
-			return nil, e
-		}
-		if strings.Contains(string(diff), "\nBinary files ") {
-			return nil, &reviewRefusal{"unsupported_binary_diff", "binary review unsupported in submodule " + path}
-		}
-		m.Diff = string(diff)
+		m.Diff = diff
 		m.Truncated = m.Truncated || errors.Is(err, repository.ErrReadLimit)
 		if m.Truncated {
 			m.Diff += "\n... [submodule range truncated]\n"
 		}
 		rangeBytes += len(m.Log) + len(m.Diff)
 		if rangeBytes > reviewBundleLimit {
-			return nil, &reviewRefusal{"review_input_too_large", fmt.Sprintf("review input too large: submodules=%d bytes at %s; diff, files, criteria, responses and total not yet measured", rangeBytes, path)}
+			return nil, nil, &reviewRefusal{"review_input_too_large", fmt.Sprintf("review input too large: submodules=%d bytes at %s; diff, files, criteria, responses and total not yet measured", rangeBytes, path)}
 		}
 		modules = append(modules, m)
 	}
-	return modules, nil
+	return modules, uncovered, nil
 }
 
 const (

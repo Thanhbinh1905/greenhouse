@@ -347,7 +347,7 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 			contract += " The authorized repair restored the target tree exactly. Diff is empty; Paths and Files identify the repaired files from the preceding review. Independently verify the current content against Intent. An empty diff does not establish correctness."
 		}
 	}
-	submodules, e := reviewSubmodules(r.Submitted.Worktree, base, r.Candidate, names)
+	submodules, submoduleUncovered, e := reviewSubmodules(r.Submitted.Worktree, base, r.Candidate, names)
 	if e != nil {
 		return nil, e
 	}
@@ -361,6 +361,7 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 	if e != nil {
 		return nil, e
 	}
+	uncovered = append(uncovered, submoduleUncovered...)
 	uncovered = slices.DeleteFunc(uncovered, func(item UncoveredPath) bool { return strings.HasPrefix(item.Reason, "hunk windows exceed ") })
 	files = hunkContext(files, changedRanges(diff))
 	if files, e = generatorFiles(r.Submitted.Worktree, r.Candidate, generated, files); e != nil {
@@ -382,6 +383,9 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 		}
 	}
 	for _, u := range uncovered {
+		if !slices.Contains(names, u.Path) {
+			continue
+		}
 		if strings.Contains(reviewedDiff, "diff --git a/"+u.Path+" b/"+u.Path+"\n[uncovered: hunks omitted; see Uncovered]") {
 			continue
 		}
