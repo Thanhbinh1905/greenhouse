@@ -1548,7 +1548,8 @@ func Daemon(h string) (retErr error) {
 					if step.Stage != "push" {
 						emit(event)
 					}
-					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, pc, step.Stage, candidate)
+					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate)
+					o.PullReuse, o.PullNotice = pc.PullReuse, pc.PullNotice
 					o.Status, o.Log = o.Stage.Status, o.Stage.Reason
 					if step.Stage != "push" {
 						code := 0
@@ -1736,6 +1737,11 @@ func Daemon(h string) (retErr error) {
 			}
 			if err := completeStep(r, o); err != nil {
 				return err
+			}
+			if o.PullReuse != nil && o.Stage.Status == "passed" && o.Stage.Name == "push" {
+				if prior := s.Runs[o.PullReuse.PriorRun]; prior != nil && prior.Pipeline != nil {
+					prior.Pipeline.SupersededBy = r.ID
+				}
 			}
 			if err := commit(s); err != nil {
 				return err
