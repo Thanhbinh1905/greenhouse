@@ -21,9 +21,16 @@ type PullRequest struct {
 	URL    string `json:"html_url"`
 	Head   string `json:"head"`
 }
+type OpenPullRequest struct {
+	Number int
+	URL    string
+	Head   string
+	Base   string
+}
 
 type Forge interface {
 	EnsurePullRequest(context.Context, string, string, string, string, string, string, string) (PullRequest, error)
+	FindPullRequests(context.Context, string, string, string) ([]OpenPullRequest, error)
 	Checks(context.Context, string, string, string, int, []string) (bool, string, error)
 }
 
@@ -180,6 +187,31 @@ func (g GitHubForge) EnsurePullRequest(ctx context.Context, owner, repo, branch,
 		return PullRequest{}, errors.New("created pull request does not point to the requested head")
 	}
 	return PullRequest{Number: created.Number, URL: created.URL, Head: created.Head.SHA}, nil
+}
+
+func (g GitHubForge) FindPullRequests(ctx context.Context, owner, repo, branch string) ([]OpenPullRequest, error) {
+	var found []struct {
+		Number int    `json:"number"`
+		URL    string `json:"html_url"`
+		Base   struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		Head struct {
+			Ref string `json:"ref"`
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	path := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/pulls?state=open&per_page=100&head=" + url.QueryEscape(owner+":"+branch)
+	if err := g.request(ctx, http.MethodGet, path, nil, &found); err != nil {
+		return nil, err
+	}
+	result := make([]OpenPullRequest, 0, len(found))
+	for _, item := range found {
+		if item.Number > 0 && item.URL != "" && item.Head.SHA != "" {
+			result = append(result, OpenPullRequest{Number: item.Number, URL: item.URL, Head: item.Head.SHA, Base: item.Base.Ref})
+		}
+	}
+	return result, nil
 }
 
 func (g GitHubForge) Checks(ctx context.Context, owner, repo, head string, pullNumber int, required []string) (bool, string, error) {

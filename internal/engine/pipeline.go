@@ -40,32 +40,44 @@ type CommandPlan struct {
 	Grants         []PlanGrant       `json:"grants,omitempty"`
 }
 type StageResult struct {
-	StartedAt  string             `json:"started_at,omitempty"`
-	FinishedAt string             `json:"finished_at,omitempty"`
-	Checks     []forge.CheckState `json:"checks,omitempty"`
-	Name       string             `json:"name"`
-	URL        string             `json:"url,omitempty"`
-	Head       string             `json:"head,omitempty"`
-	Number     int                `json:"number,omitempty"`
-	Status     string             `json:"status"`
-	Inputs     string             `json:"inputs,omitempty"`
-	Candidate  string             `json:"candidate,omitempty"`
-	Reason     string             `json:"reason,omitempty"`
-	Commands   []CheckResult      `json:"commands,omitempty"`
-	Executions []string           `json:"executions,omitempty"`
-	Runs       int                `json:"runs"`
-	Repairs    int                `json:"repairs"`
+	StartedAt    string             `json:"started_at,omitempty"`
+	FinishedAt   string             `json:"finished_at,omitempty"`
+	Checks       []forge.CheckState `json:"checks,omitempty"`
+	Name         string             `json:"name"`
+	URL          string             `json:"url,omitempty"`
+	Head         string             `json:"head,omitempty"`
+	Number       int                `json:"number,omitempty"`
+	Status       string             `json:"status"`
+	Inputs       string             `json:"inputs,omitempty"`
+	Candidate    string             `json:"candidate,omitempty"`
+	PushBranch   string             `json:"push_branch,omitempty"`
+	PushExpected string             `json:"push_expected,omitempty"`
+	Reason       string             `json:"reason,omitempty"`
+	Commands     []CheckResult      `json:"commands,omitempty"`
+	Executions   []string           `json:"executions,omitempty"`
+	Runs         int                `json:"runs"`
+	Repairs      int                `json:"repairs"`
 }
 type Step struct {
 	ID    string `json:"id"`
 	Stage string `json:"stage"`
 	Kind  string `json:"kind"`
 }
+type PullReuse struct {
+	PriorRun string `json:"prior_run"`
+	Branch   string `json:"branch"`
+	Head     string `json:"head"`
+	URL      string `json:"url"`
+	Number   int    `json:"number"`
+}
 type Pipeline struct {
 	Status          string            `json:"status"`
 	Intent          string            `json:"intent,omitempty"`
 	Plan            CommandPlan       `json:"plan"`
 	PullTitle       string            `json:"pull_title,omitempty"`
+	PullReuse       *PullReuse        `json:"pull_reuse,omitempty"`
+	PullNotice      string            `json:"pull_notice,omitempty"`
+	SupersededBy    string            `json:"superseded_by,omitempty"`
 	PlanSources     map[string]string `json:"plan_sources"`
 	CommandDigests  map[string]string `json:"command_digests"`
 	PlanDigest      string            `json:"plan_digest"`
@@ -98,12 +110,14 @@ type Pipeline struct {
 }
 type stepOutcome struct {
 	reviewOutcome
-	Run, Step string
-	URL       string
-	Stage     StageResult
-	Head      string
-	Repair    *Repair
-	Conflict  []string
+	Run, Step  string
+	URL        string
+	Stage      StageResult
+	Head       string
+	PullReuse  *PullReuse
+	PullNotice string
+	Repair     *Repair
+	Conflict   []string
 }
 
 var pipelineStages = []string{"intent", "sync", "review", "test", "docs", "lint", "push", "pr", "ci"}
@@ -378,6 +392,9 @@ func pullRequestBody(p *Pipeline, head string) string {
 			}
 		}
 	}
+	if p.PullNotice != "" {
+		fmt.Fprintf(&body, "\n## Earlier pull request\n\nAn earlier pull request was left untouched: %s.\n", p.PullNotice)
+	}
 	if len(findings) == 0 {
 		body.WriteString("- No findings reported.\n")
 	} else {
@@ -427,6 +444,42 @@ func safeRemote(remote string) bool {
 		return err == nil && parsed.Host != "" && parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == ""
 	}
 	return true
+}
+
+func earlierPullRequest(s *Store, r *Run, plan CommandPlan) *PullReuse {
+	var latest *Run
+	for _, prior := range s.Runs {
+		if prior == r || prior.Pipeline == nil || prior.Pipeline.Plan.Remote != plan.Remote || prior.Pipeline.Plan.GitHubOwner != plan.GitHubOwner || prior.Pipeline.Plan.GitHubRepo != plan.GitHubRepo || prior.Pipeline.Plan.PullBase != plan.PullBase || prior.Submitted.Repository != r.Submitted.Repository || prior.Submitted.Worktree != r.Submitted.Worktree || prior.Submitted.Branch != r.Submitted.Branch {
+			continue
+		}
+		pr, push := prior.Pipeline.stage("pr"), prior.Pipeline.stage("push")
+		if pr == nil || push == nil || pr.Status != "passed" || push.Status != "passed" || pr.Number <= 0 || pr.URL == "" || pr.Head == "" || pr.Head != push.Head {
+			continue
+		}
+		priorOrder := prior.SettledAt
+		if priorOrder == "" {
+			priorOrder = prior.StartedAt
+		}
+		latestOrder := ""
+		if latest != nil {
+			latestOrder = latest.SettledAt
+			if latestOrder == "" {
+				latestOrder = latest.StartedAt
+			}
+		}
+		if latest == nil || priorOrder > latestOrder {
+			latest = prior
+		}
+	}
+	if latest == nil {
+		return nil
+	}
+	pr := latest.Pipeline.stage("pr")
+	branch := strings.TrimPrefix(latest.Pipeline.Ref, "refs/heads/")
+	if latest.Pipeline.PullReuse != nil {
+		branch = latest.Pipeline.PullReuse.Branch
+	}
+	return &PullReuse{PriorRun: latest.ID, Branch: branch, Head: pr.Head, URL: pr.URL, Number: pr.Number}
 }
 
 func newPipeline(plan CommandPlan, digests map[string]string, source string) *Pipeline {
@@ -705,7 +758,7 @@ func ciLimitReason(started time.Time, limits ciLimits, running, required []strin
 }
 
 func deliveryRetry(st *StageResult) (retry, exhausted bool) {
-	transportFailure := strings.HasPrefix(st.Reason, "push failed:") || strings.HasPrefix(st.Reason, "remote ref probe failed:") || strings.HasPrefix(st.Reason, "pull request reconciliation failed:") || strings.HasPrefix(st.Reason, "check inspection failed:")
+	transportFailure := strings.HasPrefix(st.Reason, "push failed:") || strings.HasPrefix(st.Reason, "remote ref probe failed:") || strings.HasPrefix(st.Reason, "pull request reconciliation failed:") || strings.HasPrefix(st.Reason, "pull request inspection failed:") || strings.HasPrefix(st.Reason, "check inspection failed:")
 	if !transportFailure || st.Status != "failed" && st.Status != "needs-decision" {
 		return false, false
 	}
@@ -839,6 +892,9 @@ func advancePipeline(s *Store, r *Run) *Step {
 			step.Kind = "commands"
 		}
 		st.Status, st.Inputs, st.Candidate, st.Reason = "running", in, r.Candidate, ""
+		if st.Name == "push" && p.PullReuse != nil {
+			st.PushBranch, st.PushExpected = p.PullReuse.Branch, p.PullReuse.Head
+		}
 		st.StartedAt, st.FinishedAt = time.Now().UTC().Format(time.RFC3339), ""
 		if step.Kind != "delivery" {
 			st.Commands = nil
@@ -1057,6 +1113,15 @@ func completeStep(r *Run, o stepOutcome) error {
 	case "delivery":
 		st.Status, st.Reason, st.Head, st.URL, st.Number = o.Status, o.Log, o.Head, o.URL, o.Stage.Number
 		st.Commands = append(st.Commands, o.Stage.Commands...)
+		if o.PullReuse != nil {
+			p.PullReuse = o.PullReuse
+		} else if o.PullNotice != "" {
+			p.PullReuse = nil
+			p.PullNotice = o.PullNotice
+		}
+		if st.Name == "pr" && p.PullReuse != nil && o.Status == "passed" {
+			st.URL, st.Number = p.PullReuse.URL, p.PullReuse.Number
+		}
 		st.Checks = o.Stage.Checks
 		if o.Status == "unknown-outcome" {
 			holdRecovery(r, "delivery", st.Name, step.ID, o.Log)
@@ -1296,7 +1361,17 @@ func runGateCommand(ctx context.Context, dir string, args []string, digests map[
 	return res, nil
 }
 
-func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) (StageResult, string, string) {
+func pullRequestStillOurs(found []forge.OpenPullRequest, reuse *PullReuse, base, candidate string, push *StageResult) bool {
+	if reuse == nil || len(found) != 1 || found[0].Number != reuse.Number || found[0].URL != reuse.URL || found[0].Base != base {
+		return false
+	}
+	if found[0].Head == reuse.Head {
+		return true
+	}
+	return push != nil && found[0].Head == candidate && push.PushBranch == reuse.Branch && push.PushExpected == reuse.Head && push.Candidate == candidate
+}
+
+func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string) (StageResult, string, string) {
 	out := StageResult{Name: stage, Status: "failed", Head: candidate}
 	if p.Plan.Remote == "" {
 		out.Status, out.Reason = "unconfigured", "trusted GitHub delivery settings are required"
@@ -1324,8 +1399,26 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 	}
 	switch stage {
 	case "push":
-		ref := strings.TrimPrefix(p.Ref, "refs/heads/")
-		probe, err := runGateCommand(ctx, p.Worktree, gitArgv(p.Plan, "ls-remote", p.Plan.Remote, p.Ref), p.CommandDigests)
+		pushRef := p.Ref
+		if p.PullReuse != nil {
+			prs, err := forge.Configured()
+			if err != nil {
+				out.Status, out.Reason = "failed", "pull request inspection failed: "+err.Error()
+				return out, candidate, ""
+			}
+			found, err := prs.FindPullRequests(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, p.PullReuse.Branch)
+			if err != nil {
+				out.Status, out.Reason = "failed", "pull request inspection failed: "+err.Error()
+				return out, candidate, ""
+			}
+			if !pullRequestStillOurs(found, p.PullReuse, p.Plan.PullBase, candidate, p.stage("push")) {
+				p.PullNotice = fmt.Sprintf("PR %d (%s) is no longer open on Greenhouse's last pushed head", p.PullReuse.Number, p.PullReuse.URL)
+				p.PullReuse = nil
+			} else {
+				pushRef = "refs/heads/" + p.PullReuse.Branch
+			}
+		}
+		probe, err := runGateCommand(ctx, p.Worktree, gitArgv(p.Plan, "ls-remote", p.Plan.Remote, pushRef), p.CommandDigests)
 		out.Commands = append(out.Commands, probe)
 		if err != nil || probe.Status == "unknown-outcome" {
 			out.Status, out.Reason = "unknown-outcome", "remote ref reconciliation outcome is unknown"
@@ -1336,13 +1429,50 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 			return out, candidate, ""
 		}
 		fields := strings.Fields(probe.Output)
+		if p.PullReuse != nil && len(fields) < 2 {
+			p.PullNotice = fmt.Sprintf("PR %d (%s) branch is missing", p.PullReuse.Number, p.PullReuse.URL)
+			p.PullReuse = nil
+			return runDeliveryStage(ctx, p, stage, candidate)
+		}
 		if len(fields) >= 2 {
-			if fields[1] != p.Ref {
+			if fields[1] != pushRef {
 				out.Status, out.Reason = "needs-decision", "remote candidate ref response was ambiguous"
 				return out, candidate, ""
 			}
 			if fields[0] == candidate {
 				out.Status, out.Reason = "passed", "remote ref already points to exact candidate; push reconciled without replay"
+				return out, candidate, ""
+			}
+			if p.PullReuse != nil {
+				if fields[0] != p.PullReuse.Head {
+					p.PullNotice = fmt.Sprintf("PR %d (%s) moved after Greenhouse's last push", p.PullReuse.Number, p.PullReuse.URL)
+					p.PullReuse = nil
+					return runDeliveryStage(ctx, p, stage, candidate)
+				}
+				args := gitArgv(p.Plan, "push", p.Plan.Remote, "--force-with-lease="+pushRef+":"+p.PullReuse.Head, candidate+":"+pushRef)
+				res, err := runGateCommand(ctx, p.Worktree, args, p.CommandDigests)
+				out.Commands = append(out.Commands, res)
+				if err != nil || res.Status != "passed" {
+					probe, probeErr := runGateCommand(ctx, p.Worktree, gitArgv(p.Plan, "ls-remote", p.Plan.Remote, pushRef), p.CommandDigests)
+					out.Commands = append(out.Commands, probe)
+					if probeErr != nil || probe.Status != "passed" {
+						out.Status, out.Reason = "unknown-outcome", "failed push could not be reconciled against the remote ref"
+						return out, candidate, ""
+					}
+					fields = strings.Fields(probe.Output)
+					if len(fields) >= 2 && fields[1] == pushRef && fields[0] == candidate {
+						out.Status, out.Reason = "passed", "remote ref confirms candidate after an interrupted push"
+						return out, candidate, ""
+					}
+					if len(fields) < 2 || fields[1] != pushRef || fields[0] != p.PullReuse.Head {
+						p.PullNotice = fmt.Sprintf("PR %d (%s) branch moved during push", p.PullReuse.Number, p.PullReuse.URL)
+						p.PullReuse = nil
+						return runDeliveryStage(ctx, p, stage, candidate)
+					}
+					out.Status, out.Reason = res.Status, "push failed: remote remains at the expected head: "+res.Log
+					return out, candidate, ""
+				}
+				out.Status, out.Reason = "passed", "candidate pushed to the existing pull request branch with an exact-head lease"
 				return out, candidate, ""
 			}
 			ancestor, err := runGateCommand(ctx, p.Worktree, gitArgv(p.Plan, "merge-base", "--is-ancestor", fields[0], candidate), p.CommandDigests)
@@ -1352,7 +1482,7 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 				return out, candidate, ""
 			}
 		}
-		args := gitArgv(p.Plan, "push", p.Plan.Remote, candidate+":refs/heads/"+ref)
+		args := gitArgv(p.Plan, "push", p.Plan.Remote, candidate+":"+pushRef)
 		res, err := runGateCommand(ctx, p.Worktree, args, p.CommandDigests)
 		out.Commands = append(out.Commands, res)
 		if err != nil || res.Status == "unknown-outcome" {
@@ -1367,15 +1497,28 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 	case "pr":
 		client, err := forge.Configured()
 		if err != nil {
-			out.Status, out.Reason = "failed", err.Error()
+			out.Status, out.Reason = "failed", "pull request inspection failed: "+err.Error()
 			return out, candidate, ""
 		}
 		branch := strings.TrimPrefix(p.Ref, "refs/heads/")
+		if p.PullReuse != nil {
+			found, inspectErr := client.FindPullRequests(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, p.PullReuse.Branch)
+			if inspectErr != nil {
+				out.Status, out.Reason = "failed", "pull request inspection failed: "+inspectErr.Error()
+				return out, candidate, ""
+			}
+			if !pullRequestStillOurs(found, p.PullReuse, p.Plan.PullBase, candidate, p.stage("push")) {
+				p.PullNotice = fmt.Sprintf("PR %d (%s) moved after Greenhouse's last push", p.PullReuse.Number, p.PullReuse.URL)
+				p.PullReuse = nil
+			} else {
+				branch = p.PullReuse.Branch
+			}
+		}
 		title := p.PullTitle
 		if title == "" {
 			title = conventionalPullTitle(p.Intent)
 		}
-		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(&p, candidate))
+		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(p, candidate))
 		if err != nil {
 			out.Status, out.Reason = "failed", "pull request reconciliation failed: "+err.Error()
 			if forge.IsAuthError(err) {
@@ -1506,13 +1649,36 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 }
 
 func worktreeClean(dir, head string) error {
-	id, e := repository.Resolve(dir)
-	if e != nil || id.Head != head {
+	id, err := repository.Resolve(dir)
+	if err != nil {
+		return fmt.Errorf("could not read the worktree: %w", err)
+	}
+	if id.Head != head {
 		return errors.New("candidate head moved during command")
 	}
-	b, e := repository.Read(dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if e != nil || len(b) != 0 {
-		return errors.New("command modified the candidate worktree; mechanical autofix is unsupported")
+	b, err := repository.Read(dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return fmt.Errorf("could not read the worktree: %w", err)
+	}
+	if len(b) != 0 {
+		paths := make([]string, 0, 5)
+		entries := nulSeparatedNames(b)
+		for i := 0; i < len(entries); i++ {
+			entry := entries[i]
+			if len(entry) < 4 || entry[2] != ' ' {
+				continue
+			}
+			paths = append(paths, entry[3:])
+			if strings.ContainsAny(entry[:2], "RC") && i+1 < len(entries) {
+				i++
+				paths = append(paths, entries[i])
+			}
+			if len(paths) >= 5 {
+				paths = paths[:5]
+				break
+			}
+		}
+		return fmt.Errorf("command modified the candidate worktree; mechanical autofix is unsupported: %s", strings.Join(paths, ", "))
 	}
 	return nil
 }

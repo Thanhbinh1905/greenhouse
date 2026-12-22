@@ -84,7 +84,9 @@ The docs stage also needs the current review to report documentation as `documen
 ### Delivery
 
 - After an interrupted push, the controller checks the remote ref before it retries. An unexpected remote head blocks delivery.
-- The PR adapter updates an existing PR instead of creating a duplicate. The PR number and URL persist for CI reconciliation.
+- A successor run looks for the latest recorded Greenhouse PR from the same repository, worktree, source branch, remote, and base. It reuses the PR only when it is open and its remote head matches the last head Greenhouse pushed. Greenhouse pushes with a lease on that exact head, updates the PR title and body, and checks only the new candidate.
+- Before that push, Greenhouse records the PR branch, expected old head, and candidate in the push stage. After a restart, Greenhouse accepts the candidate PR head only when it matches that saved push intent. A moved head, closed or merged PR, missing PR, or refused lease leaves the earlier PR untouched. Greenhouse opens a new PR and names the earlier one and the reason in the new PR body.
+- The PR number and URL persist for CI reconciliation. Once Greenhouse pushes a successor candidate, the earlier run keeps its history and URL but no longer reports current delivery.
 - `GREENHOUSE_GITHUB_API` can point to a local fixture; production defaults to GitHub's API. For each forge request, Greenhouse resolves authentication from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`. If none is available, the PR stage fails with `forge auth: no GitHub token; set GH_TOKEN or run gh auth login`.
 - CI requires each named check exactly once, completed successfully for the exact candidate SHA. During polling, the adapter verifies that the persisted PR number still points to that SHA.
 - CI waits up to 10 minutes without a queued or running check or a check-state change. It then parks with `no check is running and required check <name> has not appeared for 10 minutes`. A queued or running check, or changed check state, resets the idle timer.
