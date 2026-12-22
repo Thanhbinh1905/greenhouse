@@ -51,10 +51,14 @@ func TestRerunAfterCancelAndRefusalWhileLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	mutate(t, bin, repo, home, v, "pipeline", "start", nil)
-	v = waitStatus(t, bin, repo, home, "running")
-	for i := 0; i < 200 && stageOf(t, v, "test")["status"] != "running"; i++ {
-		v = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) && countLines(t, filepath.Join(root, "commands.log"))["test"] == 0 {
+		time.Sleep(10 * time.Millisecond)
 	}
+	if countLines(t, filepath.Join(root, "commands.log"))["test"] == 0 {
+		t.Fatal("test command did not start")
+	}
+	v = axi(t, bin, repo, home, `{"version":1,"op":"inspect"}`)
 	if refused := mutate(t, bin, repo, home, v, "rerun", "rerun-live", nil); refused["outcome"] != "refused" {
 		t.Fatalf("rerun must refuse while the stage is live: %v", refused)
 	}
