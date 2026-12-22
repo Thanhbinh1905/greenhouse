@@ -2111,8 +2111,9 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 	r.Status = status
 }
 
+// "fixed-by-later-commit" only says the lines changed; without an answer nobody confirmed the fix.
 func stateForMissingHostResolution(state string) string {
-	if state == "open" || state == "not-answered" {
+	if state == "open" || state == "not-answered" || state == "fixed-by-later-commit" {
 		return "not-answered"
 	}
 	return state

@@ -701,6 +701,11 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 	merged.Findings = append(slices.Clone(prior.Findings), follow.Findings...)
 	merged.Uncovered = slices.DeleteFunc(slices.Clone(prior.Uncovered), func(u UncoveredPath) bool { return slices.Contains(followed, u.Path) })
 	merged.Uncovered = append(merged.Uncovered, follow.Uncovered...)
+	// A first pass that did not read the file gave no answer, so its rejection cannot outvote the follow-up.
+	unread := func(check ResolutionCheck) bool {
+		return check.Check == "rejected" && slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == check.Finding && slices.Contains(followed, f.File) })
+	}
+	merged.Resolutions = slices.DeleteFunc(slices.Clone(prior.Resolutions), unread)
 	mergeVerdictRecords(&merged, follow)
 	for _, finding := range carried {
 		if !slices.ContainsFunc(merged.Resolutions, func(check ResolutionCheck) bool { return check.Finding == finding.ID }) {

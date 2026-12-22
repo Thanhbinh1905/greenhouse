@@ -214,8 +214,11 @@ func reviewedResolution(finding Finding, x *Execution, check ResolutionCheck, an
 		resolution.File, resolution.Start, resolution.End = check.File, check.Start, check.End
 		return resolution
 	}
-	resolution.Kind, resolution.Reason = "fixed", check.Reason
-	if check.Kind == "not-a-problem" {
+	resolution.Kind, resolution.Reason = "rejected", check.Reason
+	switch check.Kind {
+	case "fixed":
+		resolution.Kind = "fixed"
+	case "not-a-problem":
 		resolution.Kind = "dispute-upheld"
 	}
 	for _, response := range x.Responses {

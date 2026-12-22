@@ -234,13 +234,6 @@ func admitHostReview(r *Run, grant string, responses []ResolutionResponse) error
 		r.HostResponses = previous
 		return err
 	}
-	if response != nil {
-		for _, answer := range response.Responses {
-			if i := slices.IndexFunc(r.HostHistory, func(prior PriorFinding) bool { return prior.ID == answer.Finding }); i >= 0 {
-				r.HostHistory[i].State = answer.Response
-			}
-		}
-	}
 	r.Review.Grant = grant
 	r.HostGrants = append(r.HostGrants, grant)
 	r.Events = append(r.Events, Event{Kind: "host-review", Actor: r.Host.Name, Reason: "grant " + grant})
