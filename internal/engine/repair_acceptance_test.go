@@ -105,6 +105,12 @@ func TestManagedRepairRefusesGitHookAndSigningHazards(t *testing.T) {
 			if response["outcome"] != "refused" || runOf(t, response)["repair_used"] != float64(0) {
 				t.Fatalf("managed repair did not refuse %s hazard: %v", hazard, response)
 			}
+			if hazard == "hook" {
+				hooks := strings.TrimSpace(git(t, repo, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))
+				if !strings.Contains(response["error"].(string), filepath.Join(hooks, "pre-commit")) {
+					t.Fatalf("hook refusal omitted the hook path: %v", response["error"])
+				}
+			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {
 				t.Fatalf("repository hook executed: %v", err)
 			}
