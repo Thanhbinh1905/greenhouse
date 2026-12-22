@@ -201,6 +201,37 @@ if '--no-tools' not in sys.argv:
 	}
 }
 
+func TestReviewRetriesInvalidFinalizationOnceWithDefect(t *testing.T) {
+	bin, repo, home, v := prepareFixture(t)
+	installFake(t, home, `marker=root+'/finalization-count'
+if '--no-tools' not in sys.argv:
+ coverage=['sample.txt:bad']
+else:
+ try: count=int(open(marker).read())
+ except FileNotFoundError: count=0
+ count+=1
+ open(marker,'w').write(str(count))
+ if count == 1:
+  assert 'invalid coverage entry' in b['Controller']
+  coverage=['sample.txt:bad']
+ else:
+  coverage=[b['Paths'][0]+':1-1']
+answer={'head':b['Head'],'verdict':'clean','coverage':coverage,'findings':[]}
+print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(answer)}]}}))
+print(json.dumps({'type':'agent_settled','aborted':False}))
+sys.exit(0)
+`)
+	mutate(t, bin, repo, home, v, "review", "retry-invalid-finalization", nil)
+	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
+	if review["status"] != "clean-review" || review["finalization"] != true || !strings.Contains(review["log"].(string), "one validation retry") {
+		t.Fatalf("invalid finalization should retry once and accept valid answer: %v", review)
+	}
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "invocations"))
+	if strings.Count(string(calls), "invoked") != 3 {
+		t.Fatalf("want initial review, finalization and one retry: %s", calls)
+	}
+}
+
 func TestReviewFinalizationIsBounded(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
@@ -212,12 +243,12 @@ sys.exit(0)
 `)
 	mutate(t, bin, repo, home, v, "review", "bounded-recovery", nil)
 	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
-	if review["status"] != "inconclusive" || review["finalization"] != true {
-		t.Fatalf("bad final must remain inconclusive for a small review: status=%v finalization=%v", review["status"], review["finalization"])
+	if review["status"] != "inconclusive" || review["finalization"] != true || review["reason"] != "invalid_output" || !strings.Contains(review["diagnostic"].(string), "still not a verdict") {
+		t.Fatalf("bad final must remain inconclusive with its validation defect: status=%v reason=%v diagnostic=%v finalization=%v", review["status"], review["reason"], review["diagnostic"], review["finalization"])
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(home), "invocations"))
-	if strings.Count(string(calls), "invoked") != 2 {
-		t.Fatalf("unexpected calls: %s", calls)
+	if strings.Count(string(calls), "invoked") != 3 {
+		t.Fatalf("want one automatic retry after invalid finalization: %s", calls)
 	}
 }
 
