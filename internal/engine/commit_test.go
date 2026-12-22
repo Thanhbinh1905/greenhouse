@@ -173,21 +173,33 @@ func TestRequestsDuringFailedCommitReceiveError(t *testing.T) {
 	if len(pending) == 0 {
 		t.Fatal("request was not queued during the blocked commit")
 	}
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	responseDone := make(chan struct {
+		response Response
+		err      error
+	}, 1)
+	go func() {
+		var response Response
+		err := json.NewDecoder(client).Decode(&response)
+		responseDone <- struct {
+			response Response
+			err      error
+		}{response, err}
+	}()
 	releaseOnce.Do(func() { close(release) })
 	if err := <-finished; err == nil || err.Error() != "disk full" {
 		t.Fatalf("save error = %v; want disk full", err)
 	}
-	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	var response Response
-	if err := json.NewDecoder(client).Decode(&response); err != nil || response.Error != "storage commit failed: disk full" {
-		t.Fatalf("queued request did not receive the save failure: response=%+v error=%v", response, err)
+	got := <-responseDone
+	if got.err != nil || got.response.Error != "storage commit failed: disk full" {
+		t.Fatalf("queued request did not receive the save failure: response=%+v error=%v", got.response, got.err)
 	}
 }
 
 func TestReadCompletingAfterCommit(t *testing.T) {
-	_, _, home := fixture(t)
+	_, repo, home := fixture(t)
 	committed, err := load(home)
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +228,7 @@ func TestReadCompletingAfterCommit(t *testing.T) {
 	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(client, `"op":"models"}`+"\n"); err != nil {
+	if _, err := io.WriteString(client, `"op":"inspect","path":"`+repo+`"}`+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
