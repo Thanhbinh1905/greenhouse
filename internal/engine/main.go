@@ -406,8 +406,20 @@ func load(h string) (*Store, error) {
 		}
 		if r.Review != nil {
 			x := r.Review
-			if r.ReviewUsed < 1 && x.Status != "paused" || x.ID == "" || x.Backend != executionBackends[BackendOf(x.Config)] || x.InputDigest != runner.BytesDigest(x.Input) || x.ConfigDigest != reviewerConfigDigest(x.Config) || x.Rules.Digest != runner.BytesDigest(x.Rules.Content) || (x.Rules.Candidate != r.Candidate && r.Pipeline == nil && (r.Repair == nil || x.Rules.Candidate != r.Repair.Base)) || !reviewArgsMatch(x) {
+			argsMatch := reviewArgsMatch(x)
+			if r.ReviewUsed < 1 && x.Status != "paused" || x.ID == "" || x.Backend != executionBackends[BackendOf(x.Config)] || x.InputDigest != runner.BytesDigest(x.Input) || x.ConfigDigest != reviewerConfigDigest(x.Config) || x.Rules.Digest != runner.BytesDigest(x.Rules.Content) || (x.Rules.Candidate != r.Candidate && r.Pipeline == nil && (r.Repair == nil || x.Rules.Candidate != r.Repair.Base)) {
 				return nil, errors.New("invalid durable review evidence")
+			}
+			if !argsMatch {
+				x.Unverifiable = "reviewer prompt changed"
+				x.Status = "unverifiable"
+				r.Status = "unverifiable"
+				for slot, owner := range s.Slots {
+					if owner == r.ID {
+						delete(s.Slots, slot)
+					}
+				}
+				fmt.Fprintf(os.Stderr, "run %s kept but not verifiable: %s; start a new run\n", r.ID, x.Unverifiable)
 			}
 		}
 		if err := validateRuleSnapshots(r); err != nil {
@@ -430,7 +442,7 @@ func load(h string) (*Store, error) {
 				}
 			}
 		}
-		if r.Status == "running" || r.Status == "cancelling" || r.Status == "writing" {
+		if (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing") && (r.Review == nil || r.Review.Unverifiable == "") {
 			if p := r.Pipeline; p != nil && p.Active != nil && p.Active.Kind == "delivery" && r.Status == "running" {
 				st := p.stage(p.Active.Stage)
 				if st == nil {
@@ -468,6 +480,14 @@ func load(h string) (*Store, error) {
 			}
 			r.Events = append(r.Events, Event{Kind: "interrupted", Actor: "daemon", Reason: "unknown execution outcome; no retry"})
 		}
+		if r.Review != nil && r.Review.Unverifiable != "" {
+			r.Status = "unverifiable"
+			for slot, owner := range s.Slots {
+				if owner == r.ID {
+					delete(s.Slots, slot)
+				}
+			}
+		}
 	}
 	for _, id := range s.Slots {
 		if s.Runs[id] == nil {
@@ -502,6 +522,21 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "prepare requires intent, a Git target and an installed authenticated agent")
 		}
 		v.Run = r
+		if r.Review != nil && r.Review.Unverifiable != "" {
+			snapshot := *r
+			review := *r.Review
+			review.Result = nil
+			snapshot.Review = &review
+			if r.Pipeline != nil {
+				pipeline := *r.Pipeline
+				pipeline.Status, pipeline.Outcome = "unverifiable", ""
+				pipeline.Reviews = nil
+				pipeline.ReviewPending, pipeline.ReviewCoverage, pipeline.ReviewFindings = nil, nil, nil
+				snapshot.Pipeline = &pipeline
+			}
+			v.Run = &snapshot
+			v.Delivery = nil
+		}
 		if r.Host != nil && r.Pipeline != nil && localOnlyPipeline(r.Pipeline) {
 			v.LocalValidation = &LocalValidation{
 				Ready:        r.Pipeline.Status == "locally-ready",
@@ -522,7 +557,11 @@ func view(s *Store, r *Run) Response {
 		if v.LocalValidation != nil {
 			v.LocalValidation.SourceMatches = e == nil && id == r.Submitted
 		}
-		v.Delivery = deliveryView(r, id, e)
+		if r.Review == nil || r.Review.Unverifiable == "" {
+			v.Delivery = deliveryView(r, id, e)
+		} else {
+			v.Delivery = nil
+		}
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
 		if held {
@@ -633,6 +672,11 @@ func view(s *Store, r *Run) Response {
 		}
 		if r.Host != nil {
 			hostView(&v, r, e == nil && id == r.Submitted, safe && id == r.Submitted)
+		}
+		if r.Review != nil && r.Review.Unverifiable != "" {
+			v.Blocked = append(v.Blocked, "run "+r.ID+" is unverifiable because the "+r.Review.Unverifiable+"; start a new run")
+			v.Actions = []string{"attach", "inspect", "new"}
+			v.Explanation = "This run cannot be resumed, accepted, or delivered. Start a new run."
 		}
 	}
 	return v
@@ -752,6 +796,12 @@ func handleRequest(s *Store, q Request) Response {
 	}
 	slot := Digest([]string{id.Repository, id.Worktree})
 	r := s.Runs[s.Slots[slot]]
+	if q.Op == "new" && q.RunID != "" && r == nil {
+		candidate, err := historicalRun(s, q.RunID)
+		if err == nil && candidate != nil && candidate.Review != nil && candidate.Review.Unverifiable != "" && candidate.Submitted.Repository == id.Repository && candidate.Submitted.Worktree == id.Worktree {
+			r = candidate
+		}
+	}
 	if q.Op == "inspect" && q.RunID != "" {
 		other, err := historicalRun(s, q.RunID)
 		if err != nil {
@@ -869,10 +919,13 @@ func handleRequest(s *Store, q Request) Response {
 		s.Receipts[q.Action] = Receipt{d, frozen(v)}
 		return v
 	}
-	if r == nil || q.RunID != r.ID || q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r) {
+	if r == nil || q.RunID != r.ID && (q.Op != "new" || r.Review == nil || r.Review.Unverifiable == "") || q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r) {
 		return fail("stale run/input/gate/token", r)
 	}
-	if q.Op == "new" && (repairHeld(r.Repair) || pipelineCustody(r)) {
+	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
+		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
+	}
+	if q.Op == "new" && (r.Review == nil || r.Review.Unverifiable == "") && (repairHeld(r.Repair) || pipelineCustody(r)) {
 		if r.Pipeline != nil && r.Pipeline.Open() != nil {
 			return fail("unpublished candidate commits remain; answer the open decision with discard or rethink to release custody", r)
 		}
@@ -1161,7 +1214,7 @@ func handleRequest(s *Store, q Request) Response {
 	} else {
 		prior := r.ID
 		var findings []Finding
-		if !crossHostNew {
+		if !crossHostNew && (r.Review == nil || r.Review.Unverifiable == "") {
 			findings = append(findings, r.Findings...)
 		}
 		next := &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: findings, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "new", Actor: "client", Reason: "replaces " + prior}}}

@@ -347,7 +347,7 @@ func hostResult(r *Run, current bool) *HostResult {
 			v.Model = x.Result.ReportedModel
 		}
 	}
-	if x.Result != nil {
+	if x.Result != nil && x.Unverifiable == "" {
 		v.Verdict, v.Findings = x.Result.Verdict, append([]Finding(nil), x.Result.Findings...)
 		v.RejectedFindings = append([]FindingRejection(nil), x.Result.RejectedFindings...)
 		v.Dismissed = append([]Finding(nil), x.Result.Dismissed...)
