@@ -99,7 +99,7 @@ print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':
 print(json.dumps({'type':'agent_settled','aborted':False}))
 `
 
-const gateCommand = `#!/usr/bin/python3
+var gateCommand = `#!/usr/bin/python3
 import os,sys
 root=os.path.dirname(__file__)
 name=sys.argv[1]
@@ -113,7 +113,7 @@ elif os.path.exists(root+'/sleep-'+name):
     time.sleep(float(open(root+'/sleep-'+name).read()))
 if os.path.exists(root+'/kill-'+name):
     import signal
-    os.kill(os.getppid(), signal.SIGKILL)
+    ` + runnerKill("os.getppid()", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"") + `
 required=root+'/require-'+name
 if os.path.exists(required):
     want=open(required).read()
@@ -1050,8 +1050,8 @@ func gitWrapper(t *testing.T, root string) string {
 	}
 	writeExecutable(t, filepath.Join(dir, "git"), `#!/bin/sh
 case " $* " in
-*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; kill -KILL $PPID; exit 0; } ;;
-*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; kill -KILL $PPID; exit 0; } ;;
+*" merge --no-ff "*) [ -e "`+root+`/kill-merge" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKill("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
+*" merge --abort "*) [ -e "`+root+`/kill-abort" ] && { "`+real+`" "$@"; python3 -c 'import os,signal,sys; `+runnerKill("sys.argv[1]", "len(args)>2 and args[1]==\"_run-child\" and os.path.basename(args[0])==\"greenhouse\"")+`' "$PPID" || exit 1; exit 0; } ;;
 esac
 exec "`+real+`" "$@"
 `)
