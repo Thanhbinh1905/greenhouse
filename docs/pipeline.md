@@ -137,7 +137,7 @@ The separate `handback` action fast-forwards the unchanged, clean source branch 
 
 ## Continuing and interruption
 
-Running `pipeline` again continues a parked or cancelled run without rerunning current evidence.
+Running `pipeline` again continues a parked or cancelled run without rerunning current evidence. When an unchanged `push`, `pr` or `ci` stage parks after exhausting three transport attempts, an explicit `pipeline` call resets that stage's retry count and retries it. It does not rerun review or earlier completed stages. If the candidate or target changed, start a new run instead.
 
 Restart adopts the result of an interrupted review or command stage when its executor record proves the result. It then parks the run until `pipeline` continues it. Any other interrupted step stays `unknown-outcome` and is never retried.
 
