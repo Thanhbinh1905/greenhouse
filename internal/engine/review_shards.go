@@ -729,6 +729,9 @@ func aggregateShardReview(parts []reviewOutcome) reviewOutcome {
 			blocking = true
 		case part.Status == "partial-review":
 			partial = true
+			if done.Answer.Diagnostic == "" {
+				done.Answer.Diagnostic = part.Answer.Diagnostic
+			}
 		}
 		if part.Result == nil || part.Status == "inconclusive" {
 			continue
