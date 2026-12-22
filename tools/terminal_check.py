@@ -613,6 +613,6 @@ finally:
     try:
         provider.shutdown()
         if sys.exc_info()[0] is None:
-            stop_expected_daemons(root)
+            stop_expected_daemons(root, binary)
     finally:
-        sweep_daemons(root)
+        sweep_daemons(root, binary)

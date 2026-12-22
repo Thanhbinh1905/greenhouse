@@ -113,7 +113,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
                 child.wait(timeout=5)
             os.close(master)
             if sys.exc_info()[0] is None:
-                stop_expected_daemons(root)
+                stop_expected_daemons(root, binary)
 
 finally:
-    sweep_daemons(roots)
+    sweep_daemons(roots, binary)

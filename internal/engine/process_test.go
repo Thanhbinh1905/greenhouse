@@ -51,7 +51,8 @@ func mustSignalExpectedProcess(t *testing.T, pid int, signal syscall.Signal, exp
 
 func signalExpectedDaemon(t *testing.T, pid int, home string, signal syscall.Signal) {
 	t.Helper()
+	expectedExecutable := sharedFixtureBinary(t)
 	mustSignalExpectedProcess(t, pid, signal, func(argv []string, env []byte, executable string) bool {
-		return filepath.Base(executable) == "greenhouse" && len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
+		return executable == expectedExecutable && len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
 	})
 }

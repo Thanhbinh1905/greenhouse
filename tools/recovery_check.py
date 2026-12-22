@@ -233,7 +233,7 @@ def scenario(width, choice):
         assert "unknown choice" in (evidence / f"terminal-{width}-recovery-action.log").read_text()
     finally:
         if sys.exc_info()[0] is None:
-            stop_expected_daemons(root)
+            stop_expected_daemons(root, binary)
 
 
 fixture_roots = []
@@ -241,6 +241,6 @@ try:
     for width, choice in [(56, "adopt"), (80, "discard"), (100, "new-run")]:
         scenario(width, choice)
 finally:
-    sweep_daemons(fixture_roots)
+    sweep_daemons(fixture_roots, binary)
 
 print("PASS: recovery screen before and after adopt (56), discard (80) and new-run (100) in real PTYs")

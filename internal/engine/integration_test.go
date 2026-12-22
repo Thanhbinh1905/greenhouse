@@ -246,7 +246,7 @@ func daemonDiagnostics(home string) string {
 	_, _ = fmt.Sscan(strings.TrimSpace(string(pid)), &pidNumber)
 	if pidNumber > 0 && len(proc) > 0 && strings.TrimSpace(string(comm)) == "greenhouse" && bytes.Contains(environ, []byte("GREENHOUSE_HOME="+home+"\x00")) {
 		_ = signalExpectedProcess(pidNumber, syscall.SIGQUIT, func(argv []string, env []byte, executable string) bool {
-			return filepath.Base(executable) == "greenhouse" && len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
+			return executable == fixtureBuildBin && len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
 		})
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {

@@ -545,4 +545,4 @@ finally:
     try:
         tmux("kill-server", check=False)
     finally:
-        sweep_daemons(root)
+        sweep_daemons(root, binary)

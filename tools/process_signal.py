@@ -19,11 +19,9 @@ def signal_expected(pid, sig, *, command, expected_executable, home=None, startt
             return False
         expected_home = b"GREENHOUSE_HOME=" + os.fsencode(home) if home is not None else None
         expected_executable_path = Path(expected_executable)
-        wrong_executable = (
-            os.path.realpath(actual_executable) != os.path.realpath(expected_executable)
-            if expected_executable_path.is_absolute()
-            else os.path.basename(actual_executable) != expected_executable
-        )
+        if not expected_executable_path.is_absolute():
+            raise ValueError(f"expected executable must be an absolute path: {expected_executable}")
+        wrong_executable = os.path.realpath(actual_executable) != os.path.realpath(expected_executable_path)
         if (
             len(args) < 2
             or not command(args)
