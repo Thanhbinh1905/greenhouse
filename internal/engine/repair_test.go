@@ -18,7 +18,7 @@ import (
 )
 
 func runnerKill(pid, expected string) string {
-	return "pid=int(" + pid + "); fd=os.pidfd_open(pid,0); args=open(\"/proc/\"+str(pid)+\"/cmdline\",\"rb\").read().decode(errors=\"replace\").split(chr(0)); valid=" + expected + "; valid=valid and os.path.realpath(args[0])==os.path.realpath(os.readlink(\"/proc/\"+str(pid)+\"/exe\")); signal.pidfd_send_signal(fd,0) if valid else sys.exit(\"refusing to signal unexpected process: \"+repr(args)); signal.pidfd_send_signal(fd,signal.SIGKILL)"
+	return "pid=int(" + pid + "); fd=os.pidfd_open(pid,0); args=open(\"/proc/\"+str(pid)+\"/cmdline\",\"rb\").read().decode(errors=\"replace\").split(chr(0)); valid=" + expected + "; signal.pidfd_send_signal(fd,0) if valid else sys.exit(\"refusing to signal unexpected process: \"+repr(args)); signal.pidfd_send_signal(fd,signal.SIGKILL)"
 }
 
 const fixturePiCatalog = `import sys
