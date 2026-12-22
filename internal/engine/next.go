@@ -156,7 +156,7 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 		return hostNext(r, moved, w)
 	}
 	if r.Review != nil && r.Review.Unverifiable != "" {
-		return command(r, "new")
+		return startCommand(r.Submitted.Worktree)
 	}
 	if executionActive(r) {
 		return command(r, "watch", "--wait 1m")

@@ -299,6 +299,11 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 					}
 				}
 				next, _ := stopped["next"].(string)
+				if row.state == "unverifiable" {
+					if named := s.shell("greenhouse axi inspect --run " + old["id"].(string)); named["next"] != next {
+						t.Fatalf("inspect --run names %v, inspect names %q", named["next"], next)
+					}
+				}
 				if want == "" {
 					if next != "" {
 						t.Fatalf("a finished run names %q", next)
