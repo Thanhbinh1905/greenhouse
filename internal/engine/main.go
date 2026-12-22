@@ -659,7 +659,7 @@ func view(s *Store, r *Run) Response {
 		}
 		if p := r.Pipeline; p != nil && p.Open() != nil {
 			v.Decision = p.Open()
-			if e != nil || id != r.Submitted {
+			if e != nil || id != expectedSource {
 				moved := *v.Decision
 				moved.Options = nil
 				for _, o := range v.Decision.Options {
@@ -672,7 +672,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "decision required: "+v.Decision.Kind+" ("+strings.Join(v.Decision.Options, ", ")+")")
 		}
 		if r.Host != nil {
-			hostView(&v, r, e == nil && id == r.Submitted, safe && id == r.Submitted)
+			hostView(&v, r, e == nil && id == expectedSource, safe && id == expectedSource)
 		}
 		if r.Review != nil && r.Review.Unverifiable != "" {
 			v.Blocked = append(v.Blocked, "run "+r.ID+" is unverifiable because the "+r.Review.Unverifiable+"; start a new run")

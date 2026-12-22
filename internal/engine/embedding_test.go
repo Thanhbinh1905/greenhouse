@@ -104,6 +104,24 @@ func TestEmbeddedHostLocalValidationUsesTrustedPipeline(t *testing.T) {
 	if got := strings.Join(stringsOf(ready["actions"]), ","); strings.Contains(got, "pipeline") || strings.Contains(got, "handback") {
 		t.Fatalf("host local validation exposed host-owned actions: %s", got)
 	}
+	stopDaemonAndWait(t, home)
+	store, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedRun := store.Runs[ready["run_id"].(string)]
+	if _, err := controllerGit(repo, "merge", "--ff-only", validation["candidate_ref"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	storedRun.Pipeline.Handback = "handed-back"
+	if err := persist(home, store); err != nil {
+		t.Fatal(err)
+	}
+	handed := axi(t, bin, repo, home, `{"version":2,"op":"inspect","host":{"name":"fake-host","id":"task-7"}}`)
+	hostResult := handed["host_result"].(map[string]any)
+	if hostResult["current"] != true || !has(stringsOf(handed["actions"]), "accept-head") {
+		t.Fatalf("handed-back host run lost its current state or normal actions: %v", handed)
+	}
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "candidate moved after validation")
 	moved := axi(t, bin, repo, home, `{"version":2,"op":"inspect","host":{"name":"fake-host","id":"task-7"}}`)
 	validation = moved["local_validation"].(map[string]any)
