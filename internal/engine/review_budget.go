@@ -403,7 +403,7 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 		return reviewOutcome{Status: "inconclusive", Log: "private review session unavailable: " + err.Error()}, runner.Confinement{}
 	}
 	if x.Config.Backend == BackendCodex {
-		if err = os.WriteFile(filepath.Join(dir, "schema.json"), []byte(verdictSchema(x.Full, len(x.Responses) > 0)), 0600); err != nil {
+		if err = os.WriteFile(filepath.Join(dir, "schema.json"), []byte(verdictSchema(x.Full, len(x.PriorFindings) > 0 || len(x.Responses) > 0)), 0600); err != nil {
 			return reviewOutcome{Status: "inconclusive", Log: "review schema unavailable"}, runner.Confinement{}
 		}
 	}

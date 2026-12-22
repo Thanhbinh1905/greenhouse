@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -162,136 +163,87 @@ func TestChangedPathsIncludesDeletedAndRenamedFiles(t *testing.T) {
 	}
 }
 
-func TestCleanReviewResolvesOnlySupersededInheritedFindings(t *testing.T) {
-	t.Parallel()
+func TestReviewResolutionRequiresExplicitCodeEvidence(t *testing.T) {
 	_, repo, _ := fixture(t)
-	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("old candidate\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed code\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	git(t, repo, "add", "sample.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "finding head")
-	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("new candidate\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", "sample.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "change finding file")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
 	submitted, err := repository.Resolve(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := submitted.Head
-	finding := Finding{ID: "inherited", Head: findingHead, File: "sample.txt", Priority: "P1"}
-	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
-	r := &Run{Submitted: submitted, Candidate: candidate}
-	if !cleanReviewSupersedes(r, review, finding) {
-		t.Fatal("complete clean review did not resolve a changed inherited finding")
-	}
-	finding.File = "other.txt"
-	if cleanReviewSupersedes(r, review, finding) {
-		t.Fatal("clean review resolved a finding on an unchanged file")
-	}
-	finding.File = "sample.txt"
-	review.Status = "partial-review"
-	if cleanReviewSupersedes(r, review, finding) {
-		t.Fatal("partial review resolved an inherited finding")
-	}
-	review.Status = "clean-review"
-	r.Findings = []Finding{finding}
-	r.Pipeline = &Pipeline{}
+	finding := Finding{ID: "inherited", Head: submitted.Head, File: "sample.txt", Priority: "P1"}
+	r := &Run{Submitted: submitted, Candidate: submitted.Head, Findings: []Finding{finding}, Pipeline: &Pipeline{}}
+	review := &Execution{ID: "review", Status: "clean-review", Rules: InputIdentity{Candidate: submitted.Head}, Result: &Verdict{Verdict: "clean", Head: submitted.Head, Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "The candidate has the corrected branch", File: "sample.txt", Start: 1, End: 1}}}}
 	recordReview(r, review)
-	if len(r.Pipeline.Resolutions) != 1 || r.Pipeline.Resolutions[0].Finding != finding.ID || r.Pipeline.Resolutions[0].Kind != "clean-review" {
-		t.Fatalf("clean review did not record the inherited finding resolution: %+v", r.Pipeline.Resolutions)
-	}
-	if actionable, _ := Outstanding(r); len(actionable) != 0 {
-		t.Fatalf("cleanly reviewed inherited finding remained actionable: %+v", actionable)
+	if actionable, _ := Outstanding(r); len(actionable) != 0 || len(r.Pipeline.Resolutions) != 1 || r.Pipeline.Resolutions[0].Kind != "fixed" {
+		t.Fatalf("confirmed code fix did not resolve the finding: findings=%+v resolutions=%+v", actionable, r.Pipeline.Resolutions)
 	}
 }
 
-func TestCleanReviewSupersedesFindingAcrossSiblingPrivateMerges(t *testing.T) {
-	t.Parallel()
+func TestThreeCarriedFindingsAndNonblockingP2Resolution(t *testing.T) {
 	_, repo, _ := fixture(t)
-	git(t, repo, "config", "user.name", "Test")
-	git(t, repo, "config", "user.email", "test@example.invalid")
-	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "checkout", "-b", "target", base)
-	if err := os.WriteFile(filepath.Join(repo, "target.txt"), []byte("target update\n"), 0600); err != nil {
-		t.Fatal(err)
+	files := map[string]string{"a.go": "first fix\n", "b.go": "second fix\n", "c.go": "false finding evidence\n", "fix.go": "other-file fix\n"}
+	for path, content := range files {
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(repo, "target-only.txt"), []byte("old target\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", "target.txt", "target-only.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target update")
-	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "checkout", "-b", "old-source", base)
-	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", "sample.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "old source")
-	oldSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "merge", "--no-ff", "--no-edit", target)
-	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "checkout", "target")
-	if err := os.WriteFile(filepath.Join(repo, "target2.txt"), []byte("target moved\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "target-only.txt"), []byte("new target\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", "target2.txt", "target-only.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target moved")
-	newTarget := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "checkout", "-b", "fixed-source", oldSource)
-	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, repo, "add", "sample.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fix finding")
-	fixedSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
-	candidate := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "add", ".")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
 	submitted, err := repository.Resolve(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	finding := Finding{ID: "sibling-merge-finding", Head: findingHead, File: "sample.txt", Priority: "P1"}
-	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
-	r := &Run{Submitted: submitted, Target: newTarget, Candidate: candidate}
-	if oldSource == fixedSource || !cleanReviewSupersedes(r, review, finding) {
-		t.Fatalf("clean review did not supersede fixed finding across sibling merges: old=%s fixed=%s finding=%s candidate=%s", oldSource, fixedSource, findingHead, candidate)
+	findings := []Finding{
+		{ID: "same-file", Head: submitted.Head, File: "a.go", Priority: "P1", Action: "Fix the first defect"},
+		{ID: "other-file", Head: submitted.Head, File: "b.go", Priority: "P0", Action: "Fix the second defect"},
+		{ID: "false", Head: submitted.Head, File: "c.go", Priority: "P1", Action: "Remove the false finding"},
 	}
-	targetOnly := finding
-	targetOnly.ID, targetOnly.File = "target-only", "target-only.txt"
-	if cleanReviewSupersedes(r, review, targetOnly) {
-		t.Fatal("target-only changes superseded an inherited finding")
+	newP2 := Finding{ID: "new-p2", Head: submitted.Head, File: "fix.go", Priority: "P2", Explanation: "Edge case has a workaround", Action: "Improve the edge case"}
+	r := &Run{Submitted: submitted, Candidate: submitted.Head, Findings: findings, Pipeline: &Pipeline{}}
+	review := &Execution{ID: "review-1", Result: &Verdict{Findings: []Finding{newP2}}}
+	recordReview(r, review)
+	blocking, informational := Outstanding(r)
+	if len(blockingFindings(blocking)) != 3 || len(blocking) != 4 || len(informational) != 0 || !slices.ContainsFunc(blocking, func(f Finding) bool { return f.ID == newP2.ID && f.Priority == "P2" }) {
+		t.Fatalf("missing answers or P2 changed gate state: blocking=%+v informational=%+v", blocking, informational)
 	}
-	git(t, repo, "checkout", "-b", "no-fix", oldSource)
-	if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("unrelated file\n"), 0600); err != nil {
+	for _, resolution := range r.Pipeline.Resolutions {
+		if resolution.Kind != "not-answered" {
+			t.Fatalf("missing answer was not recorded as open: %+v", resolution)
+		}
+	}
+	review = &Execution{ID: "review-2", Result: &Verdict{Findings: []Finding{newP2}, Resolutions: []ResolutionCheck{
+		{Finding: "same-file", Check: "confirmed", Kind: "fixed", Reason: "The changed code fixes the reported behavior", File: "a.go", Start: 1, End: 1},
+		{Finding: "other-file", Check: "confirmed", Kind: "fixed", Reason: "The helper now handles this case", File: "fix.go", Start: 1, End: 1},
+		{Finding: "false", Check: "confirmed", Kind: "not-a-problem", Reason: "The current code already excludes this case", File: "c.go", Start: 1, End: 1},
+	}}}
+	recordReview(r, review)
+	blocking, informational = Outstanding(r)
+	if len(blocking) != 1 || blocking[0].ID != newP2.ID || len(blockingFindings(blocking)) != 0 || len(informational) != 0 || len(ResolvedKinds(r)) != 3 {
+		t.Fatalf("confirmed resolutions did not close only the three old findings: blocking=%+v informational=%+v resolutions=%+v", blocking, informational, r.Pipeline.Resolutions)
+	}
+}
+
+func TestRejectedCarriedFindingStaysBlocking(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "unrelated.go"), []byte("unrelated edit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, repo, "add", "other.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "unrelated file")
-	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
-	noFix := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	r.Candidate = noFix
-	review.Rules.Candidate, review.Result.Head = noFix, noFix
-	if cleanReviewSupersedes(r, review, finding) {
-		t.Fatal("a clean review superseded a finding when its source file was unchanged")
-	}
-	git(t, repo, "checkout", "-b", "unrelated-source", base)
-	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("unrelated edit\n"), 0600); err != nil {
+	git(t, repo, "add", "unrelated.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "unrelated change")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
 		t.Fatal(err)
 	}
-	git(t, repo, "add", "sample.txt")
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "unrelated edit")
-	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
-	unrelated := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	r.Candidate = unrelated
-	review.Rules.Candidate, review.Result.Head = unrelated, unrelated
-	if cleanReviewSupersedes(r, review, finding) {
-		t.Fatal("clean review superseded a finding from an unrelated source branch")
+	finding := Finding{ID: "still-broken", Head: submitted.Head, File: "sample.txt", Priority: "P1", Action: "Fix the defect"}
+	r := &Run{Submitted: submitted, Candidate: submitted.Head, Findings: []Finding{finding}, Pipeline: &Pipeline{}}
+	recordReview(r, &Execution{ID: "review", Result: &Verdict{Verdict: "clean", Head: submitted.Head, Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "rejected", Reason: "The defect remains in the candidate"}}}})
+	blocking, _ := Outstanding(r)
+	if len(blockingFindings(blocking)) != 1 || r.Pipeline.Resolutions[0].Kind != "rejected" {
+		t.Fatalf("rejected finding stopped blocking after an unrelated change: %+v", r.Pipeline.Resolutions)
 	}
 }
 

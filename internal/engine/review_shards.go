@@ -56,9 +56,10 @@ type shardContext struct {
 	OtherShards []string         `json:",omitempty"`
 	Boundary    bool             `json:",omitempty"`
 	Plan        []shardPlanEntry `json:",omitempty"`
+	FindingIDs  []string         `json:",omitempty"`
 }
 
-const shardContract = ` This review covers one feature shard of a larger change. Shard names the feature and summarizes its purpose, and OtherShards names the other features, which are reviewed separately. Review only this shard's Paths against Intent and the shard summary.`
+const shardContract = ` This review covers one feature shard of a larger change. Shard names the feature and summarizes its purpose, and OtherShards names the other features, which are reviewed separately. Review this shard's Paths against Intent and the shard summary. Also assess every PriorFindings item assigned to this shard, even when its file is outside Paths. Read that candidate file when needed to confirm or reject the finding.`
 const boundaryContract = ` This is the boundary pass over a change split into feature shards. Shard.Plan lists each shard with its paths, and each shard was reviewed separately. Report only defects in interactions between shards: calls, interfaces, data or contracts that cross a shard boundary. Do not report a defect that lies within one shard.`
 
 func (c *shardContext) contract() string {
@@ -480,6 +481,19 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 		}
 	}
 	record := &ShardReview{Planner: "planned", Head: x.Rules.Candidate, Shards: make([]ReviewShard, len(plan)), Boundary: &ShardResult{Status: "pending"}}
+	findingIDs := map[string][]string{}
+	if len(plan) > 0 {
+		for _, prior := range x.PriorFindings {
+			owner := plan[0].Name
+			for _, shard := range plan {
+				if slices.Contains(shard.Paths, prior.File) {
+					owner = shard.Name
+					break
+				}
+			}
+			findingIDs[owner] = append(findingIDs[owner], prior.ID)
+		}
+	}
 	for i, shard := range plan {
 		record.Shards[i] = ReviewShard{Name: shard.Name, Summary: shard.Summary, Paths: slices.Clone(shard.Paths), ShardResult: ShardResult{Status: "pending"}}
 	}
@@ -547,7 +561,7 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 			if !updated {
 				return
 			}
-		}(i, &shardContext{Name: shard.Name, Summary: shard.Summary, OtherShards: others}, shard.Paths)
+		}(i, &shardContext{Name: shard.Name, Summary: shard.Summary, OtherShards: others, FindingIDs: findingIDs[shard.Name]}, shard.Paths)
 	}
 	wg.Wait()
 	parts := outcomes
@@ -688,6 +702,17 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string) *Verdict {
 	merged.Uncovered = slices.DeleteFunc(slices.Clone(prior.Uncovered), func(u UncoveredPath) bool { return slices.Contains(followed, u.Path) })
 	merged.Uncovered = append(merged.Uncovered, follow.Uncovered...)
 	mergeVerdictRecords(&merged, follow)
+	for _, check := range prior.Resolutions {
+		if !slices.ContainsFunc(follow.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding }) {
+			index := slices.IndexFunc(merged.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding })
+			notAnswered := ResolutionCheck{Finding: check.Finding, Check: "rejected", Reason: "not answered by the reviewer"}
+			if index < 0 {
+				merged.Resolutions = append(merged.Resolutions, notAnswered)
+			} else {
+				merged.Resolutions[index] = notAnswered
+			}
+		}
+	}
 	return &merged
 }
 

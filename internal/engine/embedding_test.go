@@ -707,15 +707,15 @@ printf '%s\n' 'diff --git a/sample.txt b/sample.txt' '--- a/sample.txt' '+++ b/s
 	v = hostSettle(t, bin, repo, home)
 	result := v["host_result"].(map[string]any)
 	findings, _ = result["findings"].([]any)
-	if result["status"] != "clean-review" || len(findings) != 0 {
-		t.Fatalf("a clean review must replace the carried findings: %v", result)
+	if result["status"] != "outstanding-findings" || len(findings) != 2 {
+		t.Fatalf("a clean review without resolution answers must keep carried findings open: %v", result)
 	}
 	if carried, ok = result["carried_findings"].([]any); !ok || len(carried) != 2 {
 		t.Fatalf("host result must retain the prior disposition record: %v", result)
 	}
 	v = hostCall(t, bin, repo, home, v, "new", "after-clean-review", nil)
-	if findings, _ = runOf(t, v)["host_findings"].([]any); len(findings) != 0 {
-		t.Fatalf("the next successor must not resurrect replaced findings: %v", findings)
+	if findings, _ = runOf(t, v)["host_findings"].([]any); len(findings) != 2 {
+		t.Fatalf("the next successor must retain unresolved findings: %v", findings)
 	}
 }
 
@@ -724,7 +724,7 @@ func TestHostAcceptedHeadTargetMergeReview(t *testing.T) {
 		name, targetLine string
 		introduced       bool
 	}{
-		{name: "unchanged finding is dismissed", targetLine: "third baseline"},
+		{name: "unchanged finding remains open without a resolution", targetLine: "third baseline"},
 		{name: "target-introduced finding remains blocking", targetLine: "target change", introduced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -812,11 +812,18 @@ v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[f]}`
 			if !tc.introduced {
 				dismissed, _ := result["dismissed_findings"].([]any)
 				reasons, _ := result["dismissal_reasons"].(map[string]any)
-				if result["status"] != "clean-review" || len(findings) != 0 || len(dismissed) != 1 || dismissed[0].(map[string]any)["id"] != first["id"] || reasons[first["id"].(string)] != "out of scope: byte-identical finding code since accepted head" || result["accepted_heads"].([]any)[0].(map[string]any)["candidate"] != acceptedHead {
-					t.Fatalf("unchanged accepted code should be dismissed: %v", result)
+				if result["status"] != "outstanding-findings" || len(findings) != 1 || len(dismissed) != 1 || dismissed[0].(map[string]any)["id"] != first["id"] || reasons[first["id"].(string)] != "out of scope: byte-identical finding code since accepted head" || result["accepted_heads"].([]any)[0].(map[string]any)["candidate"] != acceptedHead {
+					t.Fatalf("accepted code still needs an explicit resolution: %v", result)
 				}
-			} else if result["status"] != "outstanding-findings" || len(findings) != 1 || findings[0].(map[string]any)["priority"] != "P1" || findings[0].(map[string]any)["start"] != float64(3) {
-				t.Fatalf("target-introduced finding should block: %v", result)
+			} else {
+				introducedFinding := false
+				for _, item := range findings {
+					finding := item.(map[string]any)
+					introducedFinding = introducedFinding || finding["priority"] == "P1" && finding["start"] == float64(3)
+				}
+				if result["status"] != "outstanding-findings" || !introducedFinding {
+					t.Fatalf("target-introduced finding should block: %v", result)
+				}
 			}
 		})
 	}

@@ -607,9 +607,8 @@ func verdictSchema(full, checks bool) string {
 		required = append(required, "documentation")
 	}
 	if checks {
-		check := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"finding", "check", "reason"}, "properties": map[string]any{"finding": text, "check": map[string]any{"type": "string", "enum": []string{"confirmed", "rejected"}}, "reason": text}}
+		check := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"finding", "check", "reason"}, "properties": map[string]any{"finding": text, "check": map[string]any{"type": "string", "enum": []string{"confirmed", "rejected"}}, "kind": map[string]any{"type": "string", "enum": []string{"fixed", "not-a-problem", "deferred"}}, "reason": text, "file": text, "start": map[string]any{"type": "integer"}, "end": map[string]any{"type": "integer"}}}
 		properties["resolutions"] = map[string]any{"type": "array", "items": check}
-		required = append(required, "resolutions")
 	}
 	b, _ := json.Marshal(map[string]any{"type": "object", "additionalProperties": false, "required": required, "properties": properties})
 	return string(b)

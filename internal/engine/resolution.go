@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
@@ -18,7 +19,11 @@ type ResolutionResponse struct {
 type ResolutionCheck struct {
 	Finding string `json:"finding"`
 	Check   string `json:"check"`
+	Kind    string `json:"kind,omitempty"`
 	Reason  string `json:"reason"`
+	File    string `json:"file,omitempty"`
+	Start   int    `json:"start,omitempty"`
+	End     int    `json:"end,omitempty"`
 }
 
 type DeferralAuthority struct {
@@ -31,7 +36,7 @@ type DeferralAuthority struct {
 
 const responseContract = `Finish with only a JSON object {"responses":[{"finding":"selected finding id","response":"fixed|disputed|deferred","reason":"what changed, or why not","authority":"Authorities id, deferred only"}]} holding exactly one response per Selected finding. Use fixed only after editing the candidate to resolve the finding, disputed when the finding is not a real defect, and deferred only when an Authorities entry covers postponing it. A dispute or deferral is not a fix; leave its lines unchanged. Edit only to resolve a finding you answer fixed, and change only the lines that resolution requires. Unselected findings are out of scope: leave every other line as it is, even one that seems to break a criterion or hold another defect. Criteria apply to the lines you change.`
 
-const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return "resolutions":[{"finding":"prior finding id","check":"confirmed|rejected","reason":"why"}] with exactly one entry per response. For fixed, confirmed means the current candidate resolves the finding. For disputed, confirmed means the prior finding was not a real defect. For deferred, confirmed means the cited Decision covers postponing it. Report a defect that remains as a finding again.`
+const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, confirmed means the current candidate resolves the finding. For disputed, confirmed means the prior finding was not a real defect. For deferred, confirmed means the cited Decision covers postponing it. Confirmed checks need a kind, reason, and candidate file and non-empty line range that prove the answer. Report a defect that remains as a finding again.`
 
 var resolutionKinds = map[string]string{"fixed": "fixed", "disputed": "dispute-upheld", "deferred": "deferred"}
 
@@ -162,15 +167,15 @@ func responsesChecked(p *Pipeline, repair *Repair) bool {
 		if review.Result == nil || len(review.Responses) != len(repair.Responses) {
 			continue
 		}
-		checked := map[string]bool{}
-		for _, c := range review.Result.Resolutions {
-			checked[c.Finding] = true
+		seen := map[string]bool{}
+		for _, prior := range review.PriorFindings {
+			seen[prior.ID] = true
 		}
-		allChecked := true
+		allSeen := true
 		for _, response := range repair.Responses {
-			allChecked = allChecked && checked[response.Finding]
+			allSeen = allSeen && seen[response.Finding]
 		}
-		if allChecked {
+		if allSeen {
 			return true
 		}
 	}
@@ -203,47 +208,89 @@ func reviewResponses(x *Repair) []reviewResponse {
 
 func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execution) error {
 	raw, present := fields["resolutions"]
-	if len(x.Responses) == 0 {
-		if present {
-			return errors.New("unexpected resolutions without responses")
-		}
+	if !present {
 		return nil
 	}
 	var items []json.RawMessage
-	if !present || json.Unmarshal(raw, &items) != nil {
-		return errors.New("missing resolutions for fixer responses")
+	if json.Unmarshal(raw, &items) != nil {
+		return errors.New("resolutions must be an array")
 	}
 	for _, item := range items {
-		if _, err := exactFields(item, "finding", "check", "reason"); err != nil {
+		if _, err := exactFields(item, "finding", "check", "kind", "reason", "file", "start", "end"); err != nil {
 			return errors.New("unknown resolution check fields")
 		}
 	}
 	want := map[string]bool{}
-	for _, r := range x.Responses {
-		want[r.Finding] = true
+	responseKinds := map[string]string{}
+	for _, prior := range x.PriorFindings {
+		want[prior.ID] = true
+	}
+	for _, response := range x.Responses {
+		want[response.Finding] = true
+		responseKinds[response.Finding] = resolutionKinds[response.Response]
 	}
 	seen := map[string]bool{}
+	valid := make([]ResolutionCheck, 0, len(v.Resolutions))
 	for _, c := range v.Resolutions {
 		if !want[c.Finding] || seen[c.Finding] || (c.Check != "confirmed" && c.Check != "rejected") || !ValidText(c.Reason) {
 			return errors.New("invalid resolution check")
 		}
 		seen[c.Finding] = true
+		if c.Check == "confirmed" {
+			if expected := responseKinds[c.Finding]; expected != "" {
+				if c.Kind != "" && c.Kind != expected && !(expected == "dispute-upheld" && c.Kind == "not-a-problem") {
+					return errors.New("resolution kind does not match fixer response")
+				}
+				c.Kind = expected
+			} else if c.Kind != "fixed" && c.Kind != "not-a-problem" {
+				return errors.New("confirmed resolution needs a kind")
+			}
+			if !resolutionEvidenceExists(x, c) {
+				v.Diagnostics = append(v.Diagnostics, "ignored resolution for "+c.Finding+": code evidence is missing or invalid")
+				continue
+			}
+		}
+		valid = append(valid, c)
 	}
-	if len(seen) != len(want) {
-		return errors.New("incomplete resolution checks")
-	}
+	v.Resolutions = valid
 	return nil
+}
+
+func resolutionEvidenceExists(x *Execution, c ResolutionCheck) bool {
+	if !ValidText(c.File) || c.Start < 1 || c.End < c.Start {
+		return false
+	}
+	content, err := findingContent(x.Source.Worktree, x.Rules.Candidate, c.File)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
+	if c.End > len(lines) {
+		return false
+	}
+	for _, line := range lines[c.Start-1 : c.End] {
+		if strings.TrimSpace(line) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func ResolvedKinds(r *Run) map[string]string {
 	out := map[string]string{}
-	if r.Pipeline == nil {
-		return out
+	resolutions := r.Resolutions
+	if r.Pipeline != nil {
+		resolutions = r.Pipeline.Resolutions
 	}
-	labels := map[string]string{"": "fixed", "fixed": "fixed", "dispute-upheld": "dispute upheld", "deferred": "deferred"}
-	for _, res := range r.Pipeline.Resolutions {
-		if res.Reopened == "" {
-			out[res.Finding] = labels[res.Kind]
+	labels := map[string]string{"fixed": "fixed", "dispute-upheld": "not a real problem", "deferred": "deferred", "clean-review": "resolved by a clean review"}
+	for _, res := range resolutions {
+		if res.Reopened != "" {
+			continue
+		}
+		if label := labels[res.Kind]; label != "" {
+			out[res.Finding] = label
+		} else {
+			delete(out, res.Finding)
 		}
 	}
 	return out

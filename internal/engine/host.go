@@ -293,17 +293,27 @@ func classifyHostFindings(r *Run) error {
 }
 
 func latestHostFindings(r *Run) []Finding {
+	var findings []Finding
 	if x := r.Review; x != nil && x.Result != nil && (x.Status == "clean-review" || x.Status == "outstanding-findings") {
-		return append([]Finding(nil), x.Result.Findings...)
+		findings = append(findings, x.Result.Findings...)
+	} else {
+		findings = append(findings, r.HostFindings...)
+		for _, carried := range r.HostCarried {
+			if !carried.Kept || slices.ContainsFunc(findings, func(f Finding) bool {
+				return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+			}) {
+				continue
+			}
+			findings = append(findings, carried.Finding)
+		}
 	}
-	findings := append([]Finding(nil), r.HostFindings...)
-	for _, carried := range r.HostCarried {
-		if !carried.Kept || slices.ContainsFunc(findings, func(f Finding) bool {
-			return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+	for _, prior := range r.HostHistory {
+		if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(findings, func(f Finding) bool {
+			return f.ID == prior.ID || f.File == prior.File && f.Start <= prior.End && prior.Start <= f.End
 		}) {
 			continue
 		}
-		findings = append(findings, carried.Finding)
+		findings = append(findings, prior.Finding)
 	}
 	return findings
 }
@@ -370,9 +380,30 @@ func hostResult(r *Run, current bool) *HostResult {
 		finding := carried.Finding
 		finding.Head = r.Candidate
 		v.Findings = append(v.Findings, finding)
-		if x.Status == "clean-review" || x.Status == "outstanding-findings" {
-			v.Verdict = "findings"
-			v.Status = "outstanding-findings"
+	}
+	if settled {
+		unique := make([]Finding, 0, len(v.Findings))
+		for _, finding := range v.Findings {
+			if slices.ContainsFunc(unique, func(prior Finding) bool {
+				return prior.ID == finding.ID || prior.File == finding.File && prior.Start <= finding.End && finding.Start <= prior.End
+			}) {
+				continue
+			}
+			unique = append(unique, finding)
+		}
+		v.Findings = unique
+		for _, prior := range r.HostHistory {
+			if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(v.Findings, func(f Finding) bool {
+				return f.ID == prior.ID || f.File == prior.File && f.Start <= prior.End && prior.Start <= f.End
+			}) {
+				continue
+			}
+			finding := prior.Finding
+			finding.Head = r.Candidate
+			v.Findings = append(v.Findings, finding)
+		}
+		if len(v.Findings) > 0 {
+			v.Verdict, v.Status = "findings", "outstanding-findings"
 		}
 	}
 	return v

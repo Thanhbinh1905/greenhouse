@@ -387,6 +387,9 @@ func pullRequestBody(p *Pipeline, head string) string {
 	writePartialReview(&body, p, head)
 	findings := map[string]Finding{}
 	for _, review := range p.Reviews {
+		for _, prior := range review.PriorFindings {
+			findings[prior.ID] = prior.Finding
+		}
 		if review.Result != nil && review.Unverifiable == "" {
 			for _, finding := range review.Result.Findings {
 				findings[finding.ID] = finding
@@ -396,31 +399,55 @@ func pullRequestBody(p *Pipeline, head string) string {
 	if p.PullNotice != "" {
 		fmt.Fprintf(&body, "\n## Earlier pull request\n\nAn earlier pull request was left untouched: %s.\n", p.PullNotice)
 	}
-	if len(findings) == 0 {
-		body.WriteString("- No findings reported.\n")
-	} else {
-		ids := make([]string, 0, len(findings))
-		for id := range findings {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			finding := findings[id]
-			fmt.Fprintf(&body, "- %s %s: %s\n", finding.Priority, finding.ID, finding.Explanation)
-		}
-	}
+	resolutions := map[string]Resolution{}
 	for _, resolution := range p.Resolutions {
-		fmt.Fprintf(&body, "- Finding %s: %s\n", resolution.Finding, resolution.Kind)
+		if resolution.Reopened == "" {
+			resolutions[resolution.Finding] = resolution
+		}
 	}
-	for _, repair := range p.Repairs {
-		if len(repair.Selected) == 0 {
-			continue
+	resolvedKinds := ResolvedKinds(&Run{Pipeline: p})
+	open, resolved := make([]string, 0, len(findings)), make([]string, 0, len(findings))
+	for id := range findings {
+		if _, ok := resolvedKinds[id]; ok {
+			resolved = append(resolved, id)
+		} else {
+			open = append(open, id)
 		}
-		ids := make([]string, 0, len(repair.Selected))
-		for _, finding := range repair.Selected {
-			ids = append(ids, finding.ID)
+	}
+	sort.Strings(open)
+	sort.Strings(resolved)
+	body.WriteString("\n## Open findings\n")
+	if len(open) == 0 {
+		body.WriteString("- No findings reported.\n")
+	}
+	for _, id := range open {
+		finding := findings[id]
+		fmt.Fprintf(&body, "- %s %s: %s", finding.Priority, finding.ID, finding.Explanation)
+		if resolution, ok := resolutions[id]; ok {
+			body.WriteString(" (" + resolution.Kind)
+			if resolution.Candidate != "" {
+				fmt.Fprintf(&body, " at %s", resolution.Candidate)
+			}
+			if resolution.Reason != "" {
+				fmt.Fprintf(&body, ": %s", resolution.Reason)
+			}
+			body.WriteByte(')')
 		}
-		fmt.Fprintf(&body, "- Resolved by repair: %s\n", strings.Join(ids, ", "))
+		body.WriteByte('\n')
+	}
+	if len(resolved) > 0 {
+		body.WriteString("\n## Resolved findings\n")
+	}
+	for _, id := range resolved {
+		resolution := resolutions[id]
+		description := resolvedKinds[id]
+		if resolution.Candidate != "" {
+			description += " at " + resolution.Candidate
+		}
+		if resolution.File != "" {
+			description += fmt.Sprintf(" (%s:%d-%d)", resolution.File, resolution.Start, resolution.End)
+		}
+		fmt.Fprintf(&body, "- %s: %s\n", id, description)
 	}
 	body.WriteString("\n## Checks\n")
 	for _, stage := range p.Stages {
@@ -1292,7 +1319,7 @@ func completeStep(r *Run, o stepOutcome) error {
 				st.Reason += fmt.Sprintf("; %d nonblocking findings remain visible", len(informational))
 			}
 			if len(blocking) > 0 {
-				st.Status, st.Reason = "needs-decision", fmt.Sprintf("outstanding blocking findings: %d; omission from a review resolves a finding only after a committed repair addressed it", len(blocking))
+				st.Status, st.Reason = "needs-decision", fmt.Sprintf("outstanding blocking findings: %d; each needs a confirmed resolution with code evidence", len(blocking))
 			}
 		default:
 			if o.Status == "partial-review" && o.Result != nil && len(o.Result.Findings) > 0 {

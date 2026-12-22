@@ -95,6 +95,43 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	return merged
 }
 
+func requirePriorConsensus(merged *reviewOutcome, passes []reviewOutcome, prior []PriorFinding) {
+	if merged.Result == nil {
+		return
+	}
+	for _, finding := range prior {
+		answers := make(map[string]ResolutionCheck, len(passes))
+		missing := false
+		for _, pass := range passes {
+			if pass.Result == nil {
+				missing = true
+				continue
+			}
+			found := false
+			for _, check := range pass.Result.Resolutions {
+				if check.Finding == finding.ID {
+					answers[check.Check+"/"+check.Kind] = check
+					found = true
+				}
+			}
+			missing = missing || !found
+		}
+		if missing || len(answers) > 1 {
+			reason := "review passes disagreed about the resolution"
+			if missing {
+				reason = "not answered by the reviewer"
+			}
+			check := ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: reason}
+			index := slices.IndexFunc(merged.Result.Resolutions, func(existing ResolutionCheck) bool { return existing.Finding == finding.ID })
+			if index < 0 {
+				merged.Result.Resolutions = append(merged.Result.Resolutions, check)
+			} else {
+				merged.Result.Resolutions[index] = check
+			}
+		}
+	}
+}
+
 func addMergedFinding(findings []Finding, finding Finding) []Finding {
 	kept := findings[:0:0]
 	for _, prior := range findings {
@@ -135,6 +172,8 @@ func mergeVerdictRecords(into, from *Verdict) {
 			into.Resolutions = append(into.Resolutions, check)
 		case check.Check == "rejected" && into.Resolutions[i].Check != "rejected":
 			into.Resolutions[i] = check
+		case check.Check != into.Resolutions[i].Check || check.Kind != into.Resolutions[i].Kind:
+			into.Resolutions[i] = ResolutionCheck{Finding: check.Finding, Check: "rejected", Reason: "review passes disagreed about the prior finding"}
 		}
 	}
 }

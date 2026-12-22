@@ -82,6 +82,7 @@ type Run struct {
 	Reviewer          *ReviewerConfig     `json:"reviewer,omitempty"`
 	SelectedDiff      string              `json:"selected_diff,omitempty"`
 	Findings          []Finding           `json:"findings,omitempty"`
+	Resolutions       []Resolution        `json:"resolutions,omitempty"`
 	Review            *Execution          `json:"review,omitempty"`
 	PriorShards       *ShardReview        `json:"prior_shards,omitempty"`
 	RuleSnapshots     []RuleSnapshot      `json:"rule_snapshots,omitempty"`
@@ -1283,7 +1284,7 @@ func handleRequest(s *Store, q Request) Response {
 	} else {
 		var findings []Finding
 		if !crossHostNew && (r.Review == nil || r.Review.Unverifiable == "") {
-			findings = append(findings, r.Findings...)
+			findings = carriedFindings(r)
 		}
 		next := &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: findings, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "new", Actor: "client", Reason: "replaces " + prior}}}
 		setRunStage(next, "intent")
@@ -2204,6 +2205,32 @@ func finishReview(r *Run, done reviewOutcome) {
 	if done.Result != nil {
 		if r.Host != nil && (status == "clean-review" || status == "outstanding-findings") {
 			r.HostFindings = append([]Finding{}, done.Result.Findings...)
+			checks := map[string]ResolutionCheck{}
+			for _, check := range done.Result.Resolutions {
+				checks[check.Finding] = check
+			}
+			responses := map[string]string{}
+			for _, response := range r.Review.Responses {
+				responses[response.Finding] = response.Response
+			}
+			for _, prior := range r.Review.PriorFindings {
+				if i := slices.IndexFunc(r.HostHistory, func(item PriorFinding) bool { return item.ID == prior.ID }); i >= 0 {
+					check, answered := checks[prior.ID]
+					if reported := slices.ContainsFunc(done.Result.Findings, func(f Finding) bool { return f.ID == prior.ID }); reported {
+						r.HostHistory[i].State = "open"
+					} else if !answered {
+						r.HostHistory[i].State = "not-answered"
+					} else if check.Check == "confirmed" && (check.Kind == "not-a-problem" || responses[prior.ID] == "disputed") {
+						r.HostHistory[i].State = "not-a-problem"
+					} else if check.Check == "confirmed" && responses[prior.ID] == "deferred" {
+						r.HostHistory[i].State = "deferred"
+					} else if check.Check == "confirmed" {
+						r.HostHistory[i].State = "fixed"
+					} else {
+						r.HostHistory[i].State = "open"
+					}
+				}
+			}
 			for _, finding := range done.Result.Findings {
 				if i := slices.IndexFunc(r.HostHistory, func(prior PriorFinding) bool { return prior.ID == finding.ID }); i >= 0 {
 					r.HostHistory[i].State = "open"
@@ -2232,8 +2259,14 @@ func finishReview(r *Run, done reviewOutcome) {
 			}
 		}
 		dismissFindings(r, done.Result.Dismissed)
-		if status == "clean-review" && len(r.Findings) > 0 {
-			r.Status = "outstanding-findings"
+		if r.Pipeline == nil && r.Host == nil {
+			recordStandaloneReview(r, r.Review)
+		}
+		if status == "clean-review" {
+			actionable, informational := Outstanding(r)
+			if len(actionable)+len(informational) > 0 {
+				r.Status = "outstanding-findings"
+			}
 		}
 	}
 	r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -2245,21 +2278,29 @@ func repairHeld(x *Repair) bool {
 }
 
 func reviewArgsMatch(x *Execution) bool {
-	expected, err := agentArgs(x.Config, "reviewer", verdictSchema(x.Full, len(x.Responses) > 0), reviewerPrompt)
-	if err != nil {
-		return false
+	buildArgs := func(resolutions bool) ([]string, error) {
+		schema := verdictSchema(x.Full, resolutions)
+		if x.Config.Native {
+			return agentArgs(x.Config, "reviewer", schema, reviewerPrompt)
+		}
+		return legacyAgentArgs(x.Config, "reviewer", schema, reviewerPrompt), nil
 	}
-	if !x.Config.Native {
-		expected = legacyAgentArgs(x.Config, "reviewer", verdictSchema(x.Full, len(x.Responses) > 0), reviewerPrompt)
+	for _, resolutions := range []bool{len(x.PriorFindings) > 0 || len(x.Responses) > 0, len(x.Responses) > 0} {
+		expected, err := buildArgs(resolutions)
+		if err != nil {
+			return false
+		}
+		if Digest(x.Args) == Digest(expected) {
+			return true
+		}
+		if x.ReviewBudget == "" {
+			for i := range expected {
+				expected[i] = strings.ReplaceAll(expected[i], reviewerPrompt, preBudgetReviewerPrompt)
+			}
+			if Digest(x.Args) == Digest(expected) {
+				return true
+			}
+		}
 	}
-	if Digest(x.Args) == Digest(expected) {
-		return true
-	}
-	if x.ReviewBudget != "" {
-		return false
-	}
-	for i := range expected {
-		expected[i] = strings.ReplaceAll(expected[i], reviewerPrompt, preBudgetReviewerPrompt)
-	}
-	return Digest(x.Args) == Digest(expected)
+	return false
 }
