@@ -463,6 +463,7 @@ func prepareRun(s *Store, r *Run, intent, requested string) error {
 		}
 		r.Pipeline = newPipeline(plan, digests, source)
 		r.Pipeline.Intent = intent
+		r.Pipeline.PullReuse = earlierPullRequest(s, r, plan)
 		inherit(r)
 	}
 	r.Reviewer = &cfg

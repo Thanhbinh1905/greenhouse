@@ -94,20 +94,20 @@ func TestDeliveryPipelinePushesCreatesPRAndWaitsForExactChecks(t *testing.T) {
 		}
 	}()
 
-	push, head, _ := runDeliveryStage(context.Background(), p, "push", id.Head)
+	push, head, _ := runDeliveryStage(context.Background(), &p, "push", id.Head)
 	if push.Status != "passed" || head != id.Head || strings.Contains(strings.Join(commandNames(push.Commands), " "), "push") == false {
 		t.Fatalf("push did not pass: %+v", push)
 	}
-	push, _, _ = runDeliveryStage(context.Background(), p, "push", id.Head)
+	push, _, _ = runDeliveryStage(context.Background(), &p, "push", id.Head)
 	if push.Status != "passed" || !strings.Contains(push.Reason, "reconciled") {
 		t.Fatalf("repeat push was not reconciled: %+v", push)
 	}
-	pr, _, url := runDeliveryStage(context.Background(), p, "pr", id.Head)
+	pr, _, url := runDeliveryStage(context.Background(), &p, "pr", id.Head)
 	if pr.Status != "passed" || url != "https://example.invalid/acme/garden/pull/8" || prCreated != 1 {
 		t.Fatalf("PR stage failed: %+v creates=%d", pr, prCreated)
 	}
 	p.stage("pr").Number, p.stage("pr").Head = 8, id.Head
-	ci, _, _ := runDeliveryStage(context.Background(), p, "ci", id.Head)
+	ci, _, _ := runDeliveryStage(context.Background(), &p, "ci", id.Head)
 	if ci.Status != "passed" {
 		t.Fatalf("CI stage failed: %+v", ci)
 	}

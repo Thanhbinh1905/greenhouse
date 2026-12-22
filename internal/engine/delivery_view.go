@@ -36,6 +36,9 @@ func deliveryView(r *Run, source repository.Identity, sourceErr error) *Delivery
 	if pr != nil {
 		v.PRNumber, v.PRURL = pr.Number, pr.URL
 	}
+	if p.SupersededBy != "" {
+		return v
+	}
 	if ci != nil && len(ci.Checks) > 0 {
 		v.Checks = ci.Checks
 	} else {
