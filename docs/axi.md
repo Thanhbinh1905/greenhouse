@@ -39,7 +39,16 @@ New runs include `run.started_at` and `run.stage_started_at`, using RFC 3339 tim
 
 ## Response limit
 
-A request waits up to 2 minutes for the daemon's answer, plus its `wait_ms`. After that, or if the daemon closes the connection first, the error says that the result is unknown: the daemon may still complete the request. Run `greenhouse axi inspect` before sending anything else.
+A request waits up to 2 minutes for the daemon's answer, plus its `wait_ms`.
+During a storage commit, `inspect` and `transcript` answer from the last
+committed snapshot. Other reads wait for the commit to finish. Writes queue
+unless the queue is full. A full-queue refusal tells you to retry the same
+request and `action_id`.
+
+The daemon reads each request within five seconds. If that limit expires, the
+error names `greenhouse axi inspect` as the next command. If the daemon closes
+the connection before answering, the error says the result is unknown. Run
+`greenhouse axi inspect` before sending anything else.
 
 ## Mutations
 

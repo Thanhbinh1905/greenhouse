@@ -1867,7 +1867,7 @@ func Daemon(h string) (retErr error) {
 			}
 			c = conn
 		}
-		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		if err := c.SetReadDeadline(time.Now().Add(requestReadTimeout)); err != nil {
 			_ = c.Close() // A connection with no read timeout cannot be serviced safely.
 			continue
 		}
@@ -1875,6 +1875,9 @@ func Daemon(h string) (retErr error) {
 		dec := json.NewDecoder(io.LimitReader(c, 65536))
 		dec.DisallowUnknownFields()
 		e = dec.Decode(&q)
+		if queued, ok := c.(*queuedConnection); ok && q.Op == "watch" {
+			q.WaitMS = max(0, q.WaitMS-int(time.Since(queued.arrived).Milliseconds()))
+		}
 		var v Response
 		committed := events.seq
 		if e == nil && q.Op == "stop" {
@@ -1902,7 +1905,7 @@ func Daemon(h string) (retErr error) {
 				continue
 			}
 		} else if e != nil {
-			v = Response{Version: 1, Outcome: "refused", Error: "invalid request: " + e.Error()}
+			v = Response{Version: 1, Outcome: "refused", Error: requestReadError(e)}
 		} else if q.Op == "inspect" || q.Op == "transcript" || q.Op == "models" {
 			v = handle(s, q)
 		} else {

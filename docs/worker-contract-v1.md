@@ -78,12 +78,15 @@ Every response contains the authoritative snapshot. Save its `stream` and
 `resync` means the daemon restarted or the bounded event history no longer
 contains the cursor. Accept that snapshot and resume with its cursor.
 A fresh `watch --wait 1m` obtains a cursor and waits once. An explicit cursor
-allows scripts to retain events between invocations. The CLI retries a watch
-refused during a storage commit within the remaining wait budget. Raw hosts
-retry that read refusal with the same cursor.
+allows scripts to retain events between invocations. During a storage commit,
+the daemon queues `watch` and subtracts the time spent waiting from `wait_ms`.
+Raw hosts send each watch request once and keep the same cursor for the next
+long-poll.
 
 `watch` and log follow accept `wait_ms` from 0 through 60000. Repeat long-polls
-with the returned cursor; an elapsed wait needs no delay or busy polling.
+with the returned cursor; an elapsed wait needs no delay or busy polling. The
+daemon waits up to five seconds for a complete request. If that limit expires,
+the response names `greenhouse axi inspect` as the next command.
 `--run` or `--run_id` selects a historical run in the same repository.
 
 Events have `sequence`, `run_id`, `stage`, `status`, and `token`.
