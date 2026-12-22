@@ -161,6 +161,27 @@ func TestWorkerDeliveryContract(t *testing.T) {
 	if !ok || delivery["current"] != true || delivery["pushed_head"] != head || delivery["pr_number"] != float64(12) {
 		t.Fatalf("delivery evidence missing: %v", state)
 	}
+	handed := mutate(t, bin, repo, home, state, "handback", "handback", nil)
+	if handed["outcome"] != "ok" {
+		t.Fatalf("handback failed: %v", handed)
+	}
+	state = workerCommand(t, bin, repo, home, "inspect")
+	if state["delivery"].(map[string]any)["current"] != true || len(state["blocked"].([]any)) != 0 {
+		t.Fatalf("clean handback must remain current and unblocked: %v", state)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "uncommitted"), []byte("local change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if workerCommand(t, bin, repo, home, "inspect")["delivery"].(map[string]any)["current"] != false {
+		t.Fatal("uncommitted source changes must invalidate delivery evidence")
+	}
+	if err := os.Remove(filepath.Join(repo, "uncommitted")); err != nil {
+		t.Fatal(err)
+	}
+	state = workerCommand(t, bin, repo, home, "inspect")
+	if state["delivery"].(map[string]any)["current"] != true {
+		t.Fatal("clean handed-back source must restore current delivery evidence")
+	}
 	checks := delivery["checks"].([]any)
 	if len(checks) != 1 || checks[0].(map[string]any)["conclusion"] != "success" {
 		t.Fatalf("required checks missing: %v", delivery)
@@ -243,9 +264,25 @@ func TestWorkerDeliveryContract(t *testing.T) {
 	if workerCommand(t, bin, repo, home, "inspect")["delivery"].(map[string]any)["current"] != true {
 		t.Fatal("complete PR identity must remain current after restart")
 	}
-	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "advance source")
+	sourceBranch := run.Submitted.Branch
+	git(t, repo, "checkout", "-q", "-b", "changed-source-branch")
 	if workerCommand(t, bin, repo, home, "inspect")["delivery"].(map[string]any)["current"] != false {
+		t.Fatal("source branch movement must invalidate delivery evidence")
+	}
+	git(t, repo, "checkout", "-q", strings.TrimPrefix(sourceBranch, "refs/heads/"))
+	if workerCommand(t, bin, repo, home, "inspect")["delivery"].(map[string]any)["current"] != true {
+		t.Fatal("returning to the handed-back source branch must restore current delivery evidence")
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "advance source")
+	moved := workerCommand(t, bin, repo, home, "inspect")
+	if moved["delivery"].(map[string]any)["current"] != false {
 		t.Fatal("source movement must invalidate delivery evidence")
+	}
+	if !strings.Contains(fmt.Sprint(moved["actions"]), "new") {
+		t.Fatalf("new run must remain available after handback and later source movement: %v", moved["actions"])
+	}
+	if next := mutate(t, bin, repo, home, moved, "new", "new-after-handback", nil); next["outcome"] != "ok" {
+		t.Fatalf("new run after handback failed: %v", next)
 	}
 }
 
