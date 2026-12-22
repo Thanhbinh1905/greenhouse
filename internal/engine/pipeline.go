@@ -319,9 +319,45 @@ func conventionalPullTitle(intent string) string {
 	return "feat: " + intent
 }
 
+func summarizeLines(lines []string) string {
+	const shown = 5
+	if len(lines) <= shown {
+		return strings.Join(lines, "; ")
+	}
+	return fmt.Sprintf("%s; and %d more", strings.Join(lines[:shown], "; "), len(lines)-shown)
+}
+
+func writePartialReview(body *strings.Builder, p *Pipeline, head string) {
+	// GitHub refuses a PR body over 65,536 characters.
+	const maxListBytes = 32 * 1024
+	var lines []string
+	for _, review := range p.Reviews {
+		if review.Result != nil && review.Unverifiable == "" && review.Rules.Candidate == head {
+			lines = NotReviewedLines(review.Result.Uncovered)
+		}
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(body, "**Partial review.** Changed files not reviewed: %d\n\n```text\n", len(lines))
+	listed, size := 0, 0
+	for _, line := range lines {
+		if size += len(line) + 1; size > maxListBytes {
+			break
+		}
+		body.WriteString(strings.ReplaceAll(line, "```", "'''") + "\n")
+		listed++
+	}
+	body.WriteString("```\n\n")
+	if listed < len(lines) {
+		fmt.Fprintf(body, "%d more are listed in the Greenhouse run.\n\n", len(lines)-listed)
+	}
+}
+
 func pullRequestBody(p *Pipeline, head string) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", p.Intent)
+	writePartialReview(&body, p, head)
 	findings := map[string]Finding{}
 	for _, review := range p.Reviews {
 		if review.Result != nil && review.Unverifiable == "" {
@@ -366,7 +402,7 @@ func pullRequestBody(p *Pipeline, head string) string {
 			body.WriteByte('\n')
 		}
 	}
-	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n\nFixes issue 168\n", head)
+	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n", head)
 	return body.String()
 }
 
@@ -763,6 +799,9 @@ func advancePipeline(s *Store, r *Run) *Step {
 			p.Outcome = "repaired-pass"
 		}
 	}
+	if x := r.Review; x != nil && x.Result != nil && len(x.Result.Uncovered) > 0 {
+		p.Outcome = "partial-review"
+	}
 	if p.stage("review").Status == "accepted-risk" {
 		p.Outcome = "accepted-risk"
 	}
@@ -1020,6 +1059,7 @@ func completeStep(r *Run, o stepOutcome) error {
 				return nil
 			}
 			if len(remaining) > 0 {
+				nameRoundLimit(x, settings.Limit)
 				for i := range o.Result.Uncovered {
 					if o.Result.Uncovered[i].Reason == "not covered by reviewer within budget" {
 						o.Result.Uncovered[i].Reason = "review_budget"
@@ -1050,7 +1090,18 @@ func completeStep(r *Run, o stepOutcome) error {
 			}
 			p.addReview(x)
 		}
-		switch o.Status {
+		var skipped, gaps []string
+		if o.Result != nil {
+			skipped = NotReviewedLines(o.Result.Uncovered)
+			if !onlySkips(o.Result.Uncovered) {
+				gaps = skipped
+			}
+		}
+		outcome := o.Status
+		if outcome == "partial-review" && len(skipped) > 0 && len(gaps) == 0 {
+			outcome = "clean-review"
+		}
+		switch outcome {
 		case "clean-review", "outstanding-findings":
 			recordReview(r, x)
 			actionable, informational := Outstanding(r)
@@ -1064,6 +1115,15 @@ func completeStep(r *Run, o stepOutcome) error {
 			if len(o.Result.Findings) > 0 && len(blocking) == 0 {
 				st.Reason = "independent review reported only nonblocking findings"
 			}
+			if len(skipped) > 0 {
+				if len(o.Result.Findings) == 0 {
+					st.Reason = "independent review found no defects in the files it read"
+				}
+				st.Reason = "partial review: " + st.Reason + "; " + summarizeLines(skipped)
+			}
+			if len(gaps) > 0 {
+				st.Status = "failed"
+			}
 			if len(informational) > 0 {
 				st.Reason += fmt.Sprintf("; %d nonblocking findings remain visible", len(informational))
 			}
@@ -1075,6 +1135,9 @@ func completeStep(r *Run, o stepOutcome) error {
 				recordReview(r, x)
 			}
 			st.Status, st.Reason = "failed", "review "+o.Status+"; no automatic retry"
+			if len(gaps) > 0 {
+				st.Reason += "; " + summarizeLines(gaps)
+			}
 		}
 	case "repair", "conflict":
 		x := &p.Repairs[len(p.Repairs)-1]
@@ -1784,9 +1847,10 @@ func reconcileHandbacks(s *Store) {
 }
 
 var outcomeLabels = map[string]string{
-	"clean-pass":    "CLEAN PASS",
-	"repaired-pass": "REPAIRED PASS (rereviewed after repair)",
-	"accepted-risk": "ACCEPTED RISK (review risk accepted, not a clean pass)",
+	"clean-pass":     "CLEAN PASS",
+	"repaired-pass":  "REPAIRED PASS (rereviewed after repair)",
+	"partial-review": "PARTIAL REVIEW (some changed files were not reviewed)",
+	"accepted-risk":  "ACCEPTED RISK (review risk accepted, not a clean pass)",
 }
 
 func Short(id string) string {

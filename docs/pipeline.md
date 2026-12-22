@@ -167,9 +167,20 @@ A ready run also shows its outcome. AXI returns the matching key in `run.pipelin
 | --- | --- |
 | `clean-pass` | `CLEAN PASS` |
 | `repaired-pass` | `REPAIRED PASS (rereviewed after repair)` |
+| `partial-review` | `PARTIAL REVIEW (some changed files were not reviewed)` |
 | `accepted-risk` | `ACCEPTED RISK (review risk accepted, not a clean pass)` |
 
 The outcome is `accepted-risk` when the review stage was accepted with `accept-head`, or when a deferred finding resolution stands.
+
+### Skipped files
+
+The review stage passes when its only gaps are [skipped files](embedding.md#skipped-files): `binary`, `binary deleted` or `vendored`. The outcome is then `partial-review`. The stage reason and the PR body name the files:
+
+```text
+not reviewed: docs/assets/access.png (binary)
+```
+
+Any other unreviewed file fails the stage, unless blocking findings open a decision first.
 
 ## Modes and decisions
 
