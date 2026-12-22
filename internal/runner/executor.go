@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // An executor is one child process started through the `_run-child` runner.
@@ -40,6 +42,7 @@ const (
 	StderrLimit           = 65536
 	DefaultTimeout        = 45 * time.Minute
 	exitDetachedOutput    = 253
+	detachedOutputGrace   = 250 * time.Millisecond
 	executorTimeoutSignal = syscall.SIGUSR1
 )
 
@@ -159,7 +162,6 @@ func runChild(args []string) (result int) {
 	child.Stdin = bytes.NewReader(input)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	child.WaitDelay = 250 * time.Millisecond
 	var out, errOut *capturedOutput
 	if record != "-" {
 		lease, err := os.OpenFile(record+".lease", os.O_CREATE|os.O_RDWR, 0600)
@@ -202,21 +204,40 @@ func runChild(args []string) (result int) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		for errors.Is(unix.Waitid(unix.P_PID, child.Process.Pid, nil, unix.WEXITED|unix.WNOWAIT, nil), unix.EINTR) {
+		}
+	}()
 	deadline := time.NewTimer(time.Until(time.Unix(deadlineUnix, 0)))
 	defer deadline.Stop()
 	var childErr error
 	stopped := false
 	stoppedAt := time.Time{}
 	stopReason := ""
-	select {
-	case childErr = <-done:
-	case sig := <-signals:
-		stopped, stoppedAt, stopReason = true, time.Now(), "cancelled"
-		if sig == executorTimeoutSignal {
-			stopReason = "timeout"
+	outputHeld := false
+	var outputGrace <-chan time.Time
+	for waiting := true; waiting; {
+		select {
+		case childErr = <-done:
+			waiting = false
+		case <-exited:
+			exited, outputGrace = nil, time.After(detachedOutputGrace)
+		case <-outputGrace:
+			// When no descendant holds the output, it is only slow to store: keep waiting.
+			outputHeld = killDescendants() || outputHeld
+			outputGrace = time.After(50 * time.Millisecond)
+		case sig := <-signals:
+			stopped, stoppedAt, stopReason = true, time.Now(), "cancelled"
+			if sig == executorTimeoutSignal {
+				stopReason = "timeout"
+			}
+			waiting = false
+		case <-deadline.C:
+			stopped, stoppedAt, stopReason = true, time.Now(), "timeout"
+			waiting = false
 		}
-	case <-deadline.C:
-		stopped, stoppedAt, stopReason = true, time.Now(), "timeout"
 	}
 	killErr := error(nil)
 	freezeComplete := true
@@ -252,7 +273,7 @@ func runChild(args []string) (result int) {
 	signalName := ""
 	var exitErr *exec.ExitError
 	switch {
-	case errors.Is(childErr, exec.ErrWaitDelay):
+	case childErr == nil && outputHeld:
 		code = exitDetachedOutput
 	case errors.As(childErr, &exitErr):
 		code = exitErr.ExitCode()
