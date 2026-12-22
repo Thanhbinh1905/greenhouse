@@ -418,7 +418,7 @@ func pullRequestBody(p *Pipeline, head string) string {
 	sort.Strings(resolved)
 	body.WriteString("\n## Open findings\n")
 	if len(open) == 0 {
-		body.WriteString("- No findings reported.\n")
+		body.WriteString("- No open findings.\n")
 	}
 	for _, id := range open {
 		finding := findings[id]

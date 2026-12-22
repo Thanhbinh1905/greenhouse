@@ -11,6 +11,35 @@ import (
 	"testing"
 )
 
+func TestPriorFindingsAreAssignedToOneReviewPart(t *testing.T) {
+	prior := []PriorFinding{
+		{Finding: Finding{ID: "changed-file", File: "b.go"}},
+		{Finding: Finding{ID: "removed-file", File: "gone.go"}},
+	}
+	parts := []reviewPartSelection{{Paths: []string{"a.go"}}, {Paths: []string{"b.go"}}}
+	assigned := assignPriorFindingsToParts(prior, parts)
+	if len(assigned[0]) != 1 || assigned[0][0].ID != "removed-file" || len(assigned[1]) != 1 || assigned[1][0].ID != "changed-file" {
+		t.Fatalf("prior findings were not assigned exactly once: %+v", assigned)
+	}
+	partsResult := []reviewOutcome{
+		{Status: "clean-review", Result: &Verdict{Coverage: []string{"a.go"}, Findings: []Finding{}}},
+		{Status: "clean-review", Result: &Verdict{Coverage: []string{"b.go"}, Findings: []Finding{}, Resolutions: []ResolutionCheck{{Finding: assigned[1][0].ID, Check: "confirmed", Kind: "fixed", Reason: "fixed"}}}},
+	}
+	merged := aggregateReviewParts(partsResult, []string{"a.go", "b.go"})
+	if len(merged.Result.Resolutions) != 1 || merged.Result.Resolutions[0].Finding != "changed-file" || merged.Result.Resolutions[0].Check != "confirmed" {
+		t.Fatalf("split part answer was not retained: %+v", merged.Result.Resolutions)
+	}
+}
+
+func TestReportedSevereFindingRejectsResolutionFromAnotherPart(t *testing.T) {
+	prior := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "shared.go", Start: 4, End: 4}}
+	verdict := &Verdict{Findings: []Finding{{ID: "new-p0", Priority: "P0", File: "shared.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "other.go", Start: 8, End: 8}}}
+	rejectReportedResolutions(verdict, []PriorFinding{prior})
+	if verdict.Resolutions[0].Check != "rejected" {
+		t.Fatalf("a severe finding in another part did not reopen the prior: %+v", verdict.Resolutions)
+	}
+}
+
 func TestUncoveredPartOverridesCoverageFromAnotherPart(t *testing.T) {
 	covered := reviewOutcome{Status: "clean-review", Result: &Verdict{Coverage: []string{"big.go"}, Findings: []Finding{}}}
 	uncovered := reviewOutcome{Status: "partial-review", Result: &Verdict{Coverage: []string{}, Uncovered: []UncoveredPath{{Path: "big.go", Reason: "prompt_budget"}}, Findings: []Finding{}}}

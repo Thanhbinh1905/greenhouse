@@ -1198,6 +1198,14 @@ func TestPullRequestBodySeparatesOpenAndResolvedFindings(t *testing.T) {
 	}
 }
 
+func TestPullRequestBodySaysNoOpenFindingsWhenAllAreResolved(t *testing.T) {
+	p := &Pipeline{Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: Finding{ID: "fixed", Priority: "P1"}}}}}, Resolutions: []Resolution{{Finding: "fixed", Kind: "fixed", Candidate: "abc123"}}}
+	body := pullRequestBody(p, "head")
+	if !strings.Contains(body, "## Open findings\n- No open findings.") || strings.Contains(body, "No findings reported.") {
+		t.Fatalf("PR body misstates resolved findings:\n%s", body)
+	}
+}
+
 func TestRetainedFindingsBlockCleanFullReview(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := pipelineFixture(t, repairPlan)

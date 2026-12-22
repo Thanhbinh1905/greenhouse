@@ -30,6 +30,24 @@ type reviewPartSelection struct {
 	Hunks map[string][][2]int
 }
 
+func assignPriorFindingsToParts(prior []PriorFinding, parts []reviewPartSelection) [][]PriorFinding {
+	assigned := make([][]PriorFinding, len(parts))
+	if len(parts) == 0 {
+		return assigned
+	}
+	for _, finding := range prior {
+		part := 0
+		for i, selection := range parts {
+			if slices.Contains(selection.Paths, finding.File) {
+				part = i
+				break
+			}
+		}
+		assigned[part] = append(assigned[part], finding)
+	}
+	return assigned
+}
+
 func splitReviewPartSelection(selection reviewPartSelection) (reviewPartSelection, reviewPartSelection, bool) {
 	left := reviewPartSelection{Hunks: map[string][][2]int{}}
 	right := reviewPartSelection{Hunks: map[string][][2]int{}}

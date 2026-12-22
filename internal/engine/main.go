@@ -2225,7 +2225,7 @@ func finishReview(r *Run, done reviewOutcome) {
 			for _, prior := range r.Review.PriorFindings {
 				if i := slices.IndexFunc(r.HostHistory, func(item PriorFinding) bool { return item.ID == prior.ID }); i >= 0 {
 					check, answered := checks[prior.ID]
-					if reported := slices.ContainsFunc(done.Result.Findings, func(f Finding) bool { return f.ID == prior.ID }); reported {
+					if reported := findingReported(prior.Finding, done.Result.Findings); reported {
 						r.HostHistory[i].State = "open"
 					} else if !answered {
 						r.HostHistory[i].State = "not-answered"

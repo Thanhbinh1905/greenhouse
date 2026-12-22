@@ -324,6 +324,166 @@ func TestFixedResponseWithoutEditRefusesTheRepair(t *testing.T) {
 	}
 }
 
+func TestWeakerOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "finding")
+	priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "fix")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1, Head: priorHead}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base, PriorFindings: []PriorFinding{{Finding: prior}}}
+	for _, test := range []struct {
+		name, id, priority, want string
+	}{
+		{name: "weaker overlap", id: "new-p2", priority: "P2", want: "confirmed"},
+		{name: "stronger overlap", id: "new-p0", priority: "P0", want: "rejected"},
+		{name: "same finding", id: prior.ID, priority: "P3", want: "rejected"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			v := &Verdict{Findings: []Finding{{ID: test.id, Priority: test.priority, File: "sample.txt", Start: 1, End: 1}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed the behavior", File: "sample.txt", Start: 1, End: 1}}}
+			fields := map[string]json.RawMessage{"resolutions": json.RawMessage(`[{"finding":"prior","check":"confirmed","kind":"fixed","reason":"fixed the behavior","file":"sample.txt","start":1,"end":1}]`)}
+			if err := validateResolutions(fields, v, x); err != nil || len(v.Resolutions) != 1 || v.Resolutions[0].Check != test.want {
+				t.Fatalf("overlap resolution = %v %+v, want %s", err, v.Resolutions, test.want)
+			}
+		})
+	}
+}
+
+func TestFixedResolutionEvidenceIncludesRestoreDeletionAndDeletedFile(t *testing.T) {
+	for _, test := range []struct {
+		name, base, prior, candidate string
+		priorStart                   int
+		remove                       bool
+	}{
+		{name: "restore original", base: "original\n", prior: "broken\n", candidate: "original\n"},
+		{name: "delete line", base: "keep\nremove\nend\n", prior: "keep\nremove\nend\n", candidate: "keep\nend\n", priorStart: 2},
+		{name: "delete final line", base: "keep\nend\nremove\n", prior: "keep\nend\nremove\n", candidate: "keep\nend\n", priorStart: 3},
+		{name: "delete file", prior: "broken\n", remove: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, repo, _ := fixture(t)
+			initial := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			if test.base != "" {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.base), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "add", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+			}
+			base := initial
+			if test.base != "" {
+				base = strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			}
+			if test.prior != "" && test.prior != test.base {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.prior), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "add", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "finding")
+			}
+			priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			if test.remove {
+				git(t, repo, "rm", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "delete file")
+			} else if test.candidate != test.prior {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.candidate), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "fix")
+			}
+			submitted, err := repository.Resolve(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorStart := test.priorStart
+			if priorStart == 0 {
+				priorStart = 1
+			}
+			prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: priorStart, End: priorStart, Head: priorHead}
+			x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base}
+			if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "sample.txt", Start: priorStart, End: priorStart}) {
+				t.Fatal("a fix that restores or removes the prior code was rejected")
+			}
+		})
+	}
+}
+
+func TestDeletedFileEvidenceFallsBackToReviewBaseWhenFindingHeadIsUnavailable(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken behavior\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "rm", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "delete file")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1, Head: "unavailable-head"}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base}
+	if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "sample.txt", Start: 1, End: 1}) {
+		t.Fatal("deleted-file evidence did not fall back to the review base")
+	}
+}
+
+func TestInvalidResolutionItemsDoNotDiscardOtherAnswers(t *testing.T) {
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	x := &Execution{PriorFindings: []PriorFinding{{Finding: prior}}, Responses: []ResolutionResponse{{Finding: prior.ID, Response: "fixed"}}}
+	fields := map[string]json.RawMessage{"resolutions": json.RawMessage(`[{"finding":"prior","check":"rejected","reason":"still open"},{"finding":"unknown","check":"confirmed","kind":"fixed","reason":"x","file":"sample.txt","start":1,"end":1}]`)}
+	v := &Verdict{}
+	if err := validateResolutions(fields, v, x); err != nil || len(v.Resolutions) != 1 || v.Resolutions[0].Check != "rejected" || len(v.Diagnostics) != 1 {
+		t.Fatalf("bad item discarded a valid answer: err=%v resolutions=%+v diagnostics=%v", err, v.Resolutions, v.Diagnostics)
+	}
+	for _, raw := range []string{
+		`[{"finding":"prior","check":"confirmed","reason":"missing kind","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"confirmed","kind":"not-a-problem","reason":"mismatch","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"rejected","reason":"  "}]`,
+		`[{"finding":"prior","check":"rejected","reason":"first"},{"finding":"prior","check":"confirmed","kind":"fixed","reason":"second","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"rejected","reason":"first"},{"finding":"prior","check":"confirmed","reason":"missing kind","file":"sample.txt","start":1,"end":1}]`,
+	} {
+		v = &Verdict{}
+		if err := validateResolutions(map[string]json.RawMessage{"resolutions": json.RawMessage(raw)}, v, x); err != nil || len(v.Resolutions) != 0 || len(v.Diagnostics) == 0 {
+			t.Fatalf("invalid answer was not isolated: raw=%s err=%v resolutions=%+v diagnostics=%v", raw, err, v.Resolutions, v.Diagnostics)
+		}
+	}
+}
+
+func TestVerdictKeepsValidResolutionBesideMalformedItem(t *testing.T) {
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	x := &Execution{Rules: InputIdentity{Candidate: "candidate"}, Paths: []string{"sample.txt"}, PriorFindings: []PriorFinding{{Finding: prior}}, Config: ReviewerConfig{Model: "fixture/model"}}
+	answer := agentAnswer{Provider: "fixture", Model: "model", Text: `{"head":"candidate","verdict":"clean","coverage":["sample.txt"],"findings":[],"resolutions":[{"finding":"unknown","check":"rejected","reason":"still open","extra":true},{"finding":"prior","check":"rejected","reason":"still open"}]}`}
+	result, err := verdictFrom(answer, x)
+	if err != nil || result == nil || len(result.Resolutions) != 1 || result.Resolutions[0].Check != "rejected" || len(result.Diagnostics) != 1 {
+		t.Fatalf("malformed resolution invalidated the verdict: result=%+v err=%v", result, err)
+	}
+}
+
+func TestLegacyEmptyResolutionKindStillMeansFixed(t *testing.T) {
+	finding := Finding{ID: "old", Priority: "P1", Action: "Fix it"}
+	run := &Run{Findings: []Finding{finding}, Resolutions: []Resolution{{Finding: finding.ID}}}
+	if actionable, _ := Outstanding(run); len(actionable) != 0 || ResolvedKinds(run)[finding.ID] != "fixed" {
+		t.Fatalf("legacy resolution reopened: outstanding=%v kinds=%v", actionable, ResolvedKinds(run))
+	}
+}
+
 const respondFixed = `
 import json as _json, sys as _sys
 try:

@@ -300,7 +300,7 @@ func latestHostFindings(r *Run) []Finding {
 		findings = append(findings, r.HostFindings...)
 		for _, carried := range r.HostCarried {
 			if !carried.Kept || slices.ContainsFunc(findings, func(f Finding) bool {
-				return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+				return findingSuppresses(carried.Finding, f)
 			}) {
 				continue
 			}
@@ -309,7 +309,7 @@ func latestHostFindings(r *Run) []Finding {
 	}
 	for _, prior := range r.HostHistory {
 		if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(findings, func(f Finding) bool {
-			return f.ID == prior.ID || f.File == prior.File && f.Start <= prior.End && prior.Start <= f.End
+			return findingSuppresses(prior.Finding, f)
 		}) {
 			continue
 		}
@@ -373,7 +373,7 @@ func hostResult(r *Run, current bool) *HostResult {
 	settled := x.Result != nil && (x.Status == "clean-review" || x.Status == "outstanding-findings")
 	for _, carried := range r.HostCarried {
 		if settled || !carried.Kept || slices.ContainsFunc(v.Findings, func(f Finding) bool {
-			return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+			return f.ID == carried.Finding.ID
 		}) {
 			continue
 		}
@@ -384,9 +384,7 @@ func hostResult(r *Run, current bool) *HostResult {
 	if settled {
 		unique := make([]Finding, 0, len(v.Findings))
 		for _, finding := range v.Findings {
-			if slices.ContainsFunc(unique, func(prior Finding) bool {
-				return prior.ID == finding.ID || prior.File == finding.File && prior.Start <= finding.End && finding.Start <= prior.End
-			}) {
+			if slices.ContainsFunc(unique, func(prior Finding) bool { return prior.ID == finding.ID }) {
 				continue
 			}
 			unique = append(unique, finding)
@@ -394,7 +392,7 @@ func hostResult(r *Run, current bool) *HostResult {
 		v.Findings = unique
 		for _, prior := range r.HostHistory {
 			if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(v.Findings, func(f Finding) bool {
-				return f.ID == prior.ID || f.File == prior.File && f.Start <= prior.End && prior.Start <= f.End
+				return findingSuppresses(prior.Finding, f)
 			}) {
 				continue
 			}

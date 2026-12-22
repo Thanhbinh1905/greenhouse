@@ -125,11 +125,11 @@ func budgetOf(r *Run) *Budget {
 func Outstanding(r *Run) (actionable, informational []Finding) {
 	resolved := map[string]bool{}
 	for _, x := range r.Resolutions {
-		resolved[x.Finding] = x.Reopened == "" && (x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
+		resolved[x.Finding] = x.Reopened == "" && (x.Kind == "" || x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
 	}
 	if r.Pipeline != nil {
 		for _, x := range r.Pipeline.Resolutions {
-			resolved[x.Finding] = x.Reopened == "" && (x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
+			resolved[x.Finding] = x.Reopened == "" && (x.Kind == "" || x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
 		}
 	}
 	for _, f := range r.Findings {
@@ -257,7 +257,7 @@ func recordStandaloneReview(r *Run, x *Execution) {
 		if responder != nil {
 			repair = responder.ID
 		}
-		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, reported[prior.ID], repair))
+		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.Finding, x.Result.Findings), repair))
 	}
 }
 
@@ -310,7 +310,7 @@ func recordReview(r *Run, x *Execution) {
 		} else {
 			repair = repairForFinding(p, finding)
 		}
-		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, reported[finding.ID], repair))
+		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, findingReported(finding, x.Result.Findings), repair))
 	}
 }
 

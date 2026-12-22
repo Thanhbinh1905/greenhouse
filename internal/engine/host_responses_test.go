@@ -67,6 +67,20 @@ func TestHostReviewRefusalDoesNotRecordResponse(t *testing.T) {
 	}
 }
 
+func TestHostResultKeepsDifferentOverlappingFindings(t *testing.T) {
+	p2 := Finding{ID: "p2", Priority: "P2", File: "sample.txt", Start: 1, End: 1}
+	p0 := Finding{ID: "p0", Priority: "P0", File: "sample.txt", Start: 1, End: 1}
+	run := &Run{Host: &Host{Name: "test"}, HostFindings: []Finding{p2, p0}, HostHistory: []PriorFinding{{Finding: p2, State: "open"}, {Finding: p0, State: "open"}}, Review: &Execution{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Findings: []Finding{p2, p0}}}}
+	result := hostResult(run, true)
+	if len(result.Findings) != 2 || result.Findings[0].ID != p2.ID || result.Findings[1].ID != p0.ID {
+		t.Fatalf("host result collapsed distinct findings: %+v", result.Findings)
+	}
+	latest := latestHostFindings(&Run{HostFindings: []Finding{p2}, HostHistory: []PriorFinding{{Finding: p0, State: "open"}}})
+	if len(latest) != 2 || latest[1].ID != p0.ID {
+		t.Fatalf("higher-priority carried finding was hidden: %+v", latest)
+	}
+}
+
 func TestHostResponsesAcrossThreeRounds(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
