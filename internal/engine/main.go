@@ -792,6 +792,12 @@ func handleRequest(s *Store, q Request) Response {
 	}
 	slot := Digest([]string{id.Repository, id.Worktree})
 	r := s.Runs[s.Slots[slot]]
+	if q.Op == "new" && q.RunID != "" && r == nil {
+		candidate, err := historicalRun(s, q.RunID)
+		if err == nil && candidate != nil && candidate.Review != nil && candidate.Review.Unverifiable != "" && candidate.Submitted.Repository == id.Repository && candidate.Submitted.Worktree == id.Worktree {
+			r = candidate
+		}
+	}
 	if q.Op == "inspect" && q.RunID != "" {
 		other, err := historicalRun(s, q.RunID)
 		if err != nil {
@@ -909,7 +915,7 @@ func handleRequest(s *Store, q Request) Response {
 		s.Receipts[q.Action] = Receipt{d, frozen(v)}
 		return v
 	}
-	if r == nil || q.RunID != r.ID || q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r) {
+	if r == nil || q.RunID != r.ID || q.Op != "new" && (q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r)) {
 		return fail("stale run/input/gate/token", r)
 	}
 	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
