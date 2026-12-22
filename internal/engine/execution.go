@@ -1355,58 +1355,6 @@ func parseCoverageRange(entry string, expected map[string]bool) (string, int, in
 	return "", 0, 0, false
 }
 
-func requiredCoverageRanges(diff string) map[string][][2]int {
-	ranges := map[string][][2]int{}
-	path, old := "", ""
-	deleted := false
-	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "diff --git ") {
-			path, old, deleted = "", "", false
-			continue
-		}
-		if strings.HasPrefix(line, "--- ") {
-			old = diffPath(strings.TrimPrefix(line, "--- "))
-			continue
-		}
-		if strings.HasPrefix(line, "+++ ") {
-			path = diffPath(strings.TrimPrefix(line, "+++ "))
-			deleted = path == "/dev/null"
-			if deleted {
-				path = old
-			}
-			continue
-		}
-		match := hunkHeader.FindStringSubmatch(line)
-		if match == nil || path == "" {
-			continue
-		}
-		oldCount, _ := strconv.Atoi(match[2])
-		newStart, _ := strconv.Atoi(match[3])
-		newCount, _ := strconv.Atoi(match[4])
-		if match[2] == "" {
-			oldCount = 1
-		}
-		if match[4] == "" {
-			newCount = 1
-		}
-		if oldCount > 0 && newCount == 0 {
-			newCount = 1
-			if deleted {
-				newStart, _ = strconv.Atoi(match[1])
-				if match[2] != "" {
-					newCount = oldCount
-				}
-			} else {
-				newStart = max(1, newStart)
-			}
-		}
-		if newCount > 0 {
-			ranges[path] = append(ranges[path], [2]int{newStart, newStart + newCount - 1})
-		}
-	}
-	return ranges
-}
-
 func coverageContains(ranges [][2]int, span [2]int) bool {
 	slices.SortFunc(ranges, func(a, b [2]int) int {
 		if a[0] < b[0] {
@@ -1502,7 +1450,7 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 		rangeCoverage[path] = append(rangeCoverage[path], [2]int{start, end})
 	}
 	v.Coverage = v.Coverage[:0]
-	changed := requiredCoverageRanges(x.Diff)
+	changed := changedRanges(x.Diff)
 	for path := range expected {
 		if !covered[path] {
 			ranges := rangeCoverage[path]

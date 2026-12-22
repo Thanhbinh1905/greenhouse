@@ -73,6 +73,14 @@ func TestCoverageRangesMustCoverChangedHunks(t *testing.T) {
 		t.Fatalf("the adjacent line should cover a deleted hunk: verdict=%+v err=%v", got, err)
 	}
 
+	malformed := *x
+	malformed.Uncovered = nil
+	malformed.Diff = "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n++ b/other\n@@ -10 +10 @@\n-old\n+ten\n"
+	got, err = verdictFrom(verdictFor(&malformed, []string{"sample.txt:1-1"}), &malformed)
+	if err != nil || got.Verdict != "partial" || len(got.Uncovered) != 1 || got.Uncovered[0].Path != "sample.txt" {
+		t.Fatalf("coverage of only the first hunk should stay partial after an added line resembling a diff header: verdict=%+v err=%v", got, err)
+	}
+
 	colonPath := Execution{Paths: []string{"file:20"}, Diff: strings.ReplaceAll(x.Diff, "sample.txt", "file:20"), Rules: x.Rules}
 	plain, err := json.Marshal(map[string]any{"head": colonPath.Rules.Candidate, "verdict": "clean", "coverage": []string{"file:20"}, "findings": []any{}})
 	if err != nil {
