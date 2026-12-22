@@ -28,17 +28,25 @@ func rememberDiagnosticRetention(s *Store) {
 		if at.IsZero() {
 			continue
 		}
-		if record, ok := s.Retention[id]; ok && record.SettledAt == at.UTC().Format(time.RFC3339Nano) {
+		record, exists := s.Retention[id]
+		if exists && record.SettledAt == at.UTC().Format(time.RFC3339Nano) {
 			continue
 		}
-		var executions []string
-		for execution := range runExecutionIDs(run) {
-			if execution != "" {
-				executions = append(executions, execution)
-			}
+		if !exists && diagnosticsExpired(run, time.Now()) {
+			continue
 		}
-		s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: executions}
+		recordDiagnosticRetention(s, id, run, at)
 	}
+}
+
+func recordDiagnosticRetention(s *Store, id string, run *Run, at time.Time) {
+	var executions []string
+	for execution := range runExecutionIDs(run) {
+		if execution != "" {
+			executions = append(executions, execution)
+		}
+	}
+	s.Retention[id] = diagnosticRetentionRecord{SettledAt: at.UTC().Format(time.RFC3339Nano), Executions: executions}
 }
 
 func diagnosticsSettledAt(r *Run) time.Time {
@@ -72,9 +80,26 @@ func diagnosticsExpired(r *Run, now time.Time) bool {
 	return !settled.IsZero() && !now.Before(settled.Add(diagnosticRetention))
 }
 
-func cleanupDiagnostics(home string, s *Store, now time.Time) error {
+func diagnosticRetentionMatchesRun(r *Run, record diagnosticRetentionRecord) bool {
+	settled := diagnosticsSettledAt(r)
+	if settled.IsZero() || settled.UTC().Format(time.RFC3339Nano) != record.SettledAt {
+		return false
+	}
+	recorded := make(map[string]bool, len(record.Executions))
+	for _, id := range record.Executions {
+		recorded[id] = true
+	}
+	for id := range runExecutionIDs(r) {
+		if id != "" && !recorded[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
 	runs := make(map[string]*Run, len(s.Runs))
 	for id, run := range s.Runs {
@@ -87,7 +112,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		entries, err = os.ReadDir(historyDir)
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return err
+		return nil, err
 	}
 	for _, entry := range entries {
 		path := filepath.Join(home, "history", "runs", entry.Name())
@@ -107,6 +132,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		}
 	}
 	var errs []error
+	var finished []string
 	for id, record := range s.Retention {
 		if _, exists := runs[id]; exists {
 			continue
@@ -125,7 +151,7 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		pending := false
 		record, recorded := s.Retention[id]
 		if recorded {
-			if !diagnosticsExpired(run, now) {
+			if _, active := s.Runs[id]; active && !diagnosticRetentionMatchesRun(run, record) {
 				continue
 			}
 			settled, parseErr := time.Parse(time.RFC3339Nano, record.SettledAt)
@@ -203,10 +229,10 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 			}
 		}
 		if recorded && !pending && len(errs) == initialErrors {
-			delete(s.Retention, id)
+			finished = append(finished, id)
 		}
 	}
-	return errors.Join(errs...)
+	return finished, errors.Join(errs...)
 }
 
 func runExecutionIDs(r *Run) map[string]bool {

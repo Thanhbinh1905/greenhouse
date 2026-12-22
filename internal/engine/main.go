@@ -209,6 +209,28 @@ type Receipt struct {
 	Digest string   `json:"digest"`
 	Result Response `json:"result"`
 }
+type diagnosticsCleanupResult struct {
+	records  retentionIndex
+	finished []string
+}
+
+func applyDiagnosticsCleanup(s *Store, result diagnosticsCleanupResult) bool {
+	changed := false
+	for _, id := range result.finished {
+		started, ok := result.records[id]
+		current, exists := s.Retention[id]
+		if !ok || !exists || started.SettledAt != current.SettledAt || !slices.Equal(started.Executions, current.Executions) {
+			continue
+		}
+		if run := s.Runs[id]; run != nil && !diagnosticRetentionMatchesRun(run, current) {
+			continue
+		}
+		delete(s.Retention, id)
+		changed = true
+	}
+	return changed
+}
+
 type Store struct {
 	home           string
 	historyLimit   int
@@ -364,22 +386,6 @@ func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) er
 	for _, path := range garbage {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err
-		}
-	}
-	retention := make(retentionIndex, len(s.Retention))
-	for id, record := range s.Retention {
-		retention[id] = record
-	}
-	_ = cleanupDiagnostics(h, s, time.Now())
-	if len(s.Retention) != len(retention) {
-		cleaned, err := json.Marshal(s)
-		if err == nil {
-			if err = write(filepath.Join(h, "state.json"), cleaned); err == nil {
-				b = cleaned
-			}
-		}
-		if err != nil {
-			s.Retention = retention
 		}
 	}
 	return b, nil
@@ -1485,6 +1491,34 @@ func Daemon(h string) (retErr error) {
 			cancel()
 		}
 	}()
+	diagnosticsCleanupResults := make(chan diagnosticsCleanupResult, 1)
+	cleanupRunning := false
+	requestDiagnosticsCleanup := func() {
+		if cleanupRunning {
+			return
+		}
+		cleanupRunning = true
+		go func() {
+			snapshot, err := load(h)
+			if err != nil {
+				select {
+				case diagnosticsCleanupResults <- diagnosticsCleanupResult{}:
+				case <-stopped:
+				}
+				return
+			}
+			records := make(retentionIndex, len(snapshot.Retention))
+			for id, record := range snapshot.Retention {
+				records[id] = record
+			}
+			finished, _ := cleanupDiagnostics(h, snapshot, time.Now())
+			select {
+			case diagnosticsCleanupResults <- diagnosticsCleanupResult{records: records, finished: finished}:
+			case <-stopped:
+			}
+		}()
+	}
+	requestDiagnosticsCleanup()
 	processEvents := make(chan FeedEvent)
 	emit := func(event FeedEvent) {
 		select {
@@ -1744,8 +1778,14 @@ func Daemon(h string) (retErr error) {
 		case <-subscribers.C:
 			continue
 		case <-diagnosticsCleanup.C:
-			if err := commit(s); err != nil {
-				return err
+			requestDiagnosticsCleanup()
+			continue
+		case result := <-diagnosticsCleanupResults:
+			cleanupRunning = false
+			if applyDiagnosticsCleanup(s, result) {
+				if err := commit(s); err != nil {
+					return err
+				}
 			}
 			continue
 		case <-probe:

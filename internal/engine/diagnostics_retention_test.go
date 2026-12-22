@@ -2,7 +2,6 @@ package engine
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -52,7 +51,15 @@ func TestDaemonStartupAutomaticallyCleansExpiredDiagnostics(t *testing.T) {
 	for time.Now().Before(deadline) {
 		_, transcriptErr := os.Lstat(filepath.Join(home, "transcripts", id+".log"))
 		_, logErr := os.Lstat(filepath.Join(home, "logs", id, "review.log"))
-		if os.IsNotExist(transcriptErr) && os.IsNotExist(logErr) {
+		data, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var current Store
+		if err := json.Unmarshal(data, &current); err != nil {
+			t.Fatal(err)
+		}
+		if os.IsNotExist(transcriptErr) && os.IsNotExist(logErr) && current.Retention[id].SettledAt == "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -121,7 +128,7 @@ func TestCleanupDiagnosticsRemovesOnlyExpiredSettledRunArtifacts(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = syscall.Flock(int(lease.Fd()), syscall.LOCK_UN); _ = lease.Close() })
 	s.Retention = retentionIndex{"old": {SettledAt: old, Executions: []string{"execution-old", "active-execution"}}, "recent": {SettledAt: recent, Executions: []string{"execution-recent"}}}
-	if err := cleanupDiagnostics(home, s, now); err != nil {
+	if _, err := cleanupDiagnostics(home, s, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"logs/old/review.log", "transcripts/old.log", "executors/execution-old.0.json", "executors/execution-old.0.out", "executors/execution-old.0.err", "executors/execution-old.0.lease"} {
@@ -134,7 +141,7 @@ func TestCleanupDiagnosticsRemovesOnlyExpiredSettledRunArtifacts(t *testing.T) {
 			t.Errorf("preserved artifact %s missing: %v", path, err)
 		}
 	}
-	if err := cleanupDiagnostics(home, s, now); err != nil {
+	if _, err := cleanupDiagnostics(home, s, now); err != nil {
 		t.Fatalf("repeated cleanup: %v", err)
 	}
 }
@@ -159,7 +166,7 @@ func TestDiagnosticRetentionIndexSurvivesRestartAndRunPruning(t *testing.T) {
 		t.Fatalf("retention evidence did not survive restart: %+v", record)
 	}
 	delete(restarted.Runs, "retained-run")
-	if err := cleanupDiagnostics(home, restarted, time.Now()); err != nil {
+	if _, err := cleanupDiagnostics(home, restarted, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -183,8 +190,12 @@ func TestCleanupDiagnosticsDropsRetentionRecordAfterArtifactsAreGone(t *testing.
 	if err := os.WriteFile(executor, []byte(`{"reaped":false}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanupDiagnostics(home, s, now); err != nil {
+	finished, err := cleanupDiagnostics(home, s, now)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(finished) != 0 {
+		t.Fatal("cleanup completed an ID with an unreaped executor")
 	}
 	if _, ok := s.Retention["expired"]; !ok {
 		t.Fatal("retention record dropped while an executor was not reaped")
@@ -192,19 +203,43 @@ func TestCleanupDiagnosticsDropsRetentionRecordAfterArtifactsAreGone(t *testing.
 	if err := os.WriteFile(executor, []byte(`{"reaped":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanupDiagnostics(home, s, now); err != nil {
+	finished, err = cleanupDiagnostics(home, s, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Retention["expired"]; ok {
-		t.Fatal("retention record remains after its diagnostics are gone")
+	if len(finished) != 1 || finished[0] != "expired" {
+		t.Fatalf("finished IDs = %v, want expired", finished)
+	}
+	if _, ok := s.Retention["expired"]; !ok {
+		t.Fatal("cleanup changed the snapshot retention index")
 	}
 	missingExecutorHome := t.TempDir()
 	missingExecutor := &Store{Runs: map[string]*Run{}, Retention: retentionIndex{"missing-executor": {SettledAt: settled, Executions: []string{"missing"}}}}
-	if err := cleanupDiagnostics(missingExecutorHome, missingExecutor, now); err != nil {
+	finished, err = cleanupDiagnostics(missingExecutorHome, missingExecutor, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := missingExecutor.Retention["missing-executor"]; ok {
-		t.Fatal("retention record remains after the executor directory is gone")
+	if len(finished) != 1 || finished[0] != "missing-executor" {
+		t.Fatalf("finished IDs = %v, want missing-executor", finished)
+	}
+	activeHome := t.TempDir()
+	activeTranscript := filepath.Join(activeHome, "transcripts", "resuming.log")
+	if err := os.MkdirAll(filepath.Dir(activeTranscript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(activeTranscript, []byte("new execution"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	active := &Store{Runs: map[string]*Run{"resuming": {ID: "resuming", Status: "running", Attempts: []Attempt{{Execution: "new-execution"}}}}, Retention: retentionIndex{"resuming": {SettledAt: settled, Executions: []string{"old-execution"}}}}
+	finished, err = cleanupDiagnostics(activeHome, active, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finished) != 0 || active.Runs["resuming"] == nil {
+		t.Fatalf("cleanup did not preserve active run: finished=%v", finished)
+	}
+	if _, err := os.Stat(activeTranscript); err != nil {
+		t.Fatalf("cleanup removed new execution transcript: %v", err)
 	}
 }
 
@@ -216,7 +251,7 @@ func TestPersistDropsExpiredRetentionAfterRunArchive(t *testing.T) {
 	}
 	settled := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
 	id := "expired-run"
-	store.Runs[id] = &Run{ID: id, Status: "complete", SettledAt: settled, Configs: []Snapshot{{ID: "config"}}}
+	store.Runs[id] = &Run{ID: id, Input: "input", Token: "token", Candidate: "head", Status: "complete", SettledAt: settled, Configs: []Snapshot{{ID: "config"}}}
 	store.Retention = retentionIndex{id: {SettledAt: settled}}
 	transcript := filepath.Join(home, "transcripts", id+".log")
 	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
@@ -225,39 +260,34 @@ func TestPersistDropsExpiredRetentionAfterRunArchive(t *testing.T) {
 	if err := os.WriteFile(transcript, []byte("expired"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	statePath := filepath.Join(home, "state.json")
-	state, err := json.Marshal(store)
+	if err := persist(home, store); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := cleanupDiagnostics(home, store, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(statePath, state, 0600); err != nil {
-		t.Fatal(err)
-	}
-	stateWrites := 0
-	if err := persistWithWriter(home, store, func(path string, data []byte) error {
-		if path == statePath {
-			stateWrites++
-			if stateWrites == 2 {
-				return errors.New("injected stop after diagnostic cleanup")
-			}
-		}
-		return os.WriteFile(path, data, 0600)
-	}); err != nil {
-		t.Fatal(err)
+	if len(finished) != 1 || finished[0] != id {
+		t.Fatalf("finished IDs = %v, want %s", finished, id)
 	}
 	if _, err := os.Lstat(transcript); !os.IsNotExist(err) {
-		t.Fatalf("diagnostic cleanup did not finish before injected stop: %v", err)
-	}
-	if stateWrites != 2 {
-		t.Fatalf("state writes = %d, want initial commit and failed cleanup commit", stateWrites)
+		t.Fatalf("diagnostic cleanup did not finish: %v", err)
 	}
 	restarted, err := load(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := restarted.Retention[id]; !ok {
-		t.Fatal("retention evidence was lost after an interrupted cleanup commit")
+		t.Fatal("retention evidence was lost between file removal and state save")
 	}
+	finished, err = cleanupDiagnostics(home, restarted, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finished) != 1 || finished[0] != id {
+		t.Fatalf("second-start finished IDs = %v, want %s", finished, id)
+	}
+	delete(restarted.Retention, id)
 	if err := persist(home, restarted); err != nil {
 		t.Fatal(err)
 	}
@@ -266,13 +296,31 @@ func TestPersistDropsExpiredRetentionAfterRunArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := restarted.Retention[id]; ok {
-		t.Fatal("expired retention record remains after restart cleanup")
+		t.Fatal("expired retention record remains after cleanup save")
 	}
 	if run, err := historicalRun(restarted, id); err != nil || run == nil {
 		t.Fatalf("run inspect evidence was lost: %v", err)
 	}
-	if _, err := os.Lstat(transcript); !os.IsNotExist(err) {
-		t.Fatalf("expired transcript remains: %v", err)
+}
+
+func TestDiagnosticsCleanupResultKeepsActiveAndChangedRuns(t *testing.T) {
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	current := &Store{Runs: map[string]*Run{"run": {ID: "run", Status: "running", Attempts: []Attempt{{Execution: "new"}}}}, Retention: retentionIndex{"run": {SettledAt: old, Executions: []string{"old"}}}}
+	result := diagnosticsCleanupResult{records: retentionIndex{"run": current.Retention["run"]}, finished: []string{"run"}}
+	if applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup removed an active run's retention record")
+	}
+	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old, Attempts: []Attempt{{Execution: "new"}}}
+	if applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup removed a same-time run with a new execution")
+	}
+	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: time.Now().UTC().Format(time.RFC3339Nano), Attempts: []Attempt{{Execution: "new"}}}
+	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: current.Runs["run"].SettledAt, Executions: []string{"new"}}
+	if applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup removed a changed run's retention record")
+	}
+	if current.Retention["run"].Executions[0] != "new" {
+		t.Fatal("cleanup changed the newer execution record")
 	}
 }
 
@@ -290,7 +338,7 @@ func TestCleanupDiagnosticsSurvivesHistoryPruning(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cleanupDiagnostics(home, s, now); err != nil {
+	if _, err := cleanupDiagnostics(home, s, now); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"transcripts/pruned-run.log", "logs/pruned-run/review.log"} {

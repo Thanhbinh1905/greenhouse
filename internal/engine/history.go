@@ -142,6 +142,14 @@ func compactHistory(home string, s *Store, write func(string, []byte) error) ([]
 		if err := archiveWithWriter(home, "runs", id, r, write); err != nil {
 			return nil, err
 		}
+		if archiveDecision {
+			started, err := time.Parse(time.RFC3339Nano, r.StartedAt)
+			if err == nil {
+				recordDiagnosticRetention(s, id, r, started)
+			}
+		} else if at := diagnosticsSettledAt(r); !at.IsZero() && diagnosticsExpired(r, time.Now()) {
+			recordDiagnosticRetention(s, id, r, at)
+		}
 		recordPush(s, r)
 		s.RunIndex[id] = true
 		delete(s.Runs, id)
