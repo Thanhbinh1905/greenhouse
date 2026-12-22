@@ -252,7 +252,7 @@ func TestMainReviewStateLoadsWithoutBudgetFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	unverifiable.Submitted, unverifiable.Candidate = identity, identity.Head
-	request := Request{Version: 1, Op: "new", Path: identity.Worktree, RunID: unverifiable.ID, Action: "new-after-quarantine"}
+	request := Request{Version: 1, Op: "new", Path: identity.Worktree, RunID: unverifiable.ID, Input: unverifiable.Input, Gate: currentGate(unverifiable), Expected: unverifiable.Token, Action: "new-after-quarantine"}
 	response = handleRequest(loaded, request)
 	if response.Outcome != "ok" || response.Run == nil || response.RunID == unverifiable.ID || loaded.Slots[Digest([]string{unverifiable.Submitted.Repository, unverifiable.Submitted.Worktree})] != response.RunID {
 		t.Fatalf("new run did not replace unverifiable run: %+v", response)

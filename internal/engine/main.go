@@ -850,7 +850,7 @@ func handleRequest(s *Store, q Request) Response {
 				return fail(refusal, r)
 			}
 		}
-		if r == nil && (q.Op == "attach" || q.Op == "new") {
+		if r == nil && q.Op == "attach" {
 			r = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "created", Actor: "client"}}, Host: q.Host}
 			setRunStage(r, "intent")
 			s.Runs[r.ID] = r
@@ -915,7 +915,7 @@ func handleRequest(s *Store, q Request) Response {
 		s.Receipts[q.Action] = Receipt{d, frozen(v)}
 		return v
 	}
-	if r == nil || q.RunID != r.ID && (q.Op != "new" || r.Review == nil || r.Review.Unverifiable == "") || q.Op != "new" && (q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r)) {
+	if r == nil || q.RunID != r.ID && (q.Op != "new" || r.Review == nil || r.Review.Unverifiable == "") || q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r) {
 		return fail("stale run/input/gate/token", r)
 	}
 	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
