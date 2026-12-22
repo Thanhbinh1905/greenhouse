@@ -38,25 +38,32 @@ func capturedReviewInput(t *testing.T, root string) map[string]json.RawMessage {
 	return input
 }
 
-func TestResolutionEvidenceMayPointToAnotherCandidateFile(t *testing.T) {
+func TestResolutionEvidenceMustSupportThePriorFinding(t *testing.T) {
 	_, repo, _ := fixture(t)
 	if err := os.WriteFile(filepath.Join(repo, "finding.go"), []byte("broken behavior\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	git(t, repo, "add", "finding.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "prior finding")
+	priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "fix.go"), []byte("return correctedValue\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, repo, "add", "finding.go", "fix.go")
+	git(t, repo, "add", "fix.go")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
 	submitted, err := repository.Resolve(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}}
-	if !resolutionEvidenceExists(x, ResolutionCheck{File: "fix.go", Start: 1, End: 1}) {
-		t.Fatal("evidence from the separate fix file was rejected")
+	prior := Finding{ID: "prior", File: "finding.go", Start: 1, End: 1, Head: priorHead}
+	if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "fix.go", Start: 1, End: 1}) {
+		t.Fatal("evidence from the changed fix file was rejected")
 	}
-	if resolutionEvidenceExists(x, ResolutionCheck{File: "missing.go", Start: 1, End: 1}) || resolutionEvidenceExists(x, ResolutionCheck{File: "fix.go", Start: 2, End: 2}) {
+	if resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "finding.go", Start: 1, End: 1}) {
+		t.Fatal("unchanged code was accepted as fix evidence")
+	}
+	if resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "missing.go", Start: 1, End: 1}) || resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "fix.go", Start: 2, End: 2}) {
 		t.Fatal("missing code evidence was accepted")
 	}
 }

@@ -73,7 +73,7 @@ A conflict aborts the merge, opens a gate and parks the run. The author has two 
 
 ### Review findings
 
-Every review checks each carried finding against the candidate, including findings outside changed paths. A confirmed fixed or not-a-real-problem resolution needs candidate file and line evidence; rejected or unanswered findings stay open. Missing answers do not fail the review. P0 and P1 findings with valid actions remain blocking until resolved or accepted. P2 and P3 never block; they stay visible with their resolution state. Inspect and PR text separate open from resolved findings.
+Every review checks each carried finding against the candidate, including findings outside changed paths. A confirmed fixed resolution cites non-empty candidate lines changed since the finding was reported. A confirmed not-a-real-problem resolution cites overlapping lines in the finding's original file; a deferred resolution cites its answered Decision. Rejected or unanswered findings stay open, and missing answers do not fail the review. P0 and P1 findings with valid actions remain blocking until resolved or accepted. P2 and P3 never block; they stay visible with their resolution state. Inspect and PR text separate open from resolved findings.
 
 ### Command stages
 
@@ -241,7 +241,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-A later independent review receives every open carried finding, including findings outside the changed paths. The reviewer must assess each finding against the candidate code and return a resolution check with a code file and line range as evidence. A confirmed check records either `fixed` or `dispute-upheld` (not a real problem). A rejected or missing check leaves the finding open; a missing check is recorded as `not-answered` and does not fail the review. Text in `Intent` is not evidence.
+A later independent review receives every open carried finding, including findings outside the changed paths. The reviewer must assess each finding against the candidate code and return a resolution check with a reason. A confirmed `fixed` check cites non-empty candidate lines changed since the finding was reported. A confirmed `not-a-problem` check cites overlapping lines in the finding's original file. A confirmed `deferred` check cites an answered Decision. A rejected or missing check leaves the finding open; a missing check is recorded as `not-answered` and does not fail the review. Text in `Intent` is not evidence.
 
 The reviewer must report a finding again when it remains true. A finding that is reported again reopens any earlier resolution. In sharded reviews, each carried finding is assigned to one shard; the shard reviewer may read other candidate files to assess it. Conflicting or missing answers across review passes leave the finding open. P2 findings use the same checks but do not block. `run.pipeline.resolutions` records each review, candidate, kind, evidence file and line range.
 
