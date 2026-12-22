@@ -850,7 +850,7 @@ func handleRequest(s *Store, q Request) Response {
 				return fail(refusal, r)
 			}
 		}
-		if r == nil && q.Op == "attach" {
+		if r == nil && (q.Op == "attach" || q.Op == "new") {
 			r = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "created", Actor: "client"}}, Host: q.Host}
 			setRunStage(r, "intent")
 			s.Runs[r.ID] = r
@@ -915,13 +915,13 @@ func handleRequest(s *Store, q Request) Response {
 		s.Receipts[q.Action] = Receipt{d, frozen(v)}
 		return v
 	}
-	if r == nil || q.RunID != r.ID || q.Op != "new" && (q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r)) {
+	if r == nil || q.RunID != r.ID && (q.Op != "new" || r.Review == nil || r.Review.Unverifiable == "") || q.Op != "new" && (q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r)) {
 		return fail("stale run/input/gate/token", r)
 	}
 	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
 		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
 	}
-	if q.Op == "new" && (repairHeld(r.Repair) || pipelineCustody(r)) {
+	if q.Op == "new" && (r.Review == nil || r.Review.Unverifiable == "") && (repairHeld(r.Repair) || pipelineCustody(r)) {
 		if r.Pipeline != nil && r.Pipeline.Open() != nil {
 			return fail("unpublished candidate commits remain; answer the open decision with discard or rethink to release custody", r)
 		}
@@ -1201,7 +1201,7 @@ func handleRequest(s *Store, q Request) Response {
 	} else {
 		prior := r.ID
 		var findings []Finding
-		if !crossHostNew {
+		if !crossHostNew && (r.Review == nil || r.Review.Unverifiable == "") {
 			findings = append(findings, r.Findings...)
 		}
 		next := &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: findings, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "new", Actor: "client", Reason: "replaces " + prior}}}

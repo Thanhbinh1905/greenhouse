@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 func TestDamagedStoreRefusedBeforeBinding(t *testing.T) {
@@ -242,6 +244,18 @@ func TestMainReviewStateLoadsWithoutBudgetFields(t *testing.T) {
 	unverifiable.Pause = &BackendPause{}
 	if err := resumeRun(loaded, unverifiable, "test"); err == nil || !strings.Contains(err.Error(), "start a new run") {
 		t.Fatalf("unverifiable run resumed: %v", err)
+	}
+	unverifiable.Pause = nil
+	unverifiable.Pipeline = nil
+	identity, err := repository.Resolve(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unverifiable.Submitted, unverifiable.Candidate = identity, identity.Head
+	request := Request{Version: 1, Op: "new", Path: identity.Worktree, RunID: unverifiable.ID, Action: "new-after-quarantine"}
+	response = handleRequest(loaded, request)
+	if response.Outcome != "ok" || response.Run == nil || response.RunID == unverifiable.ID || loaded.Slots[Digest([]string{unverifiable.Submitted.Repository, unverifiable.Submitted.Worktree})] != response.RunID {
+		t.Fatalf("new run did not replace unverifiable run: %+v", response)
 	}
 }
 
