@@ -462,6 +462,7 @@ func prepareRun(s *Store, r *Run, intent, requested string) error {
 			source = sourceRepositoryPipeline
 		}
 		r.Pipeline = newPipeline(plan, digests, source)
+		r.Pipeline.Resolutions = append([]Resolution(nil), r.Resolutions...)
 		r.Pipeline.Intent = intent
 		r.Pipeline.PullReuse = earlierPullRequest(s, r, plan)
 		inherit(r)

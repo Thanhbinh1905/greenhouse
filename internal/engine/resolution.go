@@ -166,22 +166,43 @@ func pendingResponses(r *Run) (*Repair, []ResolutionResponse) {
 
 func responsesChecked(p *Pipeline, repair *Repair) bool {
 	for _, review := range p.Reviews {
-		if review.Result == nil || len(review.Responses) != len(repair.Responses) {
+		if review.Result == nil || len(review.Responses) != len(repair.Responses) || (!repair.StartedAt.IsZero() && !review.StartedAt.After(repair.StartedAt)) {
 			continue
 		}
-		seen := map[string]bool{}
-		for _, prior := range review.PriorFindings {
-			seen[prior.ID] = true
+		answers := make(map[string]ResolutionResponse, len(review.Responses))
+		for _, response := range review.Responses {
+			answers[response.Finding] = response
 		}
-		allSeen := true
+		allMatched := true
 		for _, response := range repair.Responses {
-			allSeen = allSeen && seen[response.Finding]
+			if answer, ok := answers[response.Finding]; !ok || answer != response {
+				allMatched = false
+				break
+			}
 		}
-		if allSeen {
+		if allMatched {
 			return true
 		}
 	}
 	return false
+}
+
+func resolutionLedger(r *Run) []Resolution {
+	all := slices.Clone(r.Resolutions)
+	if r.Pipeline != nil {
+		all = append(all, r.Pipeline.Resolutions...)
+	}
+	positions := make(map[string]int, len(all))
+	latest := make([]Resolution, 0, len(all))
+	for _, resolution := range all {
+		if i, ok := positions[resolution.Finding]; ok {
+			latest[i] = resolution
+			continue
+		}
+		positions[resolution.Finding] = len(latest)
+		latest = append(latest, resolution)
+	}
+	return latest
 }
 
 type reviewResponse struct {
@@ -454,19 +475,26 @@ func findingReported(prior Finding, reported []Finding) bool {
 	})
 }
 
+func findingByID(findings []Finding, id string) (Finding, bool) {
+	for _, finding := range findings {
+		if finding.ID == id {
+			return finding, true
+		}
+	}
+	return Finding{}, false
+}
+
 func findingSuppresses(prior, reported Finding) bool {
 	return prior.ID == reported.ID || prior.File == reported.File && prior.Start <= reported.End && reported.Start <= prior.End && priorityRank(reported.Priority) <= priorityRank(prior.Priority)
 }
 
 func ResolvedKinds(r *Run) map[string]string {
 	out := map[string]string{}
-	resolutions := r.Resolutions
-	if r.Pipeline != nil {
-		resolutions = r.Pipeline.Resolutions
-	}
+	resolutions := resolutionLedger(r)
 	labels := map[string]string{"": "fixed", "fixed": "fixed", "dispute-upheld": "not a real problem", "deferred": "deferred", "clean-review": "resolved by a clean review"}
 	for _, res := range resolutions {
 		if res.Reopened != "" {
+			delete(out, res.Finding)
 			continue
 		}
 		if label := labels[res.Kind]; label != "" {

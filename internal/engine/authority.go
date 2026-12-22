@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -124,13 +125,8 @@ func budgetOf(r *Run) *Budget {
 
 func Outstanding(r *Run) (actionable, informational []Finding) {
 	resolved := map[string]bool{}
-	for _, x := range r.Resolutions {
+	for _, x := range resolutionLedger(r) {
 		resolved[x.Finding] = x.Reopened == "" && (x.Kind == "" || x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
-	}
-	if r.Pipeline != nil {
-		for _, x := range r.Pipeline.Resolutions {
-			resolved[x.Finding] = x.Reopened == "" && (x.Kind == "" || x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
-		}
 	}
 	for _, f := range r.Findings {
 		switch {
@@ -237,12 +233,8 @@ func recordStandaloneReview(r *Run, x *Execution) {
 	if x.Result == nil {
 		return
 	}
-	reported := map[string]bool{}
-	for _, finding := range x.Result.Findings {
-		reported[finding.ID] = true
-	}
 	for i := range r.Resolutions {
-		if r.Resolutions[i].Reopened == "" && reported[r.Resolutions[i].Finding] {
+		if prior, ok := findingByID(r.Findings, r.Resolutions[i].Finding); r.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
@@ -279,6 +271,7 @@ func recordReview(r *Run, x *Execution) {
 	carried, informational := Outstanding(r)
 	carried = append(carried, informational...)
 	index := map[string]int{}
+	priorFindings := slices.Clone(r.Findings)
 	for i, f := range r.Findings {
 		index[f.ID] = i
 	}
@@ -292,9 +285,14 @@ func recordReview(r *Run, x *Execution) {
 		}
 	}
 	dismissFindings(r, x.Result.Dismissed)
+	for i := range r.Resolutions {
+		if prior, ok := findingByID(priorFindings, r.Resolutions[i].Finding); r.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
+			r.Resolutions[i].Reopened = x.ID
+		}
+	}
 	for i := range p.Resolutions {
-		if res := &p.Resolutions[i]; res.Reopened == "" && reported[res.Finding] {
-			res.Reopened = x.ID
+		if prior, ok := findingByID(priorFindings, p.Resolutions[i].Finding); p.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
+			p.Resolutions[i].Reopened = x.ID
 		}
 	}
 	checks := map[string]ResolutionCheck{}
@@ -523,7 +521,7 @@ func applyChoice(s *Store, r *Run, d *Decision, source repository.Identity, a An
 	case "rethink":
 		resume = false
 		p.Status, r.Status = "rethought", "rethought"
-		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: carriedFindings(r), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: source, Candidate: source.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
+		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: slices.Clone(r.Findings), Resolutions: resolutionLedger(r), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: source, Candidate: source.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
 		setRunStage(next, "intent")
 		r.Successor = next.ID
 		s.Runs[next.ID] = next

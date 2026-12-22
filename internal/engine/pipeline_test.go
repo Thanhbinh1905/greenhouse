@@ -1192,7 +1192,7 @@ func TestPullRequestBodySeparatesOpenAndResolvedFindings(t *testing.T) {
 			{Finding: "unanswered", Candidate: "abc123", Kind: "not-answered", Reason: "not answered by the reviewer"},
 		},
 	}
-	body := pullRequestBody(p, "head")
+	body := pullRequestBody(p, "head", []Finding{{ID: "fixed", Priority: "P1", Explanation: "Was broken"}, {ID: "unanswered", Priority: "P1", Explanation: "Needs review"}, {ID: "open", Priority: "P1", Explanation: "Still broken"}})
 	if !strings.Contains(body, "## Open findings\n- P1 open: Still broken") || !strings.Contains(body, "- P1 unanswered: Needs review (not-answered at abc123: not answered by the reviewer)") || !strings.Contains(body, "## Resolved findings\n- fixed: fixed at abc123 (sample.txt:2-2)") || strings.Contains(body, "- P1 fixed: Was broken") {
 		t.Fatalf("PR body does not distinguish open from resolved findings:\n%s", body)
 	}
@@ -1200,7 +1200,7 @@ func TestPullRequestBodySeparatesOpenAndResolvedFindings(t *testing.T) {
 
 func TestPullRequestBodySaysNoOpenFindingsWhenAllAreResolved(t *testing.T) {
 	p := &Pipeline{Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: Finding{ID: "fixed", Priority: "P1"}}}}}, Resolutions: []Resolution{{Finding: "fixed", Kind: "fixed", Candidate: "abc123"}}}
-	body := pullRequestBody(p, "head")
+	body := pullRequestBody(p, "head", []Finding{{ID: "fixed", Priority: "P1"}})
 	if !strings.Contains(body, "## Open findings\n- No open findings.") || strings.Contains(body, "No findings reported.") {
 		t.Fatalf("PR body misstates resolved findings:\n%s", body)
 	}

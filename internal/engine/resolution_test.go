@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
@@ -107,6 +108,46 @@ func TestPendingResponsesSurviveCandidateAdvanceUntilRereview(t *testing.T) {
 	run.Pipeline.Reviews = []Execution{{Responses: repair.Responses, PriorFindings: []PriorFinding{{Finding: Finding{ID: "finding-1"}}}, Result: &Verdict{Resolutions: []ResolutionCheck{{Finding: "finding-1", Check: "confirmed", Reason: "verified"}}}}}
 	if got, _ := pendingResponses(run); got != nil {
 		t.Fatalf("already checked responses remained pending: %v", got)
+	}
+}
+
+func TestMissingRepairAnswerStaysOpenWithoutLooping(t *testing.T) {
+	finding := Finding{ID: "finding", Priority: "P1", Action: "fix"}
+	response := ResolutionResponse{Finding: finding.ID, Response: "fixed", Reason: "fixed it"}
+	repair := Repair{ID: "repair", Stage: "review", Responses: []ResolutionResponse{response}}
+	run := &Run{Findings: []Finding{finding}, Pipeline: &Pipeline{Repairs: []Repair{repair}, Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: finding}}, Responses: []ResolutionResponse{response}, Result: &Verdict{}}}}}
+	if pending, _ := pendingResponses(run); pending != nil {
+		t.Fatalf("reviewer input was retried after the review settled: %+v", pending)
+	}
+	review := &Execution{ID: "review", PriorFindings: []PriorFinding{{Finding: finding}}, Responses: []ResolutionResponse{response}, Result: &Verdict{}}
+	recordReview(run, review)
+	if pending, _ := pendingResponses(run); pending != nil {
+		t.Fatalf("missing answer caused a review loop: %+v", pending)
+	}
+	if actionable, _ := Outstanding(run); len(actionable) != 1 || actionable[0].ID != finding.ID || run.Pipeline.Resolutions[len(run.Pipeline.Resolutions)-1].Kind != "not-answered" {
+		t.Fatalf("missing answer passed or closed the finding: open=%+v resolutions=%+v", actionable, run.Pipeline.Resolutions)
+	}
+}
+
+func TestResponsesCheckedRequiresTheSameRepairAnswer(t *testing.T) {
+	repair := Repair{StartedAt: time.Unix(20, 0), Responses: []ResolutionResponse{{Finding: "finding", Response: "fixed", Reason: "fixed it"}}}
+	for _, reviewResponse := range []ResolutionResponse{
+		{Finding: "finding", Response: "disputed", Reason: "different answer"},
+		{Finding: "finding", Response: "fixed", Reason: "another repair answered this"},
+		{Finding: "other", Response: "fixed", Reason: "different finding"},
+	} {
+		p := &Pipeline{Repairs: []Repair{repair}, Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: Finding{ID: "finding"}}}, Responses: []ResolutionResponse{reviewResponse}, Result: &Verdict{}}}}
+		if responsesChecked(p, &p.Repairs[0]) {
+			t.Fatalf("unrelated review response consumed repair response: %+v", reviewResponse)
+		}
+	}
+	older := &Pipeline{Reviews: []Execution{{StartedAt: time.Unix(19, 0), Responses: repair.Responses, Result: &Verdict{}}}}
+	if responsesChecked(older, &repair) {
+		t.Fatal("review before the repair consumed its response")
+	}
+	p := &Pipeline{Reviews: []Execution{{StartedAt: time.Unix(19, 0), Responses: repair.Responses, Result: &Verdict{}}, {StartedAt: time.Unix(21, 0), Responses: repair.Responses, Result: &Verdict{}}}}
+	if !responsesChecked(p, &repair) {
+		t.Fatal("the exact repair response was not recognized")
 	}
 }
 

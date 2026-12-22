@@ -1587,7 +1587,7 @@ func Daemon(h string) (retErr error) {
 					if step.Stage != "push" {
 						emit(event)
 					}
-					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate)
+					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate, r.Findings)
 					o.PullReuse, o.PullNotice = pc.PullReuse, pc.PullNotice
 					o.Status, o.Log = o.Stage.Status, o.Stage.Reason
 					if step.Stage != "push" {

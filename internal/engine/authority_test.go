@@ -591,6 +591,40 @@ func TestFinalFixWithoutRepairableFindingsRunsFinalReview(t *testing.T) {
 	}
 }
 
+func TestRethinkCarriesFindingsAndResolutionState(t *testing.T) {
+	_, repo, _ := fixture(t)
+	source, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := Finding{ID: "fixed", Priority: "P1", File: "sample.go", Start: 4, End: 4, Action: "fix"}
+	open := Finding{ID: "open", Priority: "P1", Action: "fix"}
+	r := &Run{ID: "prior-run", Candidate: source.Head, Submitted: source, Status: "needs-decision", Configs: []Snapshot{{Settings: Settings{Limit: 4}}}, Findings: []Finding{fixed, open}, Resolutions: []Resolution{{Finding: fixed.ID, Kind: "fixed"}}, Pipeline: &Pipeline{Status: "needs-decision", Resolutions: []Resolution{{Finding: open.ID, Kind: "not-answered"}}, Stages: []StageResult{{Name: "review"}}}}
+	d := &Decision{ID: "decision", Stage: "review", Options: []string{"rethink"}}
+	s := &Store{Runs: map[string]*Run{}, Slots: map[string]string{}}
+	next, err := applyChoice(s, r, d, source, Answer{Choice: "rethink", Actor: "operator", Reason: "preserve review history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Findings) != 2 || len(next.Resolutions) != 2 || len(ResolvedKinds(next)) != 1 || ResolvedKinds(next)[fixed.ID] != "fixed" {
+		t.Fatalf("rethink lost the finding ledger or resolution state: findings=%+v resolutions=%+v kinds=%v", next.Findings, next.Resolutions, ResolvedKinds(next))
+	}
+	if actionable, _ := Outstanding(next); len(actionable) != 1 || actionable[0].ID != open.ID {
+		t.Fatalf("rethink changed which finding is open: %+v", actionable)
+	}
+	next.Pipeline = &Pipeline{Resolutions: slices.Clone(next.Resolutions)}
+	body := pullRequestBody(next.Pipeline, next.Candidate, next.Findings)
+	if !strings.Contains(body, "## Resolved findings") || !strings.Contains(body, fixed.ID+": fixed") {
+		t.Fatalf("successor PR body lost carried resolution: %s", body)
+	}
+	reported := fixed
+	reported.ID, reported.Priority = "new-finding", "P0"
+	recordReview(next, &Execution{ID: "later-review", Result: &Verdict{Findings: []Finding{reported}}})
+	if kinds := ResolvedKinds(next); len(kinds) != 0 {
+		t.Fatalf("a later report did not reopen the carried fixed finding: %v", kinds)
+	}
+}
+
 func TestRethinkLinksSuccessorAndPreservesEvidence(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, root, parked := capFixture(t, "auto", 3, repairPlan)

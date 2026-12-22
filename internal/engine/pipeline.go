@@ -381,11 +381,14 @@ func writePartialReview(body *strings.Builder, p *Pipeline, head string) {
 	}
 }
 
-func pullRequestBody(p *Pipeline, head string) string {
+func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", p.Intent)
 	writePartialReview(&body, p, head)
 	findings := map[string]Finding{}
+	for _, finding := range allFindings {
+		findings[finding.ID] = finding
+	}
 	for _, review := range p.Reviews {
 		for _, prior := range review.PriorFindings {
 			findings[prior.ID] = prior.Finding
@@ -403,6 +406,8 @@ func pullRequestBody(p *Pipeline, head string) string {
 	for _, resolution := range p.Resolutions {
 		if resolution.Reopened == "" {
 			resolutions[resolution.Finding] = resolution
+		} else {
+			delete(resolutions, resolution.Finding)
 		}
 	}
 	resolvedKinds := ResolvedKinds(&Run{Pipeline: p})
@@ -1064,7 +1069,7 @@ func admitGateRepair(r *Run, st *StageResult, actor string, selected []Finding) 
 	if e != nil {
 		return e
 	}
-	x := Repair{ID: id, Stage: st.Name, Actor: actor, Selected: selected, Authorities: authorities, Config: cfg, ConfigDigest: Digest(cfg), ExecutableDigest: fixerDigest, Paths: allowed, Args: args, Rules: identity, Worktree: p.Worktree, Ref: p.Ref, LeaseEpoch: p.LeaseEpoch, Base: r.Candidate, Status: "admitted", Writer: "not-started", Handback: "pipeline-custody", Grants: stageGrants(p, st.Name), Run: r.ID}
+	x := Repair{ID: id, StartedAt: time.Now(), Stage: st.Name, Actor: actor, Selected: selected, Authorities: authorities, Config: cfg, ConfigDigest: Digest(cfg), ExecutableDigest: fixerDigest, Paths: allowed, Args: args, Rules: identity, Worktree: p.Worktree, Ref: p.Ref, LeaseEpoch: p.LeaseEpoch, Base: r.Candidate, Status: "admitted", Writer: "not-started", Handback: "pipeline-custody", Grants: stageGrants(p, st.Name), Run: r.ID}
 	x.Input, _ = json.Marshal(struct {
 		Intent, Head, Stage, Reason, Diff string
 		Paths                             []string
@@ -1442,7 +1447,7 @@ func pullRequestStillOurs(found []forge.OpenPullRequest, reuse *PullReuse, base,
 	return push != nil && found[0].Head == candidate && push.PushBranch == reuse.Branch && push.PushExpected == expected && push.Candidate == candidate
 }
 
-func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string) (StageResult, string, string) {
+func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string, allFindings []Finding) (StageResult, string, string) {
 	out := StageResult{Name: stage, Status: "failed", Head: candidate}
 	if p.Plan.Remote == "" {
 		out.Status, out.Reason = "unconfigured", "trusted GitHub delivery settings are required"
@@ -1503,7 +1508,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 		if p.PullReuse != nil && len(fields) < 2 {
 			p.PullNotice = fmt.Sprintf("PR %d (%s) branch is missing", p.PullReuse.Number, p.PullReuse.URL)
 			p.PullReuse = nil
-			return runDeliveryStage(ctx, p, stage, candidate)
+			return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 		}
 		if len(fields) >= 2 {
 			if fields[1] != pushRef {
@@ -1522,7 +1527,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 				if fields[0] != expected {
 					p.PullNotice = fmt.Sprintf("PR %d (%s) moved after Greenhouse's last push", p.PullReuse.Number, p.PullReuse.URL)
 					p.PullReuse = nil
-					return runDeliveryStage(ctx, p, stage, candidate)
+					return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 				}
 				args := gitArgv(p.Plan, "push", p.Plan.Remote, "--force-with-lease="+pushRef+":"+expected, candidate+":"+pushRef)
 				res, err := runGateCommand(ctx, p.Worktree, args, p.CommandDigests)
@@ -1542,7 +1547,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 					if len(fields) < 2 || fields[1] != pushRef || fields[0] != expected {
 						p.PullNotice = fmt.Sprintf("PR %d (%s) branch moved during push", p.PullReuse.Number, p.PullReuse.URL)
 						p.PullReuse = nil
-						return runDeliveryStage(ctx, p, stage, candidate)
+						return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 					}
 					out.Status, out.Reason = res.Status, "push failed: remote remains at the expected head: "+res.Log
 					return out, candidate, ""
@@ -1612,7 +1617,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 		if title == "" {
 			title = conventionalPullTitle(p.Intent)
 		}
-		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(p, candidate))
+		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(p, candidate, allFindings))
 		if err != nil {
 			out.Status, out.Reason = "failed", "pull request reconciliation failed: "+err.Error()
 			if forge.IsAuthError(err) {
