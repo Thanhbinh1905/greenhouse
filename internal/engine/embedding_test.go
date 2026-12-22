@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -530,8 +531,9 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 				assertHostGrant(t, adopted, "round-1", 1)
 				return
 			}
-			if err = syscall.Kill(runnerPID, syscall.SIGKILL); err != nil {
-				t.Fatal(err)
+			kill := "import os,signal,sys; " + runnerKill("sys.argv[1]", "len(args)>2 and args[1]=='_run-child' and os.path.basename(args[0])=='greenhouse'")
+			if out, err := exec.Command("python3", "-c", kill, strconv.Itoa(runnerPID)).CombinedOutput(); err != nil {
+				t.Fatalf("kill executor runner: %v: %s", err, out)
 			}
 			if err = syscall.Kill(reviewerPID, syscall.SIGKILL); err != nil {
 				t.Fatal(err)
