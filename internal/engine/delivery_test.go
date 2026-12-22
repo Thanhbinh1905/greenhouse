@@ -226,7 +226,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 			ctx = context.WithValue(ctx, checkProgressKey{}, func(checks []forge.CheckState) {
 				observed = append(observed, checks)
 			})
-			ci, _, _ := runDeliveryStage(ctx, p, "ci", id.Head)
+			ci, _, _ := runDeliveryStage(ctx, &p, "ci", id.Head)
 			if ci.Status != tc.wantStatus || tc.wantReason != "" && ci.Reason != tc.wantReason {
 				t.Fatalf("CI stage = %q %q, want %q %q (calls=%d)", ci.Status, ci.Reason, tc.wantStatus, tc.wantReason, calls.Load())
 			}
@@ -245,7 +245,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 				}
 				rerunning.Store(true)
 				ctx = withCILimits(context.Background(), idle, total, time.Millisecond)
-				ci, _, _ = runDeliveryStage(ctx, p, "ci", id.Head)
+				ci, _, _ = runDeliveryStage(ctx, &p, "ci", id.Head)
 				if ci.Status != "passed" || calls.Load() < 2 {
 					t.Fatalf("rerun did not poll green check: stage=%+v calls=%d", ci, calls.Load())
 				}
