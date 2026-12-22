@@ -698,7 +698,7 @@ func TestReviewInputWindowsAndAggregate(t *testing.T) {
 	}
 }
 
-func TestReviewBinaryRefusal(t *testing.T) {
+func TestReviewBinaryOnlyChangeSettlesWithoutReviewer(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
@@ -708,8 +708,15 @@ func TestReviewBinaryRefusal(t *testing.T) {
 	commitReviewFixture(t, repo, "binary")
 	v := prepareReviewAdmission(t, bin, repo, home, target)
 	v = mutate(t, bin, repo, home, v, "review", "binary", nil)
-	if v["error_code"] != "unsupported_binary_diff" || v["retryable"] != false || !strings.Contains(v["error"].(string), "image.bin") {
+	if v["outcome"] != "ok" {
 		t.Fatal(v)
+	}
+	review := runOf(t, waitReview(t, bin, repo, home))["review"].(map[string]any)
+	if review["status"] != "partial-review" || mustJSON(t, review["result"].(map[string]any)["uncovered"]) != `[{"path":"image.bin","reason":"binary"}]` {
+		t.Fatal(review)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(home), "invocations")); !os.IsNotExist(err) {
+		t.Fatalf("reviewer ran with nothing to read: %v", err)
 	}
 }
 
