@@ -15,6 +15,31 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
 )
 
+func TestReviewStageFailsWhenSplitPathIsUncoveredBesideBinarySkip(t *testing.T) {
+	review := &Execution{ID: "review", Paths: []string{"big.go", "image.png"}}
+	r := &Run{
+		Status:  "running",
+		Configs: []Snapshot{{Settings: Settings{Limit: 4}}},
+		Review:  review,
+		Pipeline: &Pipeline{
+			Status: "running",
+			Stages: []StageResult{{Name: "review", Status: "running"}},
+			Active: &Step{ID: "review", Stage: "review", Kind: "review"},
+		},
+	}
+	outcome := reviewOutcome{Status: "partial-review", Result: &Verdict{
+		Verdict: "partial", Coverage: []string{"big.go"},
+		Uncovered: []UncoveredPath{{Path: "big.go", Reason: "prompt_budget"}, {Path: "image.png", Reason: skipBinary}},
+	}}
+	if err := completeStep(r, stepOutcome{Step: "review", reviewOutcome: outcome}); err != nil {
+		t.Fatal(err)
+	}
+	stage := r.Pipeline.stage("review")
+	if stage.Status != "failed" || !strings.Contains(stage.Reason, "big.go") {
+		t.Fatalf("review stage = %+v; want failed with big.go named", stage)
+	}
+}
+
 func TestConventionalPullTitle(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ intent, want string }{

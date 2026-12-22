@@ -459,10 +459,9 @@ func aggregateReviewParts(parts []reviewOutcome, paths []string) reviewOutcome {
 		}
 	}
 	for path := range coverage {
-		delete(uncovered, path)
-	}
-	for path := range coverage {
-		done.Result.Coverage = append(done.Result.Coverage, path)
+		if _, notCovered := uncovered[path]; !notCovered {
+			done.Result.Coverage = append(done.Result.Coverage, path)
+		}
 	}
 	sort.Strings(done.Result.Coverage)
 	for _, item := range uncovered {
