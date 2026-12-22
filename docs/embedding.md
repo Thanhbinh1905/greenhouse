@@ -26,7 +26,7 @@ P0 and P1 findings with valid actions are blocking and must be resolved or expli
 
 `run.pipeline.pre_existing_findings` lists IDs of P0 and P1 findings whose file is outside the candidate's changed paths. Those findings remain in `run.findings` as context but do not block the pipeline. Changed paths include added, modified, deleted, and the old and new paths of a rename.
 
-Every review receives all carried findings, including findings outside changed paths. It returns a `resolutions` entry for each finding it can assess: `check: "confirmed"` closes it as fixed or not a real problem, while `check: "rejected"` leaves it open. A confirmed check needs a reason. For `fixed`, cite non-empty candidate lines changed from the review target. For `not-a-problem`, cite overlapping lines in the finding's original file. For `deferred`, cite an answered Decision instead of code. Author intent and omitted findings are not evidence. Missing or invalid answers leave findings open with the state `not answered by the reviewer`; they do not fail the review. This applies to P2 and P3 too, but only P0 and P1 block. Inspect and PR text show open and resolved findings separately. Existing stored `clean-review` resolutions remain closed for compatibility; new reviews use explicit checks.
+Later reviews close a finding only through an explicit check with code evidence. See [carried findings](pipeline.md#carried-findings). Stored `clean-review` resolutions stay closed; new reviews do not create them.
 
 ## Blocking finding confirmation
 
@@ -358,9 +358,9 @@ Complete request:
 }
 ```
 
-The reviewer receives each response with its prior finding through the same `Responses` input and resolution contract used after standalone repairs. Every host rereview receives earlier findings through `PriorFindings`, including findings outside changed paths. Each item reports its prior state, such as open, fixed by a later commit, fixed, or disputed. Those labels are context, not proof. For a confirmed `fixed` resolution, the reviewer cites non-empty candidate lines changed from the review target. A confirmed `not-a-problem` resolution cites overlapping lines in the finding's original file; a confirmed deferral cites an answered Decision. A rejected or missing check leaves the finding open; a missing check does not fail the review. Intent text is not evidence. A blocking finding that conflicts with an earlier finding appears under `conflicts` in the review and `host_result`. The finding does not remain outstanding. After the host accepts a review head with `accept-head`, rereviews compare finding lines with each accepted head. They dismiss findings on byte-identical lines unless the reviewer marks `target_introduced`. `host_result.dismissal_reasons` explains these dismissals as out of scope and unchanged since the accepted head. Greenhouse does not edit the worktree or require an uncommitted edit for a host's `fixed` claim. The reviewer checks the committed candidate independently.
+The reviewer receives each response with its prior finding through the same `Responses` input and resolution contract used after standalone repairs. Every host rereview receives earlier findings through `PriorFindings`, including findings outside changed paths. Each item reports its prior state, such as open, fixed by a later commit, fixed, or disputed. Those labels are context, not proof. The review checks them under the [carried findings](pipeline.md#carried-findings) rule. A blocking finding that conflicts with an earlier finding appears under `conflicts` in the review and `host_result`. The finding does not remain outstanding. After the host accepts a review head with `accept-head`, rereviews compare finding lines with each accepted head. They dismiss findings on byte-identical lines unless the reviewer marks `target_introduced`. `host_result.dismissal_reasons` explains these dismissals as out of scope and unchanged since the accepted head. Greenhouse does not edit the worktree or require an uncommitted edit for a host's `fixed` claim. The reviewer checks the committed candidate independently.
 
-A settled `host_result` includes `resolutions` when the review checked responses or prior findings. Each check may include `kind`, `file`, `start` and `end`. Fixed resolutions need a candidate range overlapping lines changed from the review target; not-a-problem resolutions need a range overlapping the original finding location. Deferred resolutions rely on their answered Decision. Missing checks leave findings open and do not fail the review.
+A settled `host_result` includes `resolutions` when the review checked responses or prior findings. A confirmed check may carry `kind`, `file`, `start` and `end`.
 
 ```json
 {
@@ -371,7 +371,7 @@ A settled `host_result` includes `resolutions` when the review checked responses
 }
 ```
 
-The reviewer may omit a check; the finding stays open and the review continues. For `fixed`, `confirmed` means the candidate resolves the finding. For `disputed`, `confirmed` means the prior finding was not a defect. `rejected` means the reviewer did not confirm closure, so the finding stays open. A defect that remains must also appear in `findings`. Duplicate or unknown checks make the review inconclusive. Hosts must still read `verdict` and `current`; responses do not change verdict semantics.
+For `disputed`, `confirmed` means the prior finding was not a defect. A defect that remains must also appear in `findings`. Hosts must still read `verdict` and `current`; responses do not change verdict semantics.
 
 ## Request examples
 

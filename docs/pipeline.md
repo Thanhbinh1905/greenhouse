@@ -73,7 +73,21 @@ A conflict aborts the merge, opens a gate and parks the run. The author has two 
 
 ### Review findings
 
-Every review checks each carried finding against the candidate, including findings outside changed paths. A confirmed fixed resolution cites non-empty candidate lines changed from the review target. A confirmed not-a-real-problem resolution cites overlapping lines in the finding's original file; a deferred resolution cites its answered Decision. Rejected or unanswered findings stay open, and missing answers do not fail the review. P0 and P1 findings with valid actions remain blocking until resolved or accepted. P2 and P3 never block; they stay visible with their resolution state. Inspect and PR text separate open from resolved findings.
+Actionable findings go to a repair or a decision, as the [mode](#modes-and-decisions) decides. A P3 finding, or one without an action, is informational: it stays visible and blocks nothing.
+
+#### Carried findings
+
+Every review receives each open finding from earlier reviews, including a finding outside the changed paths, and returns a `resolutions` item for it: `check` is `confirmed` or `rejected`, with a `reason`. A confirmed item also names a `kind` and its evidence:
+
+| `kind` | Meaning | Evidence |
+| --- | --- | --- |
+| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the finding's head or the review base. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
+| `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
+| `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
+
+A finding stays open when the reviewer rejects it, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. Intent text alone is not evidence.
+
+A review split by size or into feature shards gives each finding to one part or shard. Independent passes all receive it and must agree. P2 and P3 findings are checked the same way and never block. Inspect and the PR text list open and resolved findings separately.
 
 ### Command stages
 
@@ -241,9 +255,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-A later independent review receives every open carried finding, including findings outside the changed paths. The reviewer must assess each finding against the candidate code and return a resolution check with a reason. A confirmed `fixed` check cites non-empty candidate lines changed from the review target. A confirmed `not-a-problem` check cites overlapping lines in the finding's original file. A confirmed `deferred` check cites an answered Decision. A rejected or missing check leaves the finding open; a missing check is recorded as `not-answered` and does not fail the review. Text in `Intent` is not evidence.
-
-The reviewer must report a finding again when it remains true. A finding that is reported again reopens any earlier resolution. In sharded reviews, each carried finding is assigned to one shard; the shard reviewer may read other candidate files to assess it. Conflicting or missing answers across review passes leave the finding open. P2 findings use the same checks but do not block. `run.pipeline.resolutions` records each review, candidate, kind, evidence file and line range.
+The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each check with its review, candidate, kind and evidence.
 
 ### The review cap
 
