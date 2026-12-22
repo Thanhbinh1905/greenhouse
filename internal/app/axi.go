@@ -124,6 +124,8 @@ func nameNext(v engine.Response) engine.Response {
 		next := v.Next
 		if strings.HasPrefix(reason, "configuration: ") && slices.Contains(v.Actions, "migrate") {
 			next = "greenhouse axi migrate --reason '<why>'"
+		} else if next == "" && v.Run != nil && v.Run.Host != nil {
+			continue
 		} else if next == "" {
 			next = "greenhouse axi new --run " + v.RunID
 		}

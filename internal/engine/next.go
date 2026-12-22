@@ -256,8 +256,8 @@ func hostNext(r *Run, moved bool, w candidateWork) string {
 		return "git -C " + shellQuote(w.Worktree) + " stash push --include-untracked"
 	case w.Owned:
 		return "git -C " + shellQuote(r.Submitted.Worktree) + " merge " + w.Ref
-	case r.ReviewUsed == 0 && r.Review == nil:
-		return command(r, "new")
+	case !moved && (r.Review == nil && r.Pipeline == nil || r.Status == "clean-review" || r.Status == "ci-ready" || r.Status == "locally-ready"):
+		return ""
 	}
 	b, _ := json.Marshal(fields)
 	return "printf '%s' " + shellQuote(string(b)) + " | greenhouse axi"

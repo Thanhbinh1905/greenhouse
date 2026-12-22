@@ -350,3 +350,45 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 		}
 	}
 }
+
+func TestStoppedHostRunNamesTheCommandThatContinues(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, _ := pipelineFixture(t, stoppedPlan)
+	s := &stoppedRun{t: t, bin: bin, repo: repo, home: home, root: filepath.Dir(home)}
+	for name, value := range map[string]string{"review-mode": "findings", "fix-content": "APPEND", "fix-then-review": "docs-missing"} {
+		s.flag(name, value)
+	}
+	inspect := `printf '%s' '{"version":2,"op":"inspect","host":{"name":"fake-host","id":"task-7"}}' | greenhouse axi`
+	v := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
+	v = hostCall(t, bin, repo, home, v, "new", "host-takeover", nil)
+	if v["outcome"] != "ok" || v["next"] != nil {
+		t.Fatalf("an unstarted host run: error %v, next %v", v["error"], v["next"])
+	}
+	v = hostCall(t, bin, repo, home, v, "apply", "host-apply", map[string]any{"settings": map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}})
+	v = hostCall(t, bin, repo, home, v, "resolve-rules", "host-rules", nil)
+	v = hostCall(t, bin, repo, home, v, "validate", "host-validate", map[string]any{"candidate": strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")), "target": s.advanceTarget("upstream.txt"), "intent": "Change the sample"})
+	if v["outcome"] != "ok" {
+		t.Fatal(v["error"])
+	}
+	stopped := runOf(t, s.settle().v)
+	fixed := strings.TrimSpace(git(t, repo, "rev-parse", stopped["pipeline"].(map[string]any)["ref"].(string)))
+	s.commit(repo, "author.txt")
+
+	merge, _ := s.shell(inspect)["next"].(string)
+	if !strings.HasPrefix(merge, "git -C '"+repo+"' merge ") {
+		t.Fatalf("next = %q, want the merge that publishes the fixer's commits", merge)
+	}
+	c := exec.Command("sh", "-c", merge)
+	c.Dir = t.TempDir()
+	c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e.invalid", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e.invalid")
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v: %s", merge, err, b)
+	}
+	git(t, repo, "merge-base", "--is-ancestor", fixed, "HEAD")
+
+	next, _ := s.shell(inspect)["next"].(string)
+	run := runOf(t, s.shell(next))
+	if run["host"] == nil || run["id"] == stopped["id"] || run["submitted"].(map[string]any)["head"] != strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")) {
+		t.Fatalf("%s gave no fresh host run on the merged head: host %v, submitted %v", next, run["host"], run["submitted"])
+	}
+}

@@ -101,7 +101,8 @@ Every host request carries `host`:
 | Paused, source unchanged | A `resume` request |
 | Uncommitted edits in the candidate worktree | `git -C <candidate worktree> stash push --include-untracked`, which keeps the edits |
 | Unpublished candidate commits | `git -C <source worktree> merge <candidate ref>`, which publishes the commits into the source branch |
-| Stopped, no review yet | `greenhouse axi new`, which a standalone client may also run |
+| Not started, source unchanged | Empty; the host sends `apply`, `resolve-rules`, then `review` or `validate` |
+| Finished, source unchanged | Empty |
 | Otherwise | A `new` request |
 
 Each request pipes complete JSON, with the host identity and current run identities, into `greenhouse axi`. Greenhouse has no request that publishes or stashes candidate work for a host, because the host owns candidate custody. After the Git command, `inspect` returns the next one.
