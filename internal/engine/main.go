@@ -557,7 +557,11 @@ func view(s *Store, r *Run) Response {
 		if v.LocalValidation != nil {
 			v.LocalValidation.SourceMatches = e == nil && id == r.Submitted
 		}
-		v.Delivery = deliveryView(r, id, e)
+		if r.Review == nil || r.Review.Unverifiable == "" {
+			v.Delivery = deliveryView(r, id, e)
+		} else {
+			v.Delivery = nil
+		}
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
 		if held {
