@@ -65,8 +65,19 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 	slowServer, slowClient := net.Pipe()
 	defer func() { _ = slowClient.Close() }()
 	connections <- slowServer
-	if err := json.NewEncoder(slowClient).Encode(Request{Version: 2, Op: "inspect", Path: repo}); err != nil {
+	if _, err := io.WriteString(slowClient, `{"version":2,`); err != nil {
 		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := io.WriteString(slowClient, `"op":"inspect","path":"`+repo+`"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := slowClient.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var slowResponse Response
+	if err := json.NewDecoder(slowClient).Decode(&slowResponse); err != nil || slowResponse.Outcome != "ok" {
+		t.Fatalf("slow client did not receive its answer: response=%+v error=%v", slowResponse, err)
 	}
 	for _, op := range []string{"inspect", "watch", "models"} {
 		t.Run(op, func(t *testing.T) {
@@ -89,12 +100,15 @@ func TestReadsDuringBlockedCommit(t *testing.T) {
 				}
 				return
 			}
-			var got Response
-			if err := json.NewDecoder(client).Decode(&got); err != nil {
-				t.Fatalf("%s blocked on durable write: %v", op, err)
-			}
-			if got.Outcome == "" {
-				t.Fatal("read returned no outcome")
+			select {
+			case queued := <-pending:
+				var got Request
+				if err := json.NewDecoder(queued).Decode(&got); err != nil || got.Op != op {
+					t.Fatalf("%s was not queued for the main loop: request=%+v error=%v", op, got, err)
+				}
+				_ = queued.Close()
+			case <-time.After(time.Second):
+				t.Fatalf("%s was not queued while the commit was active", op)
 			}
 		})
 	}

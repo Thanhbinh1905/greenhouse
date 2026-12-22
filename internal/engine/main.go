@@ -1840,6 +1840,9 @@ func Daemon(h string) (retErr error) {
 		dec := json.NewDecoder(io.LimitReader(c, 65536))
 		dec.DisallowUnknownFields()
 		e = dec.Decode(&q)
+		if queued, ok := c.(*queuedConnection); ok && q.Op == "watch" {
+			q.WaitMS = max(0, q.WaitMS-int(time.Since(queued.arrived).Milliseconds()))
+		}
 		var v Response
 		committed := events.seq
 		if e == nil && q.Op == "stop" {
