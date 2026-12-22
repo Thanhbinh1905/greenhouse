@@ -78,7 +78,7 @@ func TestCleanupDiagnosticsRemovesOnlyExpiredSettledRunArtifacts(t *testing.T) {
 	old := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
 	recent := now.Add(-29 * 24 * time.Hour).Format(time.RFC3339Nano)
 	s := &Store{home: home, Runs: map[string]*Run{
-		"old":    {ID: "old", Status: "clean-review", SettledAt: old, Review: &Execution{ID: "execution-old", Status: "clean-review", StartedAt: now.Add(-32 * 24 * time.Hour)}},
+		"old":    {ID: "old", Status: "clean-review", SettledAt: old, Review: &Execution{ID: "execution-old", Status: "clean-review", StartedAt: now.Add(-32 * 24 * time.Hour)}, Attempts: []Attempt{{Execution: "active-execution"}}},
 		"recent": {ID: "recent", Status: "clean-review", SettledAt: recent, Review: &Execution{ID: "execution-recent", Status: "clean-review", StartedAt: now.Add(-29 * 24 * time.Hour)}},
 		"active": {ID: "active", Status: "running", Review: &Execution{ID: "execution-active", Status: "running", StartedAt: now.Add(-40 * 24 * time.Hour)}},
 	}}
@@ -313,6 +313,12 @@ func TestDiagnosticsCleanupResultKeepsActiveAndChangedRuns(t *testing.T) {
 	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old, Attempts: []Attempt{{Execution: "new"}}}
 	if applyDiagnosticsCleanup(current, result) {
 		t.Fatal("cleanup removed a same-time run with a new execution")
+	}
+	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: old}
+	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: old, Executions: []string{"old", "removed"}}
+	result = diagnosticsCleanupResult{records: retentionIndex{"run": current.Retention["run"]}, finished: []string{"run"}}
+	if applyDiagnosticsCleanup(current, result) {
+		t.Fatal("cleanup removed a run whose execution set shrank")
 	}
 	current.Runs["run"] = &Run{ID: "run", Status: "complete", SettledAt: time.Now().UTC().Format(time.RFC3339Nano), Attempts: []Attempt{{Execution: "new"}}}
 	current.Retention["run"] = diagnosticRetentionRecord{SettledAt: current.Runs["run"].SettledAt, Executions: []string{"new"}}

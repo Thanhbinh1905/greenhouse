@@ -90,11 +90,15 @@ func diagnosticRetentionMatchesRun(r *Run, record diagnosticRetentionRecord) boo
 		recorded[id] = true
 	}
 	for id := range runExecutionIDs(r) {
-		if id != "" && !recorded[id] {
+		if id == "" {
+			continue
+		}
+		if !recorded[id] {
 			return false
 		}
+		delete(recorded, id)
 	}
-	return true
+	return len(recorded) == 0
 }
 
 func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) {
