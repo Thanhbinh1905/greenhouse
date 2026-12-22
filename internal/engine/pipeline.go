@@ -1546,11 +1546,19 @@ func worktreeClean(dir, head string) error {
 	}
 	if len(b) != 0 {
 		paths := make([]string, 0, 5)
-		for _, entry := range nulSeparatedNames(b) {
-			if len(entry) > 3 && entry[2] == ' ' {
-				paths = append(paths, entry[3:])
+		entries := nulSeparatedNames(b)
+		for i := 0; i < len(entries); i++ {
+			entry := entries[i]
+			if len(entry) < 4 || entry[2] != ' ' {
+				continue
 			}
-			if len(paths) == 5 {
+			paths = append(paths, entry[3:])
+			if strings.ContainsAny(entry[:2], "RC") && i+1 < len(entries) {
+				i++
+				paths = append(paths, entries[i])
+			}
+			if len(paths) >= 5 {
+				paths = paths[:5]
 				break
 			}
 		}
