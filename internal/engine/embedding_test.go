@@ -708,6 +708,9 @@ printf '%s\n' 'diff --git a/sample.txt b/sample.txt' '--- a/sample.txt' '+++ b/s
 	if result["status"] != "outstanding-findings" || len(findings) != 2 {
 		t.Fatalf("a clean review without resolution answers must keep carried findings open: %v", result)
 	}
+	if status := runOf(t, v)["status"]; status != "outstanding-findings" {
+		t.Fatalf("run status must agree with the host result: %v", status)
+	}
 	if carried, ok = result["carried_findings"].([]any); !ok || len(carried) != 2 {
 		t.Fatalf("host result must retain the prior disposition record: %v", result)
 	}

@@ -39,6 +39,14 @@ func TestDeferredCheckWithoutAResponseIsNotFixed(t *testing.T) {
 	}
 }
 
+func TestFollowUpSilenceKeepsAnEarlierConfirmation(t *testing.T) {
+	finding := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "early.go", Start: 3, End: 3}}
+	first := &Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "bound checked"}}}
+	if got := mergeFollowupResult(first, &Verdict{}, []string{"late.go"}, []PriorFinding{finding}).Resolutions; len(got) != 1 || got[0].Check != "confirmed" {
+		t.Fatalf("a follow-up that gave no answer reopened the finding: %+v", got)
+	}
+}
+
 const shardFakeReviewer = `#!/usr/bin/python3
 import sys,json,os,time
 if '--list-models' in sys.argv:

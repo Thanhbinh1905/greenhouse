@@ -712,17 +712,6 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: "not answered by the reviewer"})
 		}
 	}
-	for _, check := range prior.Resolutions {
-		if !slices.ContainsFunc(follow.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding }) {
-			index := slices.IndexFunc(merged.Resolutions, func(next ResolutionCheck) bool { return next.Finding == check.Finding })
-			notAnswered := ResolutionCheck{Finding: check.Finding, Check: "rejected", Reason: "not answered by the reviewer"}
-			if index < 0 {
-				merged.Resolutions = append(merged.Resolutions, notAnswered)
-			} else {
-				merged.Resolutions[index] = notAnswered
-			}
-		}
-	}
 	return &merged
 }
 

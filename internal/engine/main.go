@@ -2281,7 +2281,11 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		if status == "clean-review" {
 			actionable, informational := Outstanding(r)
-			if len(actionable)+len(informational) > 0 {
+			// A host run keeps unanswered inherited findings only in HostHistory.
+			carried := r.Host != nil && slices.ContainsFunc(r.HostHistory, func(prior PriorFinding) bool {
+				return prior.State == "open" || prior.State == "not-answered"
+			})
+			if len(actionable)+len(informational) > 0 || carried {
 				r.Status = "outstanding-findings"
 			}
 		}
