@@ -1647,7 +1647,7 @@ func executeConflictRepair(ctx context.Context, x *Repair, p Pipeline, target st
 		if !save() {
 			return errors.New("progress not accepted")
 		}
-		agentDir, e := os.MkdirTemp(os.Getenv("TMPDIR"), "greenhouse-fixer-")
+		agentDir, e := os.MkdirTemp(os.TempDir(), "greenhouse-fixer-")
 		if e != nil {
 			return e
 		}

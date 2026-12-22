@@ -74,6 +74,37 @@ func waitRepair(t *testing.T, bin, repo, home string) map[string]any {
 		return run["status"] != "writing" && run["status"] != "cancelling"
 	}, "repair did not settle")
 }
+func TestSelectedRepairWithoutDaemonTMPDIR(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := repairFixture(t)
+	stopDaemon(t, home)
+	request := map[string]any{"version": 1, "op": "repair", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": "none", "action_id": "fix-without-tmpdir", "selected": selectedID(t, v)}
+	response := axi(t, bin, repo, home, mustJSON(t, request), "TMPDIR=")
+	if response["outcome"] != "ok" {
+		t.Fatal(response)
+	}
+	done := waitRepair(t, bin, repo, home)
+	if runOf(t, done)["status"] != "fixed-not-independently-rereviewed" {
+		repair := runOf(t, done)["repair"].(map[string]any)
+		if strings.Contains(repair["log"].(string), "mkdir /tmp/") && strings.Contains(repair["log"].(string), "permission denied") {
+			t.Skipf("Sandbox denies the system temporary directory: %s", repair["log"])
+		}
+		t.Fatalf("selected repair did not complete without daemon TMPDIR: %v", done)
+	}
+	repair := runOf(t, done)["repair"].(map[string]any)
+	writable := repair["confinement"].(map[string]any)["writable"].([]any)
+	if len(writable) != 2 || writable[0] != repair["worktree"] {
+		t.Fatalf("unexpected fixer writable paths: %v", writable)
+	}
+	scratch, ok := writable[1].(string)
+	if !ok || filepath.Dir(scratch) == os.Getenv("TMPDIR") || !strings.HasPrefix(filepath.Base(scratch), "greenhouse-fixer-") {
+		t.Fatalf("fixer scratch is not a private temporary directory: %v", writable)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatalf("fixer temporary directory was not cleaned up: %s, %v", scratch, err)
+	}
+}
+
 func TestSelectedRepairWithGlobalGitLFSFilter(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	bin, repo, home, v := repairFixture(t)
