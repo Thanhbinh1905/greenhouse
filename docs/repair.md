@@ -57,7 +57,7 @@ A refusal preserves the candidate commit and the source work.
 
 A repaired head is `fixed-not-independently-rereviewed`. Greenhouse never rereviews or publishes it automatically.
 
-New run is blocked while candidate custody is unpublished or ambiguous.
+A repair that failed or was not handed back does not block the author: see [Continue a stopped run](pipeline.md#continue-a-stopped-run).
 
 ## Resolution responses
 
