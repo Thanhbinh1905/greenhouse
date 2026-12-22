@@ -1941,10 +1941,10 @@ func Daemon(h string) (retErr error) {
 }
 
 func Send(h string, q Request, spawn bool) (Response, error) {
-	return send(h, q, spawn, 0)
+	return send(h, q, spawn, 0, time.Time{})
 }
 
-func send(h string, q Request, spawn bool, attempt int) (v Response, retErr error) {
+func send(h string, q Request, spawn bool, attempt int, deadline time.Time) (v Response, retErr error) {
 	if q.Op == "stop" {
 		spawn = false
 	}
@@ -2014,7 +2014,10 @@ func send(h string, q Request, spawn bool, attempt int) (v Response, retErr erro
 		}
 	}()
 	limit := clientDeadline(q)
-	if err := c.SetDeadline(time.Now().Add(limit)); err != nil {
+	if deadline.IsZero() {
+		deadline = time.Now().Add(limit)
+	}
+	if err := c.SetDeadline(deadline); err != nil {
 		return v, err
 	}
 	if e = json.NewEncoder(c).Encode(q); e == nil {
@@ -2023,7 +2026,7 @@ func send(h string, q Request, spawn bool, attempt int) (v Response, retErr erro
 	if q.Op == "inspect" && attempt < 10 && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, syscall.ECONNRESET)) {
 		_ = c.Close()
 		c = nil
-		return send(h, q, spawn, attempt+1)
+		return send(h, q, spawn, attempt+1, deadline)
 	}
 	if e != nil {
 		if errors.Is(e, os.ErrDeadlineExceeded) {
