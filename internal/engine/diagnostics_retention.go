@@ -191,85 +191,89 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) ([]string, error) 
 		} else if !diagnosticsExpired(run, now) {
 			continue
 		}
-		stateCommitMu.Lock()
-		matches, stateErr := cleanupStateMatches(home, s, id)
-		if stateErr != nil {
-			stateCommitMu.Unlock()
-			errs = append(errs, stateErr)
-			continue
-		}
-		if !matches {
-			stateCommitMu.Unlock()
-			continue
-		}
-		transcriptLock.Lock()
-		if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
-			errs = append(errs, err)
-		}
-		transcriptLock.Unlock()
-		logLock.Lock()
-		for _, step := range []string{"review", "repair", "sync", "test", "docs", "lint", "push", "pr", "ci"} {
-			if err := removeKnownFile(filepath.Join(home, "logs", id, step+".log")); err != nil {
+		cleaned := func() bool {
+			stateCommitMu.Lock()
+			defer stateCommitMu.Unlock()
+			matches, stateErr := cleanupStateMatches(home, s, id)
+			if stateErr != nil {
+				errs = append(errs, stateErr)
+				return false
+			}
+			if !matches {
+				return false
+			}
+			transcriptLock.Lock()
+			if err := removeKnownFile(filepath.Join(home, "transcripts", id+".log")); err != nil {
 				errs = append(errs, err)
 			}
-		}
-		logLock.Unlock()
-		ids := runExecutionIDs(run)
-		for _, execution := range record.Executions {
-			ids[execution] = true
-		}
-		for execution := range ids {
-			if execution == "" || strings.ContainsAny(execution, `/\\*?[]`) {
-				continue
-			}
-			executorDir := filepath.Join(home, "executors")
-			if !safeDirectory(executorDir) {
-				if _, err := os.Lstat(executorDir); !os.IsNotExist(err) {
-					pending = true
-				}
-				continue
-			}
-			pattern := filepath.Join(executorDir, execution+".*.json")
-			records, _ := filepath.Glob(pattern)
-			for _, recordPath := range records {
-				base := strings.TrimSuffix(recordPath, ".json")
-				if !regularFile(recordPath) || !executorRecordName(executorDir, execution, recordPath) {
-					continue
-				}
-				var record struct {
-					Reaped bool `json:"reaped"`
-				}
-				recordData, readErr := os.ReadFile(recordPath)
-				if readErr != nil || json.Unmarshal(recordData, &record) != nil || !record.Reaped {
-					pending = true
-					continue
-				}
-				lease := base + ".lease"
-				if regularFile(lease) && executorLeaseHeld(lease) {
-					pending = true
-					continue
-				}
-				clean := true
-				for _, suffix := range []string{".out", ".err"} {
-					if err := removeKnownFile(base + suffix); err != nil {
-						errs = append(errs, err)
-						clean = false
-					}
-				}
-				if clean {
-					if err := removeKnownFile(lease); err != nil {
-						errs = append(errs, err)
-						clean = false
-					}
-				}
-				if clean {
-					if err := removeKnownFile(recordPath); err != nil {
-						errs = append(errs, err)
-					}
+			transcriptLock.Unlock()
+			logLock.Lock()
+			for _, step := range []string{"review", "repair", "sync", "test", "docs", "lint", "push", "pr", "ci"} {
+				if err := removeKnownFile(filepath.Join(home, "logs", id, step+".log")); err != nil {
+					errs = append(errs, err)
 				}
 			}
+			logLock.Unlock()
+			ids := runExecutionIDs(run)
+			for _, execution := range record.Executions {
+				ids[execution] = true
+			}
+			for execution := range ids {
+				if execution == "" || strings.ContainsAny(execution, `/\\*?[]`) {
+					continue
+				}
+				executorDir := filepath.Join(home, "executors")
+				if !safeDirectory(executorDir) {
+					if _, err := os.Lstat(executorDir); !os.IsNotExist(err) {
+						pending = true
+					}
+					continue
+				}
+				pattern := filepath.Join(executorDir, execution+".*.json")
+				records, _ := filepath.Glob(pattern)
+				for _, recordPath := range records {
+					base := strings.TrimSuffix(recordPath, ".json")
+					if !regularFile(recordPath) || !executorRecordName(executorDir, execution, recordPath) {
+						continue
+					}
+					var record struct {
+						Reaped bool `json:"reaped"`
+					}
+					recordData, readErr := os.ReadFile(recordPath)
+					if readErr != nil || json.Unmarshal(recordData, &record) != nil || !record.Reaped {
+						pending = true
+						continue
+					}
+					lease := base + ".lease"
+					if regularFile(lease) && executorLeaseHeld(lease) {
+						pending = true
+						continue
+					}
+					clean := true
+					for _, suffix := range []string{".out", ".err"} {
+						if err := removeKnownFile(base + suffix); err != nil {
+							errs = append(errs, err)
+							clean = false
+						}
+					}
+					if clean {
+						if err := removeKnownFile(lease); err != nil {
+							errs = append(errs, err)
+							clean = false
+						}
+					}
+					if clean {
+						if err := removeKnownFile(recordPath); err != nil {
+							errs = append(errs, err)
+						}
+					}
+				}
+			}
+			return true
+		}()
+		if !cleaned {
+			continue
 		}
-		stateCommitMu.Unlock()
 		if recorded && !pending && len(errs) == initialErrors {
 			finished = append(finished, id)
 		}
