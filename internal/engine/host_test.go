@@ -251,10 +251,30 @@ func TestCrossHostReplacementSafety(t *testing.T) {
 				t.Errorf("settled %s %s refused: %s", status, op, got)
 			}
 		}
-		for _, q := range []Request{{Op: "new"}, {Op: "review", Host: requester}, {Op: "new", Host: &Host{Name: "", ID: "invalid"}}} {
+		for _, q := range []Request{{Op: "new"}, {Op: "new", Client: "axi"}, {Op: "review", Host: requester}, {Op: "new", Host: &Host{Name: "", ID: "invalid"}}} {
 			if got := hostRefusal(r, q); got == "" {
 				t.Errorf("settled %s admitted unauthorized request: %+v", status, q)
 			}
+		}
+	}
+	if got := hostRefusal(&Run{Host: owner, Status: "outstanding-findings"}, Request{Op: "new", Client: "axi-new"}); got != "" {
+		t.Errorf("standalone new refused settled host-owned run: %s", got)
+	}
+	for _, status := range []string{"unconfigured", "needs-decision"} {
+		r := &Run{Host: owner, Status: status}
+		if got := hostRefusal(r, Request{Op: "new", Client: "axi-new"}); got != "" {
+			t.Errorf("standalone new refused settled host-owned %s run: %s", status, got)
+		}
+	}
+	for _, configure := range []func(*Run){
+		func(r *Run) { r.ReviewUsed = 1 },
+		func(r *Run) { r.Review = &Execution{Status: "clean-review"} },
+		func(r *Run) { r.Pipeline = &Pipeline{Worktree: "private"}; r.Candidate = "candidate" },
+	} {
+		r := &Run{Host: owner, Status: "outstanding-findings"}
+		configure(r)
+		if got := hostRefusal(r, Request{Op: "new", Client: "axi-new"}); got == "" {
+			t.Errorf("standalone new replaced host run with review or custody: %+v", r)
 		}
 	}
 }

@@ -1010,7 +1010,16 @@ func handleRequest(s *Store, q Request) Response {
 			candidate.RuleSnapshots = append(candidate.RuleSnapshots, resolveRules(&candidate))
 			*r = candidate
 		} else if q.Intent != "" && q.Intent != r.Intent {
-			return fail("intent is immutable after preparation", r)
+			command := "greenhouse axi new"
+			if r.Pipeline != nil && r.Pipeline.Open() != nil && pipelineCustody(r) {
+				for _, choice := range []string{"discard", "rethink"} {
+					if slices.Contains(r.Pipeline.Open().Options, choice) {
+						command = "greenhouse axi decide " + choice + ` --reason "release the stopped pipeline" && greenhouse axi new`
+						break
+					}
+				}
+			}
+			return fail("intent is immutable after preparation; start a fresh input with `"+command+"`", r)
 		}
 		if r.Pipeline == nil {
 			return fail("prepare under the full preset first", r)

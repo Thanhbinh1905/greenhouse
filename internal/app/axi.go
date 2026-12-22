@@ -16,11 +16,15 @@ func axiCommand(home, path string, args []string) (engine.Response, error) {
 	var zero engine.Response
 	op := args[0]
 	switch op {
-	case "inspect", "watch", "pipeline", "decide", "cancel", "transcript", "logs":
+	case "inspect", "watch", "pipeline", "decide", "cancel", "new", "transcript", "logs":
 	default:
 		return zero, fmt.Errorf("unsupported AXI command: %s", op)
 	}
-	q := engine.Request{Version: engine.MaxVersion, Op: op, Path: path, Client: "axi"}
+	client := "axi"
+	if op == "new" {
+		client = "axi-new"
+	}
+	q := engine.Request{Version: engine.MaxVersion, Op: op, Path: path, Client: client}
 	flags := flag.NewFlagSet(op, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&q.RunID, "run", "", "run identity")
@@ -69,7 +73,7 @@ func axiCommand(home, path string, args []string) (engine.Response, error) {
 		}
 		q.WaitMS = int(wait.Milliseconds())
 	}
-	mutation := op == "pipeline" || op == "decide" || op == "cancel"
+	mutation := op == "pipeline" || op == "decide" || op == "cancel" || op == "new"
 	if mutation {
 		state, err := engine.Send(home, engine.Request{Version: q.Version, Op: "inspect", Path: path, RunID: q.RunID}, true)
 		if err != nil || state.Outcome != "ok" {

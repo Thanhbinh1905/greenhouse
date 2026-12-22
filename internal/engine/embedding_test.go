@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -58,6 +59,33 @@ func hostPrepare(t *testing.T, bin, repo, home string, v map[string]any, target,
 		}
 	}
 	return v
+}
+
+func TestStandaloneFreshInputReplacesSettledHostRunBeforeReview(t *testing.T) {
+	t.Parallel()
+	bin, repo, home := fixture(t)
+	attached := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
+	if attached["outcome"] != "ok" {
+		t.Fatal(attached)
+	}
+	prepared := hostPrepare(t, bin, repo, home, attached, strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")), "-replaceable")
+	if runOf(t, prepared)["review_used"] != float64(0) {
+		t.Fatal("test unexpectedly started review")
+	}
+	cmd := exec.Command(bin, "axi", "new")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GREENHOUSE_HOME="+home, "HOME="+filepath.Dir(home), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "PI_CODING_AGENT_DIR="+filepath.Join(filepath.Dir(home), "native-agent"))
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("new: %v: %s", err, output)
+	}
+	var next map[string]any
+	if err := json.Unmarshal(output, &next); err != nil {
+		t.Fatalf("decode new: %v: %s", err, output)
+	}
+	if next["outcome"] != "ok" || next["run_id"] == prepared["run_id"] || runOf(t, next)["host"] != nil {
+		t.Fatalf("standalone new did not replace settled host-owned input: %v", next)
+	}
 }
 
 func TestEmbeddedHostLocalValidationUsesTrustedPipeline(t *testing.T) {
@@ -865,6 +893,10 @@ while not os.path.exists(root+'/release-review') and time.time()<deadline:
 	oldRun, _ := json.Marshal(runOf(t, v))
 	if v["host_result"].(map[string]any)["status"] != "outstanding-findings" {
 		t.Fatalf("first host review did not settle with findings: %v", v)
+	}
+	standaloneRequest, _ := json.Marshal(map[string]any{"version": 2, "op": "new", "run_id": v["run_id"], "expected": v["token"], "input_id": v["input_id"], "gate_id": v["gate_id"], "action_id": "standalone-new-after-host-review"})
+	if refused := axi(t, bin, repo, home, string(standaloneRequest)); refused["outcome"] != "refused" || !strings.Contains(refused["error"].(string), "owned by host") {
+		t.Fatalf("standalone new replaced a reviewed host-owned run: %v", refused)
 	}
 	attached := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-8"}}`)
 	if attached["outcome"] != "ok" || attached["run_id"] != v["run_id"] || strings.Join(stringsOf(attached["actions"]), ",") != "attach,inspect" {
