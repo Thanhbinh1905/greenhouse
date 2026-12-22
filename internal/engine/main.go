@@ -964,18 +964,22 @@ func handleRequest(s *Store, q Request) Response {
 		handbackHead = r.Repair.Head
 	}
 	handbackReconcile := q.Op == "handback" && (r.Repair != nil || r.Pipeline != nil) && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && id.Branch == r.Submitted.Branch && id.Head == handbackHead
-	if !replaces && q.Op != "cancel" && q.Op != "recover" && id != effectiveSource(r) && !handbackReconcile {
-		return fail("source head or branch moved", r)
+	moved := id != effectiveSource(r)
+	failTarget := func(msg string) Response {
+		if target, err := repository.CommittedTarget(id.Worktree, q.Target); err == nil && (moved || target != r.Target) {
+			return failFresh(msg, target, r)
+		}
+		return fail(msg, r)
+	}
+	if !replaces && q.Op != "cancel" && q.Op != "recover" && moved && !handbackReconcile {
+		return failTarget("source head or branch moved")
 	}
 	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
 		r.Status = "cancelling"
 		r.Token = opaque()
 	} else if q.Op != "recover" && (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing" || r.Status == "recovery-required") {
 		if r.Status == "recovery-required" {
-			if target, err := repository.CommittedTarget(id.Worktree, q.Target); err == nil && target != r.Target {
-				return failFresh("run cannot progress; use recover and resolve its recovery options before retrying", target, r)
-			}
-			return fail("run cannot progress; use recover and resolve its recovery options before retrying", r)
+			return failTarget("run cannot progress; use recover and resolve its recovery options before retrying")
 		}
 		return fail("unsafe replacement or mutation; explicit recovery required", r)
 	}

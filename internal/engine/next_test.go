@@ -239,14 +239,14 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 		return s
 	}
 
-	const nothing, commit, target = "nothing", "new commit", "target moved"
+	const nothing, commit, target, both = "nothing", "new commit", "target moved", "new commit and target moved"
 	for _, row := range []struct {
 		state string
 		setup func(*testing.T) *stoppedRun
 		want  map[string]string
 	}{
 		{"stage stopped", docs, map[string]string{nothing: "rerun", commit: "new", target: "new"}},
-		{"stage stopped, fixer commit", docsFixed, map[string]string{commit: "rerun-from-start", target: "rerun-from-start"}},
+		{"stage stopped, fixer commit", docsFixed, map[string]string{commit: "rerun-from-start", target: "rerun-from-start", both: "rerun-from-start"}},
 		{"stage stopped, human commit", human(docs), map[string]string{nothing: "rerun-from-start", commit: "rerun-from-start"}},
 		{"delivery retries exhausted", push, map[string]string{nothing: "pipeline"}},
 		{"cancelled", cancelled, map[string]string{nothing: "pipeline", commit: "new"}},
@@ -256,7 +256,7 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 		{"sync conflict", conflict, map[string]string{nothing: "resolve-conflict", commit: "new", target: "new"}},
 		{"paused", paused, map[string]string{nothing: "resume", commit: "new", target: "new"}},
 		{"paused, human commit", human(paused), map[string]string{commit: "rerun-from-start", target: "rerun-from-start"}},
-		{"recovery-required", recovery, map[string]string{nothing: "recover", commit: "recover --run RUN --choice new-run", target: "recover --run RUN --choice new-run"}},
+		{"recovery-required", recovery, map[string]string{nothing: "recover", commit: "recover --run RUN --choice new-run", target: "recover --run RUN --choice new-run", both: "recover --run RUN --choice new-run"}},
 		{"ready, candidate differs", ready, map[string]string{nothing: "handback", commit: "new", target: "new"}},
 		{"ready, fixer commit", readyFixed, map[string]string{commit: "rerun-from-start", target: "rerun-from-start"}},
 		{"ready, nothing to hand back", handedBack, map[string]string{nothing: "", commit: "new", target: "new"}},
@@ -286,7 +286,10 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 				case commit:
 					s.commit(s.repo, "author.txt")
 					stopped = s.shell("greenhouse axi inspect")
-				case target:
+				case target, both:
+					if act == both {
+						s.commit(s.repo, "author.txt")
+					}
 					moved := s.advanceTarget("later.txt")
 					stopped = s.shell("greenhouse axi pipeline --intent " + shellQuote(old["intent"].(string)) + " --target " + moved)
 					if stopped["outcome"] != "refused" || !strings.Contains(stopped["error"].(string), stopped["next"].(string)) {
