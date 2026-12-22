@@ -519,8 +519,9 @@ func view(s *Store, r *Run) Response {
 		v.Token = r.Token
 		v.Gate = currentGate(r)
 		id, e := repository.Resolve(r.Submitted.Worktree)
+		expectedSource := effectiveSource(r)
 		if v.LocalValidation != nil {
-			v.LocalValidation.SourceMatches = e == nil && id == r.Submitted
+			v.LocalValidation.SourceMatches = e == nil && id == expectedSource
 		}
 		v.Delivery = deliveryView(r, id, e)
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
@@ -529,7 +530,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "another run holds unpublished or ambiguous candidate custody for "+writerScope(r.Submitted)+"; writer actions blocked")
 		}
 		if safe {
-			if id == r.Submitted {
+			if id == expectedSource {
 				v.Actions = append(v.Actions, "apply", "save", "resolve-rules")
 				if !held && r.Status == "outstanding-findings" && r.Repair == nil && r.RepairUsed == 0 && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit && repairable(r) {
 					v.Actions = append(v.Actions, "repair")
@@ -566,7 +567,7 @@ func view(s *Store, r *Run) Response {
 			}
 			v.Actions = append(v.Actions, "new")
 		}
-		if e != nil || id != r.Submitted {
+		if e != nil || id != expectedSource {
 			if r.Status == "clean-review" || r.Status == "outstanding-findings" {
 				snapshot := *r
 				snapshot.Status = "stale"
@@ -583,16 +584,16 @@ func view(s *Store, r *Run) Response {
 		if r.Pause != nil {
 			v.Explanation = pauseSentence(r)
 			v.Blocked = append(v.Blocked, "paused: backend "+r.Pause.Reason)
-			if safe && id == r.Submitted {
+			if safe && id == expectedSource {
 				v.Actions = append(v.Actions, "resume", "rerun")
 				if r.Pause.AutoResumeAt != "" {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}
 			}
-		} else if safe && id == r.Submitted && rerunnable(r) {
+		} else if safe && id == expectedSource && rerunnable(r) {
 			v.Actions = append(v.Actions, "rerun")
 		}
-		if safe && id == r.Submitted && r.Successor == "" && (r.Repair == nil || r.Repair.Handback == "handed-back") && (r.Pause != nil || rerunnable(r)) {
+		if safe && id == expectedSource && r.Successor == "" && (r.Repair == nil || r.Repair.Handback == "handed-back") && (r.Pause != nil || rerunnable(r)) {
 			v.Actions = append(v.Actions, "rerun-from-start")
 		}
 		if r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit {
@@ -607,7 +608,7 @@ func view(s *Store, r *Run) Response {
 		if r.Repair != nil && r.Repair.Status == "fixed-not-independently-rereviewed" {
 			v.Blocked = append(v.Blocked, "fixed but not independently rereviewed")
 		}
-		if r.Review != nil && r.Review.Status == "clean-review" && (e != nil || id != r.Submitted) {
+		if r.Review != nil && r.Review.Status == "clean-review" && (e != nil || id != expectedSource) {
 			v.Blocked = append(v.Blocked, "historical clean review only; source moved")
 		}
 		if rec := r.Recovery; rec != nil {
