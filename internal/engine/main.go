@@ -1941,10 +1941,10 @@ func Daemon(h string) (retErr error) {
 }
 
 func Send(h string, q Request, spawn bool) (Response, error) {
-	return send(h, q, spawn, 0)
+	return send(h, q, spawn, 0, time.Time{})
 }
 
-func send(h string, q Request, spawn bool, attempt int) (v Response, retErr error) {
+func send(h string, q Request, spawn bool, attempt int, deadline time.Time) (v Response, retErr error) {
 	if q.Op == "stop" {
 		spawn = false
 	}
@@ -2013,24 +2013,33 @@ func send(h string, q Request, spawn bool, attempt int) (v Response, retErr erro
 			retErr = errors.Join(retErr, c.Close())
 		}
 	}()
-	if err := c.SetDeadline(time.Now().Add(clientDeadline(q))); err != nil {
+	limit := clientDeadline(q)
+	if deadline.IsZero() {
+		deadline = time.Now().Add(limit)
+	}
+	if err := c.SetDeadline(deadline); err != nil {
 		return v, err
 	}
-	if e = json.NewEncoder(c).Encode(q); e != nil {
-		return v, e
+	if e = json.NewEncoder(c).Encode(q); e == nil {
+		e = json.NewDecoder(c).Decode(&v)
 	}
-	e = json.NewDecoder(c).Decode(&v)
 	if q.Op == "inspect" && attempt < 10 && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, syscall.ECONNRESET)) {
 		_ = c.Close()
 		c = nil
-		return send(h, q, spawn, attempt+1)
+		return send(h, q, spawn, attempt+1, deadline)
 	}
-	if e == nil && q.Op == "stop" && checkVersion(q) == nil && v.Outcome == "refused" &&
+	if e != nil {
+		if errors.Is(e, os.ErrDeadlineExceeded) {
+			e = fmt.Errorf("waited %s: %w", limit, e)
+		}
+		return v, fmt.Errorf("no answer from the daemon, so the result of this %s request is unknown; run `greenhouse axi inspect` to check it: %w", q.Op, e)
+	}
+	if q.Op == "stop" && checkVersion(q) == nil && v.Outcome == "refused" &&
 		(v.Error == "unsupported operation: stop" || strings.HasPrefix(v.Error, "unsupported protocol version") && (v.Protocol == nil || v.Protocol.Max == 1)) {
 		v.Error = "daemon does not support stop; let its work settle, then stop it with SIGTERM to the PID in GREENHOUSE_HOME/pid after confirming that process is the Greenhouse daemon"
 		return v, nil
 	}
-	if e == nil && q.Op == "stop" && v.Outcome == "ok" {
+	if q.Op == "stop" && v.Outcome == "ok" {
 		e = waitDaemonStopped(h, true)
 	}
 	return v, e
@@ -2042,7 +2051,7 @@ func clientDeadline(q Request) time.Duration {
 			return timeout
 		}
 	}
-	return 10*time.Second + time.Duration(q.WaitMS)*time.Millisecond
+	return 2*time.Minute + time.Duration(q.WaitMS)*time.Millisecond
 }
 
 func writeResponse(conn net.Conn, response Response) error {
