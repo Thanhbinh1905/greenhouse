@@ -568,7 +568,7 @@ func view(s *Store, r *Run) Response {
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
 		var work candidateWork
-		if safe {
+		if !executionActive(r) {
 			work = ownedWork(r)
 		}
 		if held {
