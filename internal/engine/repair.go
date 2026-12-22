@@ -325,7 +325,7 @@ func gitHazards(path string) error {
 			return err
 		}
 		if !strings.HasSuffix(entry.Name(), ".sample") && info.Mode().Perm()&0111 != 0 {
-			return errors.New("executable Git hooks unsupported; requirements are not bypassed")
+			return fmt.Errorf("executable Git hook %s unsupported; requirements are not bypassed", filepath.Join(strings.TrimSpace(string(hooks)), entry.Name()))
 		}
 	}
 	return nil
