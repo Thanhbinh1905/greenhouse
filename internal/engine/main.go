@@ -938,7 +938,7 @@ func handleRequest(s *Store, q Request) Response {
 	}
 	handbackReconcile := q.Op == "handback" && (r.Repair != nil || r.Pipeline != nil) && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && id.Branch == r.Submitted.Branch && id.Head == handbackHead
 	releasesGate := q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
-	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != r.Submitted && !handbackReconcile && !releasesGate {
+	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != effectiveSource(r) && !handbackReconcile && !releasesGate {
 		return fail("source head or branch moved", r)
 	}
 	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
