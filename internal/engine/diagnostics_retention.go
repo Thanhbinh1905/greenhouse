@@ -121,6 +121,8 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 		if id == "" || id == "." || id == ".." || filepath.Base(id) != id || strings.ContainsAny(id, `/\\`) {
 			continue
 		}
+		initialErrors := len(errs)
+		pending := false
 		record, recorded := s.Retention[id]
 		if recorded {
 			if !diagnosticsExpired(run, now) {
@@ -155,6 +157,9 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 			}
 			executorDir := filepath.Join(home, "executors")
 			if !safeDirectory(executorDir) {
+				if _, err := os.Lstat(executorDir); !os.IsNotExist(err) {
+					pending = true
+				}
 				continue
 			}
 			pattern := filepath.Join(executorDir, execution+".*.json")
@@ -169,10 +174,12 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 				}
 				recordData, readErr := os.ReadFile(recordPath)
 				if readErr != nil || json.Unmarshal(recordData, &record) != nil || !record.Reaped {
+					pending = true
 					continue
 				}
 				lease := base + ".lease"
 				if regularFile(lease) && executorLeaseHeld(lease) {
+					pending = true
 					continue
 				}
 				clean := true
@@ -194,6 +201,9 @@ func cleanupDiagnostics(home string, s *Store, now time.Time) error {
 					}
 				}
 			}
+		}
+		if recorded && !pending && len(errs) == initialErrors {
+			delete(s.Retention, id)
 		}
 	}
 	return errors.Join(errs...)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
@@ -214,6 +215,58 @@ func TestMigrationPreservesActiveCustodyAndTrust(t *testing.T) {
 	old, err := historicalRun(reloaded, "settled")
 	if err != nil || old == nil {
 		t.Fatalf("settled run lost: %v", err)
+	}
+}
+
+func TestExpiredRemovedDecisionArchivesWithoutDroppingCandidateWork(t *testing.T) {
+	home := t.TempDir()
+	repositoryPath := t.TempDir()
+	git(t, repositoryPath, "init", "-b", "main")
+	git(t, repositoryPath, "config", "user.name", "Test")
+	git(t, repositoryPath, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(repositoryPath, "tracked"), []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repositoryPath, "add", "tracked")
+	git(t, repositoryPath, "commit", "-m", "source")
+	identity, err := repository.Resolve(repositoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.Worktree = filepath.Join(repositoryPath, "removed")
+	candidateTree := git(t, repositoryPath, "rev-parse", "HEAD^{tree}")
+	candidateHead := git(t, repositoryPath, "commit-tree", strings.TrimSpace(candidateTree), "-p", identity.Head, "-m", "unpublished candidate")
+	candidateHead = strings.TrimSpace(candidateHead)
+	git(t, repositoryPath, "update-ref", "refs/heads/greenhouse", candidateHead)
+	s, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s.Runs["decision"] = &Run{ID: "decision", Input: "input", Token: "token", StartedAt: old, Submitted: identity, Candidate: identity.Head, Status: "needs-decision", Configs: []Snapshot{{ID: "config", Settings: s.Defaults}}, Pipeline: &Pipeline{Status: "needs-decision"}}
+	s.Slots[Digest([]string{identity.Repository, identity.Worktree})] = "decision"
+	s.Runs["owned"] = &Run{ID: "owned", Input: "input", Token: "token", StartedAt: old, Submitted: identity, Candidate: candidateHead, Status: "needs-decision", Configs: []Snapshot{{ID: "config", Settings: s.Defaults}}, Pipeline: &Pipeline{Status: "needs-decision", Ref: "refs/heads/greenhouse", Worktree: filepath.Join(repositoryPath, "candidate")}}
+	s.Slots["owned-slot"] = "owned"
+	releaseRemovedWorktrees(s)
+	if _, held := s.Slots[Digest([]string{identity.Repository, identity.Worktree})]; held {
+		t.Fatal("expired decision retained its removed worktree slot")
+	}
+	if s.Slots["owned-slot"] != "owned" || !ownedWork(s.Runs["owned"]).Owned {
+		t.Fatal("candidate-only work was not protected")
+	}
+	if err := persist(home, s); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspected := handleRequest(restarted, Request{Version: 1, Op: "inspect", Path: repositoryPath, RunID: "decision"})
+	if inspected.Outcome != "ok" || inspected.RunID != "decision" {
+		t.Fatalf("inspect --run did not answer after archive: %+v", inspected)
+	}
+	if restarted.Runs["owned"] == nil || restarted.Runs["owned"].Pipeline == nil {
+		t.Fatal("candidate-only work was archived or altered")
 	}
 }
 

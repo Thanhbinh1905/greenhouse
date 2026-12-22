@@ -366,6 +366,22 @@ func persistSnapshotWithWriter(h string, s *Store, write func(string, []byte) er
 			return nil, err
 		}
 	}
+	retention := make(retentionIndex, len(s.Retention))
+	for id, record := range s.Retention {
+		retention[id] = record
+	}
+	_ = cleanupDiagnostics(h, s, time.Now())
+	if len(s.Retention) != len(retention) {
+		cleaned, err := json.Marshal(s)
+		if err == nil {
+			if err = write(filepath.Join(h, "state.json"), cleaned); err == nil {
+				b = cleaned
+			}
+		}
+		if err != nil {
+			s.Retention = retention
+		}
+	}
 	return b, nil
 }
 
@@ -1464,16 +1480,6 @@ func Daemon(h string) (retErr error) {
 	if err := commit(s); err != nil {
 		return err
 	}
-	requestDiagnosticsCleanup := func() {
-		go func() {
-			snapshot, err := load(h)
-			if err != nil {
-				return
-			}
-			_ = cleanupDiagnostics(h, snapshot, time.Now())
-		}()
-	}
-	requestDiagnosticsCleanup()
 	defer func() {
 		for _, cancel := range active {
 			cancel()
@@ -1738,7 +1744,9 @@ func Daemon(h string) (retErr error) {
 		case <-subscribers.C:
 			continue
 		case <-diagnosticsCleanup.C:
-			requestDiagnosticsCleanup()
+			if err := commit(s); err != nil {
+				return err
+			}
 			continue
 		case <-probe:
 			if reconcileRecoveries(s) {

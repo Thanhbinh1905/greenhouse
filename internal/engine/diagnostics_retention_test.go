@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -144,7 +145,7 @@ func TestDiagnosticRetentionIndexSurvivesRestartAndRunPruning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settled := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	settled := time.Now().UTC().Add(-29 * 24 * time.Hour).Format(time.RFC3339Nano)
 	store.Runs["retained-run"] = &Run{ID: "retained-run", Input: "input", Token: "token", Candidate: "head", Status: "complete", Configs: []Snapshot{{ID: "config"}}, SettledAt: settled, Pipeline: &Pipeline{Status: "complete", Stages: []StageResult{{Name: "review", Status: "passed", FinishedAt: settled}}}}
 	if err := persist(home, store); err != nil {
 		t.Fatal(err)
@@ -160,6 +161,118 @@ func TestDiagnosticRetentionIndexSurvivesRestartAndRunPruning(t *testing.T) {
 	delete(restarted.Runs, "retained-run")
 	if err := cleanupDiagnostics(home, restarted, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCleanupDiagnosticsDropsRetentionRecordAfterArtifactsAreGone(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	settled := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s := &Store{Runs: map[string]*Run{}, Retention: retentionIndex{"expired": {SettledAt: settled, Executions: []string{"execution"}}}}
+	transcript := filepath.Join(home, "transcripts", "expired.log")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("expired"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executor := filepath.Join(home, "executors", "execution.0.json")
+	if err := os.MkdirAll(filepath.Dir(executor), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executor, []byte(`{"reaped":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupDiagnostics(home, s, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Retention["expired"]; !ok {
+		t.Fatal("retention record dropped while an executor was not reaped")
+	}
+	if err := os.WriteFile(executor, []byte(`{"reaped":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupDiagnostics(home, s, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Retention["expired"]; ok {
+		t.Fatal("retention record remains after its diagnostics are gone")
+	}
+	missingExecutorHome := t.TempDir()
+	missingExecutor := &Store{Runs: map[string]*Run{}, Retention: retentionIndex{"missing-executor": {SettledAt: settled, Executions: []string{"missing"}}}}
+	if err := cleanupDiagnostics(missingExecutorHome, missingExecutor, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := missingExecutor.Retention["missing-executor"]; ok {
+		t.Fatal("retention record remains after the executor directory is gone")
+	}
+}
+
+func TestPersistDropsExpiredRetentionAfterRunArchive(t *testing.T) {
+	home := t.TempDir()
+	store, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	id := "expired-run"
+	store.Runs[id] = &Run{ID: id, Status: "complete", SettledAt: settled, Configs: []Snapshot{{ID: "config"}}}
+	store.Retention = retentionIndex{id: {SettledAt: settled}}
+	transcript := filepath.Join(home, "transcripts", id+".log")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("expired"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(home, "state.json")
+	state, err := json.Marshal(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, state, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stateWrites := 0
+	if err := persistWithWriter(home, store, func(path string, data []byte) error {
+		if path == statePath {
+			stateWrites++
+			if stateWrites == 2 {
+				return errors.New("injected stop after diagnostic cleanup")
+			}
+		}
+		return os.WriteFile(path, data, 0600)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("diagnostic cleanup did not finish before injected stop: %v", err)
+	}
+	if stateWrites != 2 {
+		t.Fatalf("state writes = %d, want initial commit and failed cleanup commit", stateWrites)
+	}
+	restarted, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := restarted.Retention[id]; !ok {
+		t.Fatal("retention evidence was lost after an interrupted cleanup commit")
+	}
+	if err := persist(home, restarted); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err = load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := restarted.Retention[id]; ok {
+		t.Fatal("expired retention record remains after restart cleanup")
+	}
+	if run, err := historicalRun(restarted, id); err != nil || run == nil {
+		t.Fatalf("run inspect evidence was lost: %v", err)
+	}
+	if _, err := os.Lstat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("expired transcript remains: %v", err)
 	}
 }
 
