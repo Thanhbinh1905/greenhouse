@@ -50,8 +50,9 @@ func reviewPathNames(worktree, base, candidate string) ([]string, error) {
 }
 
 // Git also reports a file as binary when attributes say so or when it holds a
-// single NUL byte, and the candidate controls both. Git's answer only selects
-// the files to inspect; their content decides.
+// single NUL byte, and the candidate controls both, so content must confirm it.
+// Files Git treats as text stay reviewable: legacy encodings such as Shift-JIS
+// look unreadable here.
 func binaryPaths(worktree, base, candidate string) ([]UncoveredPath, error) {
 	stats, err := repository.ReadBounded(worktree, reviewDiffLimit, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--no-relative", "--numstat", "-z", base, candidate, "--")
 	if err != nil {

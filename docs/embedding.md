@@ -231,11 +231,11 @@ Greenhouse reviews the text of a change and lists what it cannot read in `uncove
 
 | Reason | When |
 |---|---|
-| `binary` | The candidate file's content is not text. |
+| `binary` | Git reports the file as binary, and its content is not text. |
 | `binary deleted` | The change deletes such a file. |
 | `vendored` | The target commit marks the file `linguist-vendored` and it is too large to review completely. Smaller vendored files are reviewed like any other. |
 
-File content decides what is binary: more than half NUL bytes, or more than 10% other unreadable bytes. A `-diff` or `binary` attribute, or a stray NUL byte, does not skip a source file. The vendored attribute follows the same target-only rule as `linguist-generated`, so a candidate cannot skip its own files.
+Greenhouse reviews every file that Git treats as text, including source in encodings other than UTF-8. When Git reports a file as binary, Greenhouse checks its content and skips it only if more than half of it is NUL bytes, or more than 10% of the rest is unreadable. A `-diff` or `binary` attribute, or a stray NUL byte, therefore does not skip a source file. The vendored attribute follows the same target-only rule as `linguist-generated`, so a candidate cannot skip its own files.
 
 A review with skipped files is `partial`, never `clean`. When every changed file is skipped, it settles as `partial` without a reviewer call. The [full pipeline](pipeline.md#skipped-files) continues past these three reasons only.
 
