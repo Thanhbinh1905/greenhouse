@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/forge"
 )
 
 func startPipelineWithTitle(t *testing.T, bin, repo, home string, v map[string]any, action, title string) map[string]any {
@@ -100,7 +102,7 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 }
 
 func TestSuccessorPipelineReusesItsEarlierOpenPullRequest(t *testing.T) {
-	for _, mode := range []string{"reuse", "foreign-head", "merged"} {
+	for _, mode := range []string{"reuse", "foreign-head", "merged", "third-run", "github-error", "crash-before-pr"} {
 		t.Run(mode, func(t *testing.T) { successorPullRequestScenario(t, mode) })
 	}
 }
@@ -114,12 +116,19 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		branch, head, title, body, state string
 	}
 	var creates, updates atomic.Int32
+	inspectionFailures := 0
+	failedUpdate := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodGet:
+			if mode == "github-error" && creates.Load() == 1 && inspectionFailures == 0 {
+				inspectionFailures++
+				http.Error(w, "temporary forge error", http.StatusServiceUnavailable)
+				return
+			}
 			open := make([]map[string]any, 0, len(prs))
 			for _, pr := range prs {
 				if pr.state == "open" && pr.branch == strings.TrimPrefix(r.URL.Query().Get("head"), "acme:") {
@@ -163,6 +172,11 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 					}
 					prs[i].head = strings.TrimSpace(string(head))
 					updates.Add(1)
+					if mode == "crash-before-pr" && !failedUpdate {
+						failedUpdate = true
+						http.Error(w, "connection dropped after update", http.StatusServiceUnavailable)
+						return
+					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"number": number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", number), "head": map[string]string{"sha": prs[i].head}})
 					return
 				}
@@ -195,8 +209,8 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		}
 		return map[string]any{"name": "Test", "email": "test@example.invalid", "remote": bare, "github_owner": "acme", "github_repo": "garden", "pull_base": "main", "required_checks": []string{"fixture-ci"}, "test": [][]string{gateArgv(root, "test")}, "lint": [][]string{gateArgv(root, "lint")}, "not_applicable": map[string]string{"docs": "fixture has no docs"}}
 	})
-	first := mutate(t, bin, repo, home, prepared, "pipeline", "first-pipeline", nil)
-	first = waitPipeline(t, bin, repo, home)
+	mutate(t, bin, repo, home, prepared, "pipeline", "first-pipeline", nil)
+	first := waitPipeline(t, bin, repo, home)
 	assertDeliveryReady(t, first)
 	firstPR := stageOf(t, first, "pr")
 	firstHead := runOf(t, first)["candidate"].(string)
@@ -208,7 +222,8 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 	}
 	git(t, repo, "add", "successor.txt")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "person follow-up")
-	if mode == "foreign-head" {
+	switch mode {
+	case "foreign-head":
 		mu.Lock()
 		branch := prs[0].branch
 		mu.Unlock()
@@ -223,7 +238,7 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		prs[0].head = foreign
 		mu.Unlock()
 		git(t, bare, "update-ref", "refs/heads/"+branch, foreign)
-	} else if mode == "merged" {
+	case "merged":
 		mu.Lock()
 		prs[0].state = "merged"
 		mu.Unlock()
@@ -257,7 +272,31 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		updatedTitle, updatedBody = prs[len(prs)-1].title, prs[len(prs)-1].body
 	}
 	mu.Unlock()
-	if mode == "reuse" {
+	if mode == "third-run" {
+		if err := os.WriteFile(filepath.Join(repo, "third.txt"), []byte("third update\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, repo, "add", "third.txt")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "third update")
+		third := mutate(t, bin, repo, home, done, "new", "third-new", nil)
+		third = mutate(t, bin, repo, home, third, "apply", "third-settings", settings)
+		prepare, _ = json.Marshal(map[string]any{"version": 1, "op": "prepare", "run_id": third["run_id"], "input_id": third["input_id"], "expected": third["token"], "gate_id": third["gate_id"], "action_id": "third-prepare", "intent": "Change the sample", "target": runOf(t, done)["target"]})
+		third = axi(t, bin, repo, home, string(prepare))
+		if third["outcome"] != "ok" {
+			t.Fatal(third)
+		}
+		if started := mutate(t, bin, repo, home, third, "pipeline", "third-pipeline", nil); started["outcome"] != "ok" {
+			t.Fatal(started)
+		}
+		thirdDone := waitPipeline(t, bin, repo, home)
+		assertDeliveryReady(t, thirdDone)
+		thirdPR := stageOf(t, thirdDone, "pr")
+		if creates.Load() != 1 || updates.Load() != 2 || thirdPR["url"] != firstPR["url"] {
+			t.Fatalf("third run did not reuse original PR: creates=%d updates=%d pr=%v", creates.Load(), updates.Load(), thirdPR)
+		}
+		return
+	}
+	if mode == "reuse" || mode == "github-error" || mode == "crash-before-pr" {
 		remoteBranch := runOf(t, done)["pipeline"].(map[string]any)["pull_reuse"].(map[string]any)["branch"].(string)
 		remoteHead := strings.TrimSpace(git(t, bare, "rev-parse", "refs/heads/"+remoteBranch))
 		if creates.Load() != 1 || updates.Load() != 1 || openCount != 1 || firstPR["number"] != secondPR["number"] || firstPR["url"] != secondPR["url"] || firstHead == secondHead || remoteHead != secondHead || !strings.Contains(updatedBody, "Validated head: `"+secondHead+"`") || updatedTitle != "feat: Change the sample" {
@@ -278,6 +317,18 @@ func successorPullRequestScenario(t *testing.T, mode string) {
 		if openCount != wantOpen {
 			t.Fatalf("open PR count=%d, want %d after %s", openCount, wantOpen, mode)
 		}
+	}
+}
+
+func TestPullReuseCandidateRequiresThisRunsSavedPushIntent(t *testing.T) {
+	reuse := &PullReuse{Number: 12, URL: "https://example.invalid/pull/12", Branch: "greenhouse/first", Head: "old"}
+	found := []forge.OpenPullRequest{{Number: 12, URL: reuse.URL, Head: "candidate", Base: "main"}}
+	if pullRequestStillOurs(found, reuse, "main", "candidate", nil) {
+		t.Fatal("candidate PR head was accepted without this run's push intent")
+	}
+	intent := &StageResult{PushBranch: reuse.Branch, PushExpected: reuse.Head, Candidate: "candidate"}
+	if !pullRequestStillOurs(found, reuse, "main", "candidate", intent) {
+		t.Fatal("candidate PR head was rejected despite this run's exact saved push intent")
 	}
 }
 
