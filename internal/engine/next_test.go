@@ -258,7 +258,7 @@ func TestStoppedRunNamesTheCommandThatContinues(t *testing.T) {
 		{"paused, human commit", human(paused), map[string]string{commit: "rerun-from-start", target: "rerun-from-start"}},
 		{"recovery-required", recovery, map[string]string{nothing: "recover", commit: "recover --run RUN --choice new-run", target: "recover --run RUN --choice new-run", both: "recover --run RUN --choice new-run"}},
 		{"ready, candidate differs", ready, map[string]string{nothing: "handback", commit: "new", target: "new"}},
-		{"ready, fixer commit", readyFixed, map[string]string{commit: "rerun-from-start", target: "rerun-from-start"}},
+		{"ready, fixer commit", readyFixed, map[string]string{nothing: "handback", commit: "rerun-from-start", target: "rerun-from-start"}},
 		{"ready, nothing to hand back", handedBack, map[string]string{nothing: "", commit: "new", target: "new"}},
 		{"one-pass repair failed", onePass("failed"), map[string]string{nothing: "rerun", commit: "rerun-from-start", target: "rerun-from-start"}},
 		{"one-pass repair awaiting handback", onePass("fixed"), map[string]string{nothing: "handback", commit: "rerun-from-start", target: "rerun-from-start"}},
