@@ -331,7 +331,7 @@ func conventionalPullTitle(intent string) string {
 
 func pullRequestBody(p *Pipeline, head string) string {
 	var body strings.Builder
-	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", strings.Join(strings.Fields(p.Intent), " "))
+	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", p.Intent)
 	findings := map[string]Finding{}
 	for _, review := range p.Reviews {
 		if review.Result != nil && review.Unverifiable == "" {
@@ -376,7 +376,7 @@ func pullRequestBody(p *Pipeline, head string) string {
 			body.WriteByte('\n')
 		}
 	}
-	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n", head)
+	fmt.Fprintf(&body, "\nValidated head: `%s`. Greenhouse will not merge this pull request.\n\nFixes issue 168\n", head)
 	return body.String()
 }
 

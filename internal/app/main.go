@@ -20,9 +20,10 @@ func Main() {
                           terminal, or TERM is unset or dumb.
   greenhouse axi          Read one JSON request from stdin; write one JSON
                           response to stdout. Invoke once per request.
-  greenhouse axi inspect|watch|pipeline|decide|cancel|transcript|logs [flags]
+  greenhouse axi inspect|watch|pipeline|decide|cancel|new|transcript|logs [flags]
                           Non-interactive protocol commands. Output is compact JSON.
                           pipeline --intent <text> --wait 8m
+                          new starts a fresh standalone input after a stopped run
                           logs --step <stage> [--full|--offset N --follow --wait 1m]
                           watch --stream <id> --after N --wait 1m
   greenhouse daemon       Run the local state daemon.
