@@ -11,6 +11,17 @@ import (
 	"testing"
 )
 
+func TestPriorFindingGoesToThePartHoldingItsLines(t *testing.T) {
+	prior := []PriorFinding{{Finding: Finding{ID: "late", File: "big.go", Start: 80, End: 82}}}
+	parts := []reviewPartSelection{
+		{Paths: []string{"big.go"}, Hunks: map[string][][2]int{"big.go": {{1, 40}}}},
+		{Paths: []string{"big.go"}, Hunks: map[string][][2]int{"big.go": {{70, 90}}}},
+	}
+	if assigned := assignPriorFindingsToParts(prior, parts); len(assigned[0]) != 0 || len(assigned[1]) != 1 {
+		t.Fatalf("finding went to a part without its lines: %+v", assigned)
+	}
+}
+
 func TestPriorFindingsAreAssignedToOneReviewPart(t *testing.T) {
 	prior := []PriorFinding{
 		{Finding: Finding{ID: "changed-file", File: "b.go"}},

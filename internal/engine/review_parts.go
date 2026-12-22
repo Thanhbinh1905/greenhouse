@@ -36,13 +36,21 @@ func assignPriorFindingsToParts(prior []PriorFinding, parts []reviewPartSelectio
 		return assigned
 	}
 	for _, finding := range prior {
-		part := 0
+		// A split file goes to the part holding the finding's lines, else to its first part.
+		part := -1
 		for i, selection := range parts {
-			if slices.Contains(selection.Paths, finding.File) {
+			if !slices.Contains(selection.Paths, finding.File) {
+				continue
+			}
+			if slices.ContainsFunc(selection.Hunks[finding.File], func(span [2]int) bool { return finding.Start <= span[1] && span[0] <= finding.End }) {
 				part = i
 				break
 			}
+			if part < 0 {
+				part = i
+			}
 		}
+		part = max(part, 0)
 		assigned[part] = append(assigned[part], finding)
 	}
 	return assigned
