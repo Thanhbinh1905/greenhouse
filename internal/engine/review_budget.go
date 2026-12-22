@@ -495,8 +495,18 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 			return failedReviewPartial(x, first, previous), confinement
 		}
 		final, _ := run(ctx, args, data, 0, "finalization")
+		if final.Result == nil && final.Answer.Reason == "invalid_output" && ctx.Err() == nil {
+			retryInput, retryErr := reviewFinalizationInput(x, final, false)
+			if retryErr == nil {
+				retry, _ := run(ctx, args, retryInput, 0, "finalization-retry")
+				retry.Log = final.Log + "; one validation retry: " + retry.Log
+				final = retry
+			}
+		}
 		if final.Result == nil && (final.Answer.Reason == "invalid_output" || final.Answer.Reason == "crash" || final.Answer.Reason == "detached_output" || final.Answer.Reason == "output_limit" || final.Answer.Reason == "context_overflow") {
+			reason, diagnostic := final.Answer.Reason, final.Answer.Diagnostic
 			final = failedReviewPartial(x, final, first)
+			final.Answer.Reason, final.Answer.Diagnostic = reason, diagnostic
 		}
 		final.Answer = finalReviewAnswer(first.Answer, final.Answer)
 		final.InputDigests = mergeInputDigests(first.InputDigests, final.InputDigests)
@@ -552,7 +562,9 @@ func reviewFinalizationInput(x *Execution, first reviewOutcome, nearLimit bool) 
 	}
 	input["Controller"] = "Return your verdict now. Stop exploring. No further tools or investigation. Use the evidence already gathered in this session and the supplied changed hunks. Return only the required JSON object."
 	if !nearLimit {
-		input["PreviousAnswerError"] = safeMessage(first.Answer.Diagnostic)
+		defect := safeMessage(first.Answer.Diagnostic)
+		input["PreviousAnswerError"] = defect
+		input["Controller"] = "The previous answer failed validation: " + defect + ". Correct that defect in your verdict. " + input["Controller"].(string)
 	}
 	header, err := json.Marshal(input)
 	if err != nil {

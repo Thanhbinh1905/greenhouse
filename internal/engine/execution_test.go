@@ -17,6 +17,46 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
+func TestCoverageRangesMustCoverChangedHunks(t *testing.T) {
+	x := &Execution{
+		Paths: []string{"sample.txt"},
+		Diff:  "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n@@ -1,1 +1,5 @@\n-old\n+one\n+two\n+three\n+four\n+five\n",
+		Rules: InputIdentity{Candidate: "0123456789abcdef"},
+	}
+	verdict := func(coverage []string) agentAnswer {
+		data, err := json.Marshal(map[string]any{"head": x.Rules.Candidate, "verdict": "clean", "coverage": coverage, "findings": []any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agentAnswer{Text: string(data), Provider: "fixture", Model: "model"}
+	}
+
+	got, err := verdictFrom(verdict([]string{"sample.txt:1-2", "sample.txt:3-5"}), x)
+	if err != nil || got.Verdict != "clean" || len(got.Coverage) != 1 || got.Coverage[0] != "sample.txt" {
+		t.Fatalf("adjacent ranges should cover the changed hunk: verdict=%+v err=%v", got, err)
+	}
+	got, err = verdictFrom(verdict([]string{"sample.txt:1-2"}), x)
+	if err != nil || got.Verdict != "partial" || len(got.Uncovered) != 1 || got.Uncovered[0].Path != "sample.txt" {
+		t.Fatalf("incomplete ranges should leave the path uncovered: verdict=%+v err=%v", got, err)
+	}
+	for _, coverage := range [][]string{{"other.txt:1-5"}, {"sample.txt:5-1"}, {"sample.txt:bad"}} {
+		_, err := verdictFrom(verdict(coverage), x)
+		if err == nil || !strings.Contains(err.Error(), coverage[0]) {
+			t.Errorf("invalid entry should name %q, got %v", coverage[0], err)
+		}
+	}
+
+	colonPath := Execution{Paths: []string{"file:20"}, Diff: strings.ReplaceAll(x.Diff, "sample.txt", "file:20"), Rules: x.Rules}
+	plain, err := json.Marshal(map[string]any{"head": colonPath.Rules.Candidate, "verdict": "clean", "coverage": []string{"file:20"}, "findings": []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = verdictFrom(agentAnswer{Text: string(plain), Provider: "fixture", Model: "model"}, &colonPath)
+	if err != nil || got.Verdict != "clean" || len(got.Coverage) != 1 || got.Coverage[0] != "file:20" {
+		t.Fatalf("plain path containing a range-like suffix should match first: verdict=%+v err=%v", got, err)
+	}
+}
+
 func TestReviewRequiresExplicitIntent(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
