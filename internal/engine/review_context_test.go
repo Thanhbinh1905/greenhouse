@@ -79,19 +79,30 @@ func TestReviewPromptOverTheContextWindowIsPackedIntoParts(t *testing.T) {
 
 	v := hostReviewWithContext(t, bin, repo, home, target, cleanFakeReview, "40K")
 	result := v["host_result"].(map[string]any)
-	if result["status"] != "partial-review" || result["verdict"] != "partial" {
-		t.Fatalf("every part must be accounted for without exposing a clean verdict after a partial part: host=%v result=%v log=%v", result, runOf(t, v)["review"].(map[string]any)["result"], runOf(t, v)["review"].(map[string]any)["log"])
-	}
-	uncovered, ok := result["uncovered"].([]any)
-	if !ok || len(uncovered) != 1 || uncovered[0].(map[string]any)["path"] != "notes.txt" || uncovered[0].(map[string]any)["reason"] != "prompt exceeds model context (34185 tokens > 20000)" {
-		t.Fatalf("dropped notes.txt part must remain uncovered with its reason: %v", result["uncovered"])
+	if result["status"] != "clean-review" || result["verdict"] != "clean" || result["uncovered"] != nil {
+		t.Fatalf("every packed part must fit and be reviewed: host=%v result=%v log=%v", result, runOf(t, v)["review"].(map[string]any)["result"], runOf(t, v)["review"].(map[string]any)["log"])
 	}
 	parts, ok := result["parts"].([]any)
-	if !ok || len(parts) == 0 || len(parts) > maxReviewParts {
-		t.Fatalf("unexpected packed parts: %v", result["parts"])
+	if !ok || len(parts) < 2 || len(parts) > maxReviewParts {
+		t.Fatalf("long notes.txt must be covered in several parts: %v", result["parts"])
+	}
+	nextLine := 1
+	for _, rawPart := range parts {
+		part := rawPart.(map[string]any)
+		changedHunks := part["changed_hunks"].(map[string]any)
+		for _, rawRange := range changedHunks["notes.txt"].([]any) {
+			lineRange := rawRange.([]any)
+			if int(lineRange[0].(float64)) != nextLine {
+				t.Fatalf("notes.txt coverage has a gap or overlap at line %d: %v", nextLine, parts)
+			}
+			nextLine = int(lineRange[1].(float64)) + 1
+		}
+	}
+	if nextLine != strings.Count(proseOf(90*1024), "\n")+1 {
+		t.Fatalf("notes.txt coverage ends at line %d", nextLine-1)
 	}
 	coverage := runOf(t, v)["review"].(map[string]any)["result"].(map[string]any)["coverage"].([]any)
-	if len(coverage) != 1 || coverage[0] != "sample.txt" {
+	if len(coverage) != 2 || coverage[0] != "notes.txt" || coverage[1] != "sample.txt" {
 		t.Fatalf("review coverage = %v", coverage)
 	}
 }

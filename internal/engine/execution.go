@@ -689,6 +689,35 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 	if passes == 0 {
 		passes = 1
 	}
+	var preparedParts []*Execution
+	if split {
+		for i := 0; i < len(partSelections); i++ {
+			run := *r
+			run.Review = &Execution{AllPaths: slices.Clone(allNames), ChangeMap: changeMap}
+			part, err := reviewExecutionHunks(&run, snapshot, full, partSelections[i].Paths, partSelections[i].Hunks, nil)
+			if err == nil && len(part.Uncovered) == 0 {
+				preparedParts = append(preparedParts, part)
+				continue
+			}
+			if err != nil {
+				var refusal *reviewRefusal
+				if !errors.As(err, &refusal) {
+					return nil, err
+				}
+			}
+			left, right, ok := splitReviewPartSelection(partSelections[i])
+			if ok && len(partSelections) < maxReviewParts {
+				partSelections = slices.Replace(partSelections, i, i+1, left, right)
+				i--
+				continue
+			}
+			for _, path := range partSelections[i].Paths {
+				uncovered = append(uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
+			}
+			partSelections = slices.Delete(partSelections, i, i+1)
+			i--
+		}
+	}
 	partRecords := make([]ReviewPart, len(partSelections))
 	for i, selection := range partSelections {
 		hunks := make(map[string][][2]int, len(selection.Hunks))
@@ -698,25 +727,8 @@ func reviewExecutionHunks(r *Run, snapshot *RuleSnapshot, full bool, selected []
 		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(selection.Paths), ChangedHunks: hunks, Status: "pending"}
 	}
 	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, BudgetSource: budgetSource, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: diff, Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
-	if split && len(partSelections) > 0 {
-		for _, selection := range partSelections {
-			run := *r
-			run.Review = &Execution{AllPaths: slices.Clone(allNames), ChangeMap: changeMap}
-			part, err := reviewExecutionHunks(&run, snapshot, full, selection.Paths, selection.Hunks, nil)
-			if err != nil {
-				var refusal *reviewRefusal
-				if !errors.As(err, &refusal) {
-					return nil, err
-				}
-				x.Log = refusal.Error()
-				for _, path := range selection.Paths {
-					x.Uncovered = append(x.Uncovered, UncoveredPath{Path: path, Reason: "part_budget"})
-				}
-				x.PartExecutions = append(x.PartExecutions, nil)
-				continue
-			}
-			x.PartExecutions = append(x.PartExecutions, part)
-		}
+	if split {
+		x.PartExecutions = preparedParts
 	}
 	if e := markVendored(r.Submitted.Worktree, r.Target, x.Uncovered); e != nil {
 		return nil, e
