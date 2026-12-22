@@ -18,17 +18,19 @@ A review needs no configuration file, copied key or executable path. Selected re
 
 Retired `reviewer.json` and `providers.json` files stay on disk and appear as `retired` in configuration inspection. They do not route new reviews, and migration skips them.
 
+Configuration inspection lists `pipeline.json` and every `pipelines/*.json` file with its schema status and normalized remote. Normalized remotes omit URL credentials. A broken plan appears as `invalid` with its path and does not hide other plans. Duplicate remotes remain listed separately; the resolver reports an ambiguous pipeline when multiple plans match.
+
 Legacy executable and provider fields in `backends.json`, and executable, model and provider fields in `fixer.json`, do not control new invocations.
 
 Retained review inputs keep their original configuration and arguments. Resuming them needs explicit preparation through the native agent boundary.
 
 ## Migration
 
-`migrate` (line client `u`) upgrades every older file in one action. For each file it:
+`migrate` (line client `u`) upgrades every older supported file in one action, including `pipeline.json` and every `pipelines/*.json` plan. For each file it:
 
 1. checks that the new file decodes to exactly the old values
 2. saves the original bytes as `<file>.v1-<digest>.bak` with mode 0600, where `<digest>` is the first 12 hex characters of the SHA-256
-3. replaces the file atomically
+3. replaces the file atomically while preserving its mode
 
 Each migration is recorded in `migrations` with the file, versions, backup, before and after digests, actor, reason and action ID.
 

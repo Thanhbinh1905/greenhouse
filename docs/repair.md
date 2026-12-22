@@ -34,7 +34,7 @@ Greenhouse refuses, rather than bypasses, these cases:
 
 - binary changes
 - submodules
-- executable Git hooks
+- executable Git hooks; the refusal names the hook's full path
 - configured Git filters
 - fsmonitor
 - Git attributes
