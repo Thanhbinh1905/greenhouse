@@ -218,7 +218,10 @@ func TestCleanReviewSupersedesFindingAcrossSiblingPrivateMerges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "target.txt"), []byte("target update\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(t, repo, "add", "target.txt")
+	if err := os.WriteFile(filepath.Join(repo, "target-only.txt"), []byte("old target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "target.txt", "target-only.txt")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target update")
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	git(t, repo, "checkout", "-b", "old-source", base)
@@ -230,14 +233,24 @@ func TestCleanReviewSupersedesFindingAcrossSiblingPrivateMerges(t *testing.T) {
 	oldSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	git(t, repo, "merge", "--no-ff", "--no-edit", target)
 	findingHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "checkout", "-b", "fixed-source", base)
+	git(t, repo, "checkout", "target")
+	if err := os.WriteFile(filepath.Join(repo, "target2.txt"), []byte("target moved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "target-only.txt"), []byte("new target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "target2.txt", "target-only.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "target moved")
+	newTarget := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "checkout", "-b", "fixed-source", oldSource)
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	git(t, repo, "add", "sample.txt")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fix finding")
 	fixedSource := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
-	git(t, repo, "merge", "--no-ff", "--no-edit", target)
+	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
 	candidate := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	submitted, err := repository.Resolve(repo)
 	if err != nil {
@@ -245,9 +258,40 @@ func TestCleanReviewSupersedesFindingAcrossSiblingPrivateMerges(t *testing.T) {
 	}
 	finding := Finding{ID: "sibling-merge-finding", Head: findingHead, File: "sample.txt", Priority: "P1"}
 	review := &Execution{Status: "clean-review", Rules: InputIdentity{Candidate: candidate}, Result: &Verdict{Verdict: "clean", Head: candidate}}
-	r := &Run{Submitted: submitted, Target: target, Candidate: candidate}
-	if oldSource == fixedSource || cleanReviewSupersedes(r, review, finding) == false {
+	r := &Run{Submitted: submitted, Target: newTarget, Candidate: candidate}
+	if oldSource == fixedSource || !cleanReviewSupersedes(r, review, finding) {
 		t.Fatalf("clean review did not supersede fixed finding across sibling merges: old=%s fixed=%s finding=%s candidate=%s", oldSource, fixedSource, findingHead, candidate)
+	}
+	targetOnly := finding
+	targetOnly.ID, targetOnly.File = "target-only", "target-only.txt"
+	if cleanReviewSupersedes(r, review, targetOnly) {
+		t.Fatal("target-only changes superseded an inherited finding")
+	}
+	git(t, repo, "checkout", "-b", "no-fix", oldSource)
+	if err := os.WriteFile(filepath.Join(repo, "other.txt"), []byte("unrelated file\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "other.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "unrelated file")
+	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
+	noFix := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	r.Candidate = noFix
+	review.Rules.Candidate, review.Result.Head = noFix, noFix
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("a clean review superseded a finding when its source file was unchanged")
+	}
+	git(t, repo, "checkout", "-b", "unrelated-source", base)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("unrelated edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "unrelated edit")
+	git(t, repo, "merge", "--no-ff", "--no-edit", newTarget)
+	unrelated := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	r.Candidate = unrelated
+	review.Rules.Candidate, review.Result.Head = unrelated, unrelated
+	if cleanReviewSupersedes(r, review, finding) {
+		t.Fatal("clean review superseded a finding from an unrelated source branch")
 	}
 }
 
