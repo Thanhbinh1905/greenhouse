@@ -1443,10 +1443,11 @@ func runDeliveryStage(ctx context.Context, p Pipeline, stage, candidate string) 
 			idleElapsed := time.Since(lastProgress)
 			if known && len(running) == 0 && idleElapsed >= limits.idle {
 				missing := strings.TrimPrefix(reason, "missing required check: ")
-				if missing == reason {
-					missing = "required check"
+				if missing != reason {
+					out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not appeared for 10 minutes", missing)
+				} else {
+					out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not become ready for 10 minutes", strings.Join(p.Plan.RequiredChecks, ", "))
 				}
-				out.Status, out.Reason = "needs-decision", fmt.Sprintf("no check is running and required check %s has not appeared for 10 minutes", missing)
 				return out, candidate, ""
 			}
 			wait := limits.poll
