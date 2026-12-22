@@ -266,19 +266,51 @@ func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
 	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {
 		return false
 	}
-	if _, err := repository.Read(r.Submitted.Worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err != nil {
-		return false
+	worktree := r.Submitted.Worktree
+	if _, err := repository.Read(worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err == nil {
+		paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
+		if err != nil {
+			return false
+		}
+		return containsPath(paths, finding.File)
 	}
-	paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
+	findingSource, err := findingSourceHead(worktree, finding.Head)
 	if err != nil {
 		return false
 	}
+	candidateSource, err := findingSourceHead(worktree, r.Candidate)
+	if err != nil {
+		return false
+	}
+	if _, err := repository.Read(worktree, "merge-base", "--is-ancestor", findingSource, candidateSource); err != nil {
+		return false
+	}
+	changed, err := repository.Read(worktree, "log", "--first-parent", "--no-merges", "--format=%H", findingSource+".."+candidateSource, "--", finding.File)
+	return err == nil && strings.TrimSpace(string(changed)) != ""
+}
+
+func containsPath(paths []string, target string) bool {
 	for _, path := range paths {
-		if path == finding.File {
+		if path == target {
 			return true
 		}
 	}
 	return false
+}
+
+func findingSourceHead(worktree, head string) (string, error) {
+	parents, err := repository.Read(worktree, "rev-list", "--parents", "-n", "1", head)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(string(parents))
+	if len(fields) == 0 {
+		return "", errors.New("commit has no object id")
+	}
+	if len(fields) > 2 {
+		return fields[1], nil
+	}
+	return fields[0], nil
 }
 
 func repairedBy(p *Pipeline, finding Finding) string {
