@@ -88,7 +88,7 @@ Every host request carries `host`:
 - A worktree with a standalone run refuses a host `attach`. The host takes the worktree over only with an explicit `new` carrying `host`.
 - A different host may `attach` to a settled run, then explicitly replace it with `new`. Settled means no running or cancelling execution, scheduled resume, writer activity, candidate custody, recovery requirement, or unknown writer or executor outcome. While any of these remain, both requests retain the ownership refusal.
 - Cross-host `attach` only observes the old run. `new` creates a run owned by the requesting host with no inherited usage, findings, grants, or lineage. The old run remains available through `inspect` and is unchanged.
-- Other mutations of a host run remain restricted to its owner. The terminal and AXI clients without `host` may only observe it. Observer responses list only `attach` and `inspect` in `actions`, and `blocked` names the owning host.
+- Other mutations of a host run remain restricted to its owner. The terminal and AXI clients without `host` may only observe it. Observer responses list only `attach` and `inspect` in `actions`, and `blocked` names the owning host. `next` holds the request that host can send, or `greenhouse axi new` while the run has no review and a standalone client may replace it.
 
 ## Review rounds
 
@@ -382,7 +382,7 @@ Response fields:
 }
 ```
 
-After the host commits an author repair, `new` captures the changed head. While a run is parked at a gate and holds unpublished candidate commits, `new` is refused; answer the gate with `discard` or `rethink`, which work on a moved source (see [exits from a parked gate](pipeline.md#exits-from-a-parked-gate)). It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
+After the host commits an author repair, `new` captures the changed head. While a stopped local validation holds unpublished candidate work, `new` is refused; `next` names the Git command that publishes the work into the source branch or sets uncommitted edits aside, after which `new` works. It also allows explicit takeover of a standalone run or another host's settled run. Copy the current envelope fields from `attach` or `inspect`:
 
 ```json
 {

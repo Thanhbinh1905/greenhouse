@@ -170,7 +170,7 @@ func hostReplaceable(r *Run) bool {
 	if r.Pause != nil && r.Pause.AutoResumeAt != "" {
 		return false
 	}
-	if r.Recovery != nil || repairHeld(r.Repair) || pipelineCustody(r) {
+	if r.Recovery != nil || ownedWork(r).Owned {
 		return false
 	}
 	if r.Review != nil && (r.Review.Status == "running" || r.Review.Status == "unknown-outcome") {

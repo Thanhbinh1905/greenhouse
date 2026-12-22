@@ -152,6 +152,7 @@ type Request struct {
 	Stream       string    `json:"stream,omitempty"`
 	WaitMS       int       `json:"wait_ms,omitempty"`
 	Host         *Host     `json:"host,omitempty"`
+	OwnRuns      bool      `json:"own_runs,omitempty"`
 	Grant        string    `json:"grant,omitempty"`
 
 	Responses []ResolutionResponse `json:"responses,omitempty"`
@@ -190,6 +191,7 @@ type Response struct {
 	Decision        *Decision         `json:"decision,omitempty"`
 	Budget          *Budget           `json:"budget,omitempty"`
 	Explanation     string            `json:"explanation,omitempty"`
+	Next            string            `json:"next,omitempty"`
 	Config          []ConfigStatus    `json:"config"`
 	Migrations      []Migration       `json:"migrations,omitempty"`
 	Sources         map[string]string `json:"defaults_sources,omitempty"`
@@ -565,6 +567,10 @@ func view(s *Store, r *Run) Response {
 		}
 		safe := e == nil && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && r.Status != "running" && r.Status != "cancelling" && r.Status != "writing" && r.Status != "recovery-required"
 		held := custodyHeld(s, r)
+		var work candidateWork
+		if safe {
+			work = ownedWork(r)
+		}
 		if held {
 			v.Blocked = append(v.Blocked, "another run holds unpublished or ambiguous candidate custody for "+writerScope(r.Submitted)+"; writer actions blocked")
 		}
@@ -604,7 +610,9 @@ func view(s *Store, r *Run) Response {
 					}
 				}
 			}
-			v.Actions = append(v.Actions, "new")
+			if !work.Owned {
+				v.Actions = append(v.Actions, "new")
+			}
 		}
 		if e != nil || id != expectedSource {
 			if r.Status == "clean-review" || r.Status == "outstanding-findings" {
@@ -632,7 +640,7 @@ func view(s *Store, r *Run) Response {
 		} else if safe && id == expectedSource && rerunnable(r) {
 			v.Actions = append(v.Actions, "rerun")
 		}
-		if safe && id == expectedSource && r.Successor == "" && (r.Repair == nil || r.Repair.Handback == "handed-back") && (r.Pause != nil || rerunnable(r)) {
+		if safe && r.Successor == "" && (work.Owned || id == expectedSource && (r.Pause != nil || rerunnable(r))) {
 			v.Actions = append(v.Actions, "rerun-from-start")
 		}
 		if r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit {
@@ -679,6 +687,7 @@ func view(s *Store, r *Run) Response {
 			v.Actions = []string{"attach", "inspect", "new"}
 			v.Explanation = "This run cannot be resumed, accepted, or delivered. Start a new run."
 		}
+		v.Next = nextCommand(s, r, e != nil || id != expectedSource, work)
 	}
 	return v
 }
@@ -723,10 +732,6 @@ func currentGate(r *Run) string {
 	}
 	return "none"
 }
-func pipelineCustody(r *Run) bool {
-	p := r.Pipeline
-	return p != nil && p.Worktree != "" && !released(p) && r.Candidate != r.Submitted.Head && p.Handback != "handed-back"
-}
 func executorTimeout(s Settings) time.Duration {
 	if s.ExecutorTimeout == "" {
 		return runner.DefaultTimeout
@@ -762,6 +767,11 @@ func handle(s *Store, q Request) Response {
 	if v.Run != nil && v.Run.Host != nil && !sameHost(v.Run.Host, q.Host) {
 		v.Actions = []string{"attach", "inspect"}
 	}
+	if v.Run == nil && q.Op != "models" {
+		if id, err := repository.Resolve(q.Path); err == nil {
+			v.Next = startCommand(id.Worktree)
+		}
+	}
 	return v
 }
 func handleRequest(s *Store, q Request) Response {
@@ -775,6 +785,13 @@ func handleRequest(s *Store, q Request) Response {
 	id, e := repository.Resolve(q.Path)
 	if e != nil {
 		return fail(e.Error(), nil)
+	}
+	failFresh := func(msg, target string, r *Run) Response {
+		v := fail(msg, r)
+		if r.Host == nil {
+			v.Next = freshCommand(r, ownedWork(r).Owned, target)
+		}
+		return v
 	}
 	if q.Responses != nil && (q.Host == nil || q.Op != "review") {
 		return fail("responses require a host review request", nil)
@@ -926,19 +943,28 @@ func handleRequest(s *Store, q Request) Response {
 	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
 		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
 	}
-	if q.Op == "new" && (r.Review == nil || r.Review.Unverifiable == "") && (repairHeld(r.Repair) || pipelineCustody(r)) {
+	replaces := q.Op == "new" || q.Op == "rerun-from-start" || q.Op == "recover" && q.Choice == "new-run" || q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
+	var work candidateWork
+	if replaces && !executionActive(r) {
+		work = ownedWork(r)
+	}
+	if q.Op == "new" && (r.Review == nil || r.Review.Unverifiable == "") && work.Owned {
 		if r.Pipeline != nil && r.Pipeline.Open() != nil {
 			return fail("unpublished candidate commits remain; answer the open decision with discard or rethink to release custody", r)
 		}
-		return fail("repair custody remains unpublished or ambiguous; explicit handback required", r)
+		return fail("the stopped run still holds candidate work: "+work.String(), r)
+	}
+	if replaces && q.Target != "" {
+		if _, err := repository.CommittedTarget(id.Worktree, q.Target); err != nil {
+			return fail(err.Error(), r)
+		}
 	}
 	handbackHead := r.Candidate
 	if r.Repair != nil {
 		handbackHead = r.Repair.Head
 	}
 	handbackReconcile := q.Op == "handback" && (r.Repair != nil || r.Pipeline != nil) && id.Repository == r.Submitted.Repository && id.Worktree == r.Submitted.Worktree && id.Branch == r.Submitted.Branch && id.Head == handbackHead
-	releasesGate := q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
-	if q.Op != "new" && q.Op != "cancel" && q.Op != "recover" && id != effectiveSource(r) && !handbackReconcile && !releasesGate {
+	if !replaces && q.Op != "cancel" && q.Op != "recover" && id != effectiveSource(r) && !handbackReconcile {
 		return fail("source head or branch moved", r)
 	}
 	if q.Op == "cancel" && (r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running")) {
@@ -946,18 +972,21 @@ func handleRequest(s *Store, q Request) Response {
 		r.Token = opaque()
 	} else if q.Op != "recover" && (r.Status == "running" || r.Status == "cancelling" || r.Status == "writing" || r.Status == "recovery-required") {
 		if r.Status == "recovery-required" {
+			if target, err := repository.CommittedTarget(id.Worktree, q.Target); err == nil && target != r.Target {
+				return failFresh("run cannot progress; use recover and resolve its recovery options before retrying", target, r)
+			}
 			return fail("run cannot progress; use recover and resolve its recovery options before retrying", r)
 		}
 		return fail("unsafe replacement or mutation; explicit recovery required", r)
 	}
-	paused := r
+	paused, prior := r, r.ID
 	crossHostNew := q.Op == "new" && q.Host != nil && r.Host != nil && !sameHost(r.Host, q.Host)
 	if q.Op == "cancel" {
 		if r.Status != "cancelling" {
 			return fail("no live execution", r)
 		}
 	} else if q.Op == "recover" {
-		next, err := recoverRun(s, r, id, Answer{Choice: q.Choice, Actor: actor, Reason: q.Reason, Action: q.Action})
+		next, err := recoverRun(s, r, id, Answer{Choice: q.Choice, Target: q.Target, Actor: actor, Reason: q.Reason, Action: q.Action})
 		if err != nil {
 			return fail(err.Error(), r)
 		}
@@ -1005,11 +1034,11 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		r.Token = opaque()
 	} else if q.Op == "rerun-from-start" {
-		if repairHeld(r.Repair) {
-			return fail("repair custody remains unpublished or ambiguous; explicit handback required", r)
-		}
 		if q.Intent != "" && !ValidText(q.Intent) {
 			return fail("invalid intent", r)
+		}
+		if repairHeld(r.Repair) {
+			r.Repair.Handback = "released"
 		}
 		r = restartRun(s, r, id, actor, q)
 		s.Slots[slot] = r.ID
@@ -1047,7 +1076,7 @@ func handleRequest(s *Store, q Request) Response {
 			target, err := repository.CommittedTarget(r.Submitted.Worktree, q.Target)
 			if err != nil || target != r.Target {
 				if q.Op == "validate" || err == nil {
-					return fail("target is immutable after preparation", r)
+					return failFresh("target is immutable after preparation", target, r)
 				}
 				return fail(err.Error(), r)
 			}
@@ -1064,16 +1093,7 @@ func handleRequest(s *Store, q Request) Response {
 			candidate.RuleSnapshots = append(candidate.RuleSnapshots, resolveRules(&candidate))
 			*r = candidate
 		} else if q.Intent != "" && q.Intent != r.Intent {
-			command := "greenhouse axi new"
-			if r.Pipeline != nil && r.Pipeline.Open() != nil && pipelineCustody(r) {
-				for _, choice := range []string{"discard", "rethink"} {
-					if slices.Contains(r.Pipeline.Open().Options, choice) {
-						command = "greenhouse axi decide " + choice + ` --reason "release the stopped pipeline" && greenhouse axi new`
-						break
-					}
-				}
-			}
-			return fail("intent is immutable after preparation; start a fresh input with `"+command+"`", r)
+			return failFresh("intent is immutable after preparation; start a fresh input", "", r)
 		}
 		if r.Pipeline == nil {
 			return fail("prepare under the full preset first", r)
@@ -1222,7 +1242,6 @@ func handleRequest(s *Store, q Request) Response {
 		}
 		r.Token = opaque()
 	} else {
-		prior := r.ID
 		var findings []Finding
 		if !crossHostNew && (r.Review == nil || r.Review.Unverifiable == "") {
 			findings = append(findings, r.Findings...)
@@ -1240,6 +1259,9 @@ func handleRequest(s *Store, q Request) Response {
 		cancelAutoResume(paused, actor)
 	}
 	v := view(s, r)
+	if work.Commits > 0 && work.Owned || work.Dirty {
+		v.Explanation = "Run " + prior + " leaves " + work.String() + ". Greenhouse keeps this work, but the new run does not include it."
+	}
 	s.Receipts[q.Action] = Receipt{d, frozen(v)}
 	return v
 }

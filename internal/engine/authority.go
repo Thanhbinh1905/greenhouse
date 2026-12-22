@@ -25,6 +25,7 @@ type Answer struct {
 	Action   string   `json:"action,omitempty"`
 	Selected []string `json:"selected,omitempty"`
 	Limit    int      `json:"limit,omitempty"`
+	Target   string   `json:"target,omitempty"`
 }
 type Decision struct {
 	ID        string   `json:"id"`

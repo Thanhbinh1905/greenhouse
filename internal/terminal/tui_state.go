@@ -141,6 +141,8 @@ func primaryAction(v engine.Response, agents []string) tuiAction {
 		return labelled("rerun", r)
 	case allowed("new") && !allowed("apply"):
 		return labelled("new", r)
+	case allowed("rerun-from-start") && !allowed("apply"):
+		return labelled("rerun-from-start", r)
 	}
 	return tuiAction{}
 }

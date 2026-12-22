@@ -133,21 +133,58 @@ The run ends `ci-ready` only after the exact candidate passes all configured loc
 
 The terminal and AXI show the PR URL and head.
 
-The separate `handback` action fast-forwards the unchanged, clean source branch to that candidate; see [handback](repair.md#handback). After a successful handback, `delivery.current` remains true while the source repository, worktree, branch, and head match the handed-back candidate and the source worktree is clean. A later commit, branch change, or uncommitted source change makes it false. New run is blocked while new candidate commits remain unhanded.
+The separate `handback` action fast-forwards the unchanged, clean source branch to that candidate; see [handback](repair.md#handback). After a successful handback, `delivery.current` remains true while the source repository, worktree, branch, and head match the handed-back candidate and the source worktree is clean. A later commit, branch change, or uncommitted source change makes it false. A ready run that was not handed back follows [Continue a stopped run](#continue-a-stopped-run).
 
 ## Continuing and interruption
 
-Running `pipeline` again continues a parked or cancelled run without rerunning current evidence. When an unchanged `push`, `pr` or `ci` stage parks after exhausting three transport attempts, an explicit `pipeline` call resets that stage's retry count and retries it. It does not rerun review or earlier completed stages. If the candidate or target changed, start a new run instead.
+Running `pipeline` again continues a parked or cancelled run without rerunning current evidence. When an unchanged `push`, `pr` or `ci` stage parks after exhausting three transport attempts, an explicit `pipeline` call resets that stage's retry count and retries it. It does not rerun review or earlier completed stages. For every other case, see [Continue a stopped run](#continue-a-stopped-run).
 
 Restart adopts the result of an interrupted review or command stage when its executor record proves the result. It then parks the run until `pipeline` continues it. Any other interrupted step stays `unknown-outcome` and is never retried.
 
-A command or Git step whose runner outcome is unknown does the same. The run needs [recovery](recovery.md), and New run is refused. No other run on the same branch, or in the same worktree, can start a pipeline, repair or conflict fix. Their inspection shows the hazard and omits those actions.
+A command or Git step whose runner outcome is unknown does the same. The run needs [recovery](recovery.md). No other run on the same branch, or in the same worktree, can start a pipeline, repair or conflict fix. Their inspection shows the hazard and omits those actions.
 
 The same rule covers:
 
 - a conflict fix whose merge or abort outcome is unknown
 - an ambiguous candidate worktree creation
 - a handback fast-forward that leaves the source neither unchanged nor at the candidate
+
+## Continue a stopped run
+
+`inspect` returns the command that continues a stopped run in `next`, with the real run ID. The `greenhouse axi` subcommands also end every refusal and every `blocked` line with a command. Run it as printed; replace only the text in `<...>`.
+
+A finished run (ready, with nothing to hand back) has no `next`.
+
+The command depends on what the stopped run still owns:
+
+- **Nothing**: the candidate is the submitted head, is already in the source branch, or adds only Greenhouse's own clean merge of the submitted head and the target. The candidate branch and worktree are unchanged since.
+- **Work**: a commit by a fixer, a conflict fix or a person, or uncommitted edits in the candidate worktree. A one-pass repair that was not handed back also counts.
+
+| Stopped state | Author did nothing | Author committed | Author wants a moved target |
+| --- | --- | --- | --- |
+| Stage stopped (review, test, docs, lint, push, PR, CI) | `rerun` | `new`; with work `rerun-from-start` | `new`; with work `rerun-from-start --target` |
+| Delivery retries exhausted, parked or cancelled | `pipeline` | same as above | same as above |
+| Open decision | `decide repair`, `decide final-fix`, otherwise `decide rethink` | `new`; with work `decide rethink` | `new`; with work `decide rethink` |
+| Sync conflict | `resolve-conflict` | `new` | `new` |
+| Paused | `resume` | `new`; with work `rerun-from-start` | `new`; with work `rerun-from-start --target` |
+| `recovery-required` | `recover` with an offered choice; `inspect` while the interrupted command still runs | `recover --choice new-run` | `recover --choice new-run --target` |
+| Ready, candidate differs from the source | `handback` | `new`; with work `rerun-from-start` | `new`; with work `rerun-from-start --target` |
+| Ready, nothing to hand back | none | `new` | `new` |
+| One-pass repair failed | `rerun` | `rerun-from-start` | `rerun-from-start --target` |
+| One-pass repair awaiting handback | `handback` | `rerun-from-start` | `rerun-from-start --target` |
+| One-pass review with findings | `repair` | `new` | `new` |
+| One-pass review inconclusive or cancelled | `rerun` | `new` | `new` |
+| Discarded | `new` | `new` | `new` |
+| Unverifiable; Greenhouse has already released the run | `pipeline --intent` | `pipeline --intent` | `pipeline --intent --target` |
+
+A person's commit or edit in the candidate worktree, or a changed pipeline plan, also ends the old run. Its command is then the one for a new commit, even when the source did not move.
+
+- `new` starts an unprepared run. It is refused while the run owns work.
+- `rerun-from-start` starts a linked run on the current source head with the same settings, intent and target. `--target` and `--intent` replace those.
+- `rerun-from-start`, `decide rethink`, `decide discard` and `recover --choice new-run` release owned work without deleting it. Their `explanation` names the candidate branch and the number of commits left there, and any worktree with uncommitted edits.
+- After `new` or `decide rethink`, start the run with `pipeline --intent '<what the change should do>' --target '<target branch>'`; `next` fills in the target when `origin/HEAD`, `main` or `master` does not already contain the branch.
+
+None of these commands moves the source branch, except `handback`. When another run on the same branch holds the work, `next` changes to that run's worktree first. For a host-owned run, `next` is the request the host sends; see the [embedding contract](embedding.md#host-identity).
 
 ## Pipeline status
 
@@ -202,21 +239,6 @@ A finding repair starts only when the cap leaves room for the repair and its rer
 | `increase-cap` | Needs a `limit` above the current one and at most 1000. The `cap-increase` event records the old and new limits, the actor, the reason, and the review and repair usage at that moment. Usage never resets, and Apply refuses a limit below it. |
 | `rethink` | Marks the run `rethought` and creates a linked successor run (`predecessor` and `successor`) with the same settings and every finding. The old run keeps its reviews, repairs, decisions and candidate ref; `inspect` with its `run_id` shows them. The successor needs a new Prepare. |
 | `discard` | Marks the run `discarded` and keeps every record, the candidate branch and its worktree. It deletes nothing and releases the run's custody, so New run becomes possible. It works after the source head moved. |
-
-### Exits from a parked gate
-
-When the author commits to the source branch while a decision is open, the old run cannot continue. Its candidate is built on the old head. `inspect` then lists `decide` with only `rethink` and `discard`, and `new` as actions.
-
-| Action | Source head unchanged | Source head moved |
-| --- | --- | --- |
-| Continue (`repair`, `grant`, `accept-head`, `final-fix`, `increase-cap`) | Runs as decided | Refused: `source head or branch moved` |
-| `discard` | Run becomes `discarded`; custody released | Same; the source branch is not touched |
-| `rethink` | Linked successor on the source head; custody released | Same, on the moved head |
-| `new`, no unpublished candidate commits | Replaces the run | Replaces the run on the moved head |
-| `new`, unpublished candidate commits | Refused; answer with `discard` or `rethink` | Refused; same |
-| `handback` | Only a `ci-ready` candidate with new commits | Refused unless the source already sits at the candidate |
-
-`discard` and `rethink` never fail on a moved source, so a parked gate always has an exit. Neither resets the branch, and both keep the candidate ref and worktree.
 
 ### Authority decisions
 

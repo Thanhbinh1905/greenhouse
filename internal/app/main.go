@@ -20,12 +20,16 @@ func Main() {
                           terminal, or TERM is unset or dumb.
   greenhouse axi          Read one JSON request from stdin; write one JSON
                           response to stdout. Invoke once per request.
-  greenhouse axi inspect|watch|pipeline|decide|cancel|new|transcript|logs [flags]
+  greenhouse axi inspect|watch|pipeline|decide|cancel|new|rerun|
+                 rerun-from-start|resume|handback|recover|repair|
+                 resolve-conflict|resolve-rules|review|migrate|
+                 transcript|logs [flags]
                           Non-interactive protocol commands. Output is compact JSON.
+                          inspect names the command that continues in "next"
                           pipeline --intent <text> --wait 8m
                           new starts a fresh standalone input after a stopped run
                           logs --step <stage> [--full|--offset N --follow --wait 1m]
-                          watch --stream <id> --after N --wait 1m
+                          watch --stream <id> --after N --wait 1m [--all]
   greenhouse daemon       Run the local state daemon.
   greenhouse stop         Stop the daemon; refuse while work is running.
   greenhouse [-h|--help]   Show this help (also: greenhouse axi --help).
@@ -64,7 +68,7 @@ Complete host requests and response fields: docs/embedding.md
 			var v engine.Response
 			v, e = axiCommand(h, path, os.Args[2:])
 			if e == nil {
-				e = json.NewEncoder(os.Stdout).Encode(compactResponse(v))
+				e = json.NewEncoder(os.Stdout).Encode(compactResponse(nameNext(v)))
 			}
 		case len(os.Args) == 2 && os.Args[1] == "axi":
 			var q engine.Request
