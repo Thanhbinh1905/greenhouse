@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,6 +97,188 @@ func TestFullPipelineReachesCIReadyWithLocalForge(t *testing.T) {
 		t.Fatalf("delivery command-runner evidence was lost: %v", stageOf(t, done, "push"))
 	}
 	verifyDeliveryEvidence(t, home, bare, run)
+}
+
+func TestSuccessorPipelineReusesItsEarlierOpenPullRequest(t *testing.T) {
+	for _, mode := range []string{"reuse", "foreign-head", "merged"} {
+		t.Run(mode, func(t *testing.T) { successorPullRequestScenario(t, mode) })
+	}
+}
+
+func successorPullRequestScenario(t *testing.T, mode string) {
+	t.Parallel()
+	var bare string
+	var mu sync.Mutex
+	var prs []struct {
+		number                           int
+		branch, head, title, body, state string
+	}
+	var creates, updates atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodGet:
+			open := make([]map[string]any, 0, len(prs))
+			for _, pr := range prs {
+				if pr.state == "open" && pr.branch == strings.TrimPrefix(r.URL.Query().Get("head"), "acme:") {
+					open = append(open, map[string]any{"number": pr.number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", pr.number), "title": pr.title, "body": pr.body, "base": map[string]string{"ref": "main"}, "head": map[string]string{"sha": pr.head}})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(open)
+		case r.URL.Path == "/repos/acme/garden/pulls" && r.Method == http.MethodPost:
+			var request struct{ Head, Title, Body string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			branch := strings.TrimPrefix(request.Head, "acme:")
+			head, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/"+branch).Output()
+			if err != nil {
+				t.Error(err)
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			creates.Add(1)
+			pr := struct {
+				number                           int
+				branch, head, title, body, state string
+			}{number: len(prs) + 10, branch: branch, head: strings.TrimSpace(string(head)), title: request.Title, body: request.Body, state: "open"}
+			prs = append(prs, pr)
+			_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", pr.number), "head": map[string]string{"sha": pr.head}})
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/garden/pulls/") && r.Method == http.MethodPatch:
+			var request struct{ Title, Body string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			number, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/acme/garden/pulls/"))
+			for i := range prs {
+				if prs[i].number == number {
+					prs[i].title, prs[i].body = request.Title, request.Body
+					head, err := exec.Command("git", "--git-dir", bare, "rev-parse", "refs/heads/"+prs[i].branch).Output()
+					if err != nil {
+						t.Error(err)
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					prs[i].head = strings.TrimSpace(string(head))
+					updates.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": number, "html_url": fmt.Sprintf("https://example.invalid/acme/garden/pull/%d", number), "head": map[string]string{"sha": prs[i].head}})
+					return
+				}
+			}
+			http.NotFound(w, r)
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/garden/pulls/") && r.Method == http.MethodGet:
+			number, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/acme/garden/pulls/"))
+			for _, pr := range prs {
+				if pr.number == number {
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": number, "head": map[string]string{"sha": pr.head}})
+					return
+				}
+			}
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			parts := strings.Split(r.URL.Path, "/")
+			head := parts[len(parts)-2]
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []map[string]string{{"name": "fixture-ci", "status": "completed", "conclusion": "success", "head_sha": head}}})
+		default:
+			t.Errorf("unexpected forge request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	setForgeAPI(t, server.URL)
+	bin, repo, home, prepared := pipelineFixture(t, func(root string) map[string]any {
+		bare = filepath.Join(root, "remote.git")
+		if err := exec.Command("git", "init", "--bare", bare).Run(); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"name": "Test", "email": "test@example.invalid", "remote": bare, "github_owner": "acme", "github_repo": "garden", "pull_base": "main", "required_checks": []string{"fixture-ci"}, "test": [][]string{gateArgv(root, "test")}, "lint": [][]string{gateArgv(root, "lint")}, "not_applicable": map[string]string{"docs": "fixture has no docs"}}
+	})
+	first := mutate(t, bin, repo, home, prepared, "pipeline", "first-pipeline", nil)
+	first = waitPipeline(t, bin, repo, home)
+	assertDeliveryReady(t, first)
+	firstPR := stageOf(t, first, "pr")
+	firstHead := runOf(t, first)["candidate"].(string)
+	if creates.Load() != 1 {
+		t.Fatalf("first run created %d PRs, want 1", creates.Load())
+	}
+	if err := os.WriteFile(filepath.Join(repo, "successor.txt"), []byte("person's follow-up\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "successor.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "person follow-up")
+	if mode == "foreign-head" {
+		mu.Lock()
+		branch := prs[0].branch
+		mu.Unlock()
+		command := exec.Command("git", "--git-dir", bare, "commit-tree", firstHead+"^{tree}", "-p", firstHead, "-m", "foreign update")
+		command.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Foreign", "GIT_AUTHOR_EMAIL=foreign@example.invalid", "GIT_COMMITTER_NAME=Foreign", "GIT_COMMITTER_EMAIL=foreign@example.invalid")
+		output, err := command.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreign := strings.TrimSpace(string(output))
+		mu.Lock()
+		prs[0].head = foreign
+		mu.Unlock()
+		git(t, bare, "update-ref", "refs/heads/"+branch, foreign)
+	} else if mode == "merged" {
+		mu.Lock()
+		prs[0].state = "merged"
+		mu.Unlock()
+	}
+	next := mutate(t, bin, repo, home, first, "new", "successor-new", nil)
+	settings := map[string]any{"mode": "auto", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	next = mutate(t, bin, repo, home, next, "apply", "successor-settings", settings)
+	prepare, _ := json.Marshal(map[string]any{"version": 1, "op": "prepare", "run_id": next["run_id"], "input_id": next["input_id"], "expected": next["token"], "gate_id": next["gate_id"], "action_id": "successor-prepare", "intent": "Change the sample", "target": runOf(t, first)["target"]})
+	next = axi(t, bin, repo, home, string(prepare))
+	if next["outcome"] != "ok" {
+		t.Fatal(next)
+	}
+	if started := mutate(t, bin, repo, home, next, "pipeline", "successor-pipeline", nil); started["outcome"] != "ok" {
+		t.Fatal(started)
+	}
+	done := waitPipeline(t, bin, repo, home)
+	assertDeliveryReady(t, done)
+	secondPR := stageOf(t, done, "pr")
+	secondHead := runOf(t, done)["candidate"].(string)
+	mu.Lock()
+	openCount := 0
+	for _, pr := range prs {
+		if pr.state == "open" {
+			openCount++
+		}
+	}
+	mu.Unlock()
+	mu.Lock()
+	updatedTitle, updatedBody := "", ""
+	if len(prs) > 0 {
+		updatedTitle, updatedBody = prs[len(prs)-1].title, prs[len(prs)-1].body
+	}
+	mu.Unlock()
+	if mode == "reuse" {
+		remoteBranch := runOf(t, done)["pipeline"].(map[string]any)["pull_reuse"].(map[string]any)["branch"].(string)
+		remoteHead := strings.TrimSpace(git(t, bare, "rev-parse", "refs/heads/"+remoteBranch))
+		if creates.Load() != 1 || updates.Load() != 1 || openCount != 1 || firstPR["number"] != secondPR["number"] || firstPR["url"] != secondPR["url"] || firstHead == secondHead || remoteHead != secondHead || !strings.Contains(updatedBody, "Validated head: `"+secondHead+"`") || updatedTitle != "feat: Change the sample" {
+			t.Fatalf("successor did not reuse and update the PR: creates=%d updates=%d open=%d title=%q body=%q remote=%s first=%v second=%v heads=%s/%s", creates.Load(), updates.Load(), openCount, updatedTitle, updatedBody, remoteHead, firstPR, secondPR, firstHead, secondHead)
+		}
+		historical := axi(t, bin, repo, home, fmt.Sprintf(`{"version":1,"op":"inspect","run_id":%q}`, first["run_id"]))
+		if historical["delivery"].(map[string]any)["current"] != false || historical["delivery"].(map[string]any)["pr_url"] != firstPR["url"] {
+			t.Fatalf("superseded run reported current delivery or lost PR URL: %v", historical["delivery"])
+		}
+	} else {
+		if creates.Load() != 2 || updates.Load() != 0 || secondPR["number"] == firstPR["number"] || !strings.Contains(updatedBody, "Earlier pull request") || !strings.Contains(updatedBody, firstPR["url"].(string)) {
+			t.Fatalf("unsafe prior PR was not left alone with a reason: creates=%d updates=%d first=%v second=%v body=%q", creates.Load(), updates.Load(), firstPR, secondPR, updatedBody)
+		}
+		wantOpen := 2
+		if mode == "merged" {
+			wantOpen = 1
+		}
+		if openCount != wantOpen {
+			t.Fatalf("open PR count=%d, want %d after %s", openCount, wantOpen, mode)
+		}
+	}
 }
 
 func TestStoppedPipelineNamesRunnableFreshInputCommand(t *testing.T) {
