@@ -59,8 +59,12 @@ func TestDaemonSignalShutdownReturnsNil(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	mustSignalExpectedProcess(t, os.Getpid(), syscall.SIGTERM, func(argv []string, _ []byte) bool {
-		return len(argv) > 0 && argv[0] == os.Args[0]
+	testExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSignalExpectedProcess(t, os.Getpid(), syscall.SIGTERM, func(argv []string, _ []byte, executable string) bool {
+		return len(argv) > 0 && argv[0] == os.Args[0] && executable == testExecutable
 	})
 	select {
 	case err := <-done:

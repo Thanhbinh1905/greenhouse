@@ -20,7 +20,7 @@ def _same_process_alive(pid, starttime):
 
 
 def _signal_expected_daemon(pid, home, starttime, sig):
-    return signal_expected(pid, sig, command=lambda args: args[1] == b"daemon", home=home, starttime=starttime)
+    return signal_expected(pid, sig, command=lambda args: args[1] == b"daemon", expected_executable="greenhouse", home=home, starttime=starttime)
 
 
 def _fixture_daemons(roots):

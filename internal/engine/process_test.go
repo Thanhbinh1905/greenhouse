@@ -13,7 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]string, []byte) bool) (retErr error) {
+func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]string, []byte, string) bool) (retErr error) {
 	pidfd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
 		return fmt.Errorf("open pidfd for process %d: %w", pid, err)
@@ -28,8 +28,12 @@ func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]strin
 	if err != nil {
 		return fmt.Errorf("read process %d environment: %w", pid, err)
 	}
+	executable, err := os.Readlink(filepath.Join(proc, "exe"))
+	if err != nil {
+		return fmt.Errorf("read process %d executable: %w", pid, err)
+	}
 	argv := strings.Split(strings.TrimRight(string(args), "\x00"), "\x00")
-	if !expected(argv, env) {
+	if !expected(argv, env, executable) {
 		return fmt.Errorf("refusing to signal unexpected process %d: argv=%q", pid, argv)
 	}
 	if err := unix.PidfdSendSignal(pidfd, signal, nil, 0); err != nil {
@@ -38,7 +42,7 @@ func signalExpectedProcess(pid int, signal syscall.Signal, expected func([]strin
 	return nil
 }
 
-func mustSignalExpectedProcess(t *testing.T, pid int, signal syscall.Signal, expected func([]string, []byte) bool) {
+func mustSignalExpectedProcess(t *testing.T, pid int, signal syscall.Signal, expected func([]string, []byte, string) bool) {
 	t.Helper()
 	if err := signalExpectedProcess(pid, signal, expected); err != nil {
 		t.Fatal(err)
@@ -47,7 +51,7 @@ func mustSignalExpectedProcess(t *testing.T, pid int, signal syscall.Signal, exp
 
 func signalExpectedDaemon(t *testing.T, pid int, home string, signal syscall.Signal) {
 	t.Helper()
-	mustSignalExpectedProcess(t, pid, signal, func(argv []string, env []byte) bool {
-		return len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
+	mustSignalExpectedProcess(t, pid, signal, func(argv []string, env []byte, executable string) bool {
+		return filepath.Base(executable) == "greenhouse" && len(argv) >= 2 && argv[1] == "daemon" && bytes.Contains(env, []byte("GREENHOUSE_HOME="+home+"\x00"))
 	})
 }

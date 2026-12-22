@@ -3,7 +3,7 @@ from pathlib import Path
 import signal
 
 
-def signal_expected(pid, sig, *, command, home=None, starttime=None):
+def signal_expected(pid, sig, *, command, expected_executable, home=None, starttime=None):
     try:
         fd = os.pidfd_open(pid)
     except ProcessLookupError:
@@ -14,12 +14,20 @@ def signal_expected(pid, sig, *, command, home=None, starttime=None):
             args = proc.joinpath("cmdline").read_bytes().split(b"\0")
             env = proc.joinpath("environ").read_bytes().split(b"\0")
             fields = proc.joinpath("stat").read_text().rsplit(")", 1)[1].split()
+            actual_executable = os.readlink(proc / "exe")
         except (FileNotFoundError, ProcessLookupError):
             return False
         expected_home = b"GREENHOUSE_HOME=" + os.fsencode(home) if home is not None else None
+        expected_executable_path = Path(expected_executable)
+        wrong_executable = (
+            os.path.realpath(actual_executable) != os.path.realpath(expected_executable)
+            if expected_executable_path.is_absolute()
+            else os.path.basename(actual_executable) != expected_executable
+        )
         if (
             len(args) < 2
             or not command(args)
+            or wrong_executable
             or (expected_home is not None and expected_home not in env)
             or (starttime is not None and fields[19] != starttime)
         ):

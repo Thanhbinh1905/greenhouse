@@ -124,7 +124,7 @@ class Fixture:
         pid = self.state / "pid"
         if pid.exists():
             value = json.loads(pid.read_text())
-            if not signal_expected(value, signal.SIGTERM, command=lambda args: args[:2] == [binary.encode(), b"daemon"], home=self.state):
+            if not signal_expected(value, signal.SIGTERM, command=lambda args: args[:2] == [binary.encode(), b"daemon"], expected_executable=binary, home=self.state):
                 return
             end = time.monotonic() + 5
             while Path(f"/proc/{value}").exists() and time.monotonic() < end:

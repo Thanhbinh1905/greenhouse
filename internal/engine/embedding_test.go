@@ -533,7 +533,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 			if out, err := exec.Command("python3", "-c", kill, strconv.Itoa(runnerPID)).CombinedOutput(); err != nil {
 				t.Fatalf("kill executor runner: %v: %s", err, out)
 			}
-			mustSignalExpectedProcess(t, reviewerPID, syscall.SIGKILL, func(argv []string, _ []byte) bool {
+			mustSignalExpectedProcess(t, reviewerPID, syscall.SIGKILL, func(argv []string, _ []byte, _ string) bool {
 				return len(argv) > 1 && argv[1] == fake
 			})
 			var recovered map[string]any

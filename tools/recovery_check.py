@@ -73,7 +73,7 @@ if p.returncode == 0 and 'commit' in args and any('/candidates/' in a for a in a
     os.unlink(MARKER)
     home=os.environ['GREENHOUSE_HOME']
     from process_signal import signal_expected
-    signal_expected(json.load(open(os.path.join(home,'pid'))), 9, command=lambda argv: argv[1] == b'daemon', home=home)
+    signal_expected(json.load(open(os.path.join(home,'pid'))), 9, command=lambda argv: argv[1] == b'daemon', expected_executable=binary, home=home)
 sys.exit(p.returncode)
 '''
 
