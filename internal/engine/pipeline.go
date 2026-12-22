@@ -447,50 +447,59 @@ func safeRemote(remote string) bool {
 	return true
 }
 
-func earlierPullRequest(s *Store, r *Run, plan CommandPlan) *PullReuse {
-	var latest *Run
-	for _, prior := range s.Runs {
-		if prior == r || prior.Pipeline == nil || prior.Pipeline.Plan.Remote != plan.Remote || prior.Pipeline.Plan.GitHubOwner != plan.GitHubOwner || prior.Pipeline.Plan.GitHubRepo != plan.GitHubRepo || prior.Pipeline.Plan.PullBase != plan.PullBase || prior.Submitted.Repository != r.Submitted.Repository || prior.Submitted.Worktree != r.Submitted.Worktree || prior.Submitted.Branch != r.Submitted.Branch {
-			continue
-		}
-		pr, push := prior.Pipeline.stage("pr"), prior.Pipeline.stage("push")
-		if push == nil || push.Status != "passed" {
-			continue
-		}
-		if pr == nil || pr.Status != "passed" || pr.Number <= 0 || pr.URL == "" || pr.Head == "" || pr.Head != push.Head {
-			if prior.Pipeline.PullReuse == nil || push.PushBranch != prior.Pipeline.PullReuse.Branch || push.Candidate == "" || push.Head != push.Candidate {
-				continue
-			}
-		}
-		priorOrder := prior.SettledAt
-		if priorOrder == "" {
-			priorOrder = prior.StartedAt
-		}
-		latestOrder := ""
-		if latest != nil {
-			latestOrder = latest.SettledAt
-			if latestOrder == "" {
-				latestOrder = latest.StartedAt
-			}
-		}
-		if latest == nil || priorOrder > latestOrder {
-			latest = prior
-		}
+func settledOrder(r *Run) string {
+	if r == nil {
+		return ""
 	}
-	if latest == nil {
+	if r.SettledAt != "" {
+		return r.SettledAt
+	}
+	return r.StartedAt
+}
+
+func pushKey(source repository.Identity, plan CommandPlan) string {
+	return Digest([]string{source.Repository, source.Worktree, source.Branch, plan.Remote, plan.GitHubOwner, plan.GitHubRepo, plan.PullBase})
+}
+
+func pushedPullRequest(r *Run) *PullReuse {
+	if r.Pipeline == nil {
 		return nil
 	}
-	pr, push := latest.Pipeline.stage("pr"), latest.Pipeline.stage("push")
-	if pr != nil && pr.Status == "passed" {
-		branch := strings.TrimPrefix(latest.Pipeline.Ref, "refs/heads/")
-		if latest.Pipeline.PullReuse != nil {
-			branch = latest.Pipeline.PullReuse.Branch
-		}
-		return &PullReuse{PriorRun: latest.ID, Branch: branch, Head: pr.Head, RemoteHead: push.Head, URL: pr.URL, Number: pr.Number}
+	pr, push, reuse := r.Pipeline.stage("pr"), r.Pipeline.stage("push"), r.Pipeline.PullReuse
+	if push == nil || push.Status != "passed" {
+		return nil
 	}
-	reuse := *latest.Pipeline.PullReuse
-	reuse.PriorRun, reuse.RemoteHead = latest.ID, push.Head
-	return &reuse
+	if pr != nil && pr.Status == "passed" && pr.Number > 0 && pr.URL != "" && pr.Head != "" && pr.Head == push.Head {
+		branch := strings.TrimPrefix(r.Pipeline.Ref, "refs/heads/")
+		if reuse != nil {
+			branch = reuse.Branch
+		}
+		return &PullReuse{PriorRun: r.ID, Branch: branch, Head: pr.Head, RemoteHead: push.Head, URL: pr.URL, Number: pr.Number}
+	}
+	if reuse == nil || push.PushBranch != reuse.Branch || push.Candidate == "" || push.Head != push.Candidate {
+		return nil
+	}
+	next := *reuse
+	next.PriorRun, next.RemoteHead = r.ID, push.Head
+	return &next
+}
+
+func earlierPullRequest(s *Store, r *Run, plan CommandPlan) *PullReuse {
+	key := pushKey(r.Submitted, plan)
+	var latest *PullReuse
+	at := ""
+	if push, ok := s.Pushes[key]; ok {
+		latest, at = &push.Reuse, push.At
+	}
+	for _, prior := range s.Runs {
+		if prior.ID == r.ID || prior.Pipeline == nil || pushKey(prior.Submitted, prior.Pipeline.Plan) != key {
+			continue
+		}
+		if reuse := pushedPullRequest(prior); reuse != nil && (latest == nil || settledOrder(prior) >= at) {
+			latest, at = reuse, settledOrder(prior)
+		}
+	}
+	return latest
 }
 
 func newPipeline(plan CommandPlan, digests map[string]string, source string) *Pipeline {

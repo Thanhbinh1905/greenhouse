@@ -76,6 +76,6 @@ A lease file in the repository's common Git directory, under `greenhouse-leases/
 - Every fixer start, commit, target merge, conflict fix and recovery write first checks that this state home holds the lease at the epoch the run recorded.
 - A daemon on another state home, or a restored copy of an older store, is refused.
 - `discard` moves the lease to the next epoch.
-- The daemon removes a lease of its own state home only when the run holding that exact epoch has released custody and has no running executor.
+- The daemon removes a lease of its own state home only when the run holding that exact epoch has no running executor, and has released custody or was replaced in its worktree without unpublished work.
 
 Runs created before leases stay unleased.

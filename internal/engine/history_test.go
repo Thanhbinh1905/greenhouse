@@ -95,8 +95,10 @@ func TestHistorySaveCostIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const limit = 128
+	s.historyLimit = limit
 	var plateauBytes int
-	for i := 0; i < historyLimit*3; i++ {
+	for i := 0; i < limit*3; i++ {
 		id := fmt.Sprintf("run-%04d", i)
 		s.Runs[id] = &Run{ID: id, Status: "cancelled", SelectedDiff: strings.Repeat("x", 1024)}
 		s.Receipts[id] = Receipt{Digest: id, Result: Response{Run: s.Runs[id]}}
@@ -111,13 +113,13 @@ func TestHistorySaveCostIsBounded(t *testing.T) {
 		if writes != 3 || bytes > 64*1024 {
 			t.Fatalf("save %d cost: %d writes, %d bytes", i, writes, bytes)
 		}
-		if i == historyLimit-1 {
+		if i == limit-1 {
 			plateauBytes = bytes
 		}
-		if i >= historyLimit && bytes != plateauBytes {
+		if i >= limit && bytes != plateauBytes {
 			t.Fatalf("save bytes grew after retention filled: first=%d later=%d", plateauBytes, bytes)
 		}
-		if i == 0 || i == historyLimit-1 || i == historyLimit*3-1 {
+		if i == 0 || i == limit-1 || i == limit*3-1 {
 			t.Logf("after %d runs: %d writes, %d bytes", i+1, writes, bytes)
 		}
 		if len(s.Runs) != 0 || len(s.Receipts) != 0 {
@@ -129,7 +131,7 @@ func TestHistorySaveCostIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) != historyLimit {
+		if len(files) != limit {
 			t.Fatalf("%s retained %d records", kind, len(files))
 		}
 	}

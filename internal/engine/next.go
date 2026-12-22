@@ -48,7 +48,11 @@ func ownedWork(r *Run) candidateWork {
 	default:
 		return w
 	}
-	source := r.Submitted.Worktree
+	source, line := r.Submitted.Worktree, "HEAD"
+	gone := worktreeRemoved(r.Submitted)
+	if gone {
+		source, line = r.Submitted.Repository, r.Submitted.Branch
+	}
 	if b, err := repository.Read(source, "rev-parse", "--verify", "-q", w.Ref); err == nil {
 		head = strings.TrimSpace(string(b))
 	}
@@ -60,21 +64,25 @@ func ownedWork(r *Run) candidateWork {
 		w.Commits, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
 	if r.Repair != nil {
-		w.Owned = r.Repair.Head == "" || w.Dirty || !contains(source, head)
+		w.Owned = r.Repair.Head == "" || w.Dirty || !contains(source, head, line)
 		return w
 	}
 	w.Altered = w.Dirty || head != r.Candidate
-	w.Owned = w.Dirty || head != r.Submitted.Head && !contains(source, head) && !ownMerge(r, head)
+	w.Owned = w.Dirty || head != r.Submitted.Head && !contains(source, head, line) && !ownMerge(r, source, head) && !(gone && pushedHead(r.Pipeline, head))
 	return w
 }
 
-func contains(source, head string) bool {
-	_, err := repository.Read(source, "merge-base", "--is-ancestor", head, "HEAD")
+func contains(source, head, line string) bool {
+	_, err := repository.Read(source, "merge-base", "--is-ancestor", head, line)
 	return err == nil
 }
 
-func ownMerge(r *Run, head string) bool {
-	source := r.Submitted.Worktree
+func pushedHead(p *Pipeline, head string) bool {
+	push := p.stage("push")
+	return push != nil && push.Status == "passed" && push.Head == head
+}
+
+func ownMerge(r *Run, source, head string) bool {
 	if !slices.Equal(parents(source, head), []string{r.Submitted.Head, r.Target}) {
 		return false
 	}
