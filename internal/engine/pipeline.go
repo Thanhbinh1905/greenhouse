@@ -1175,8 +1175,8 @@ func completeStep(r *Run, o stepOutcome) error {
 		if o.Status == "failed" && gateStages[st.Name] {
 			return nil
 		}
-		if o.Status != "passed" {
-			park(r, st, o.Status, o.Log)
+		if st.Status != "passed" {
+			park(r, st, st.Status, st.Reason)
 			return nil
 		}
 	case "review":

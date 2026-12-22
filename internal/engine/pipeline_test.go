@@ -911,6 +911,7 @@ func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
 		stage     string
 		outcome   stepOutcome
 		setup     func(*Run)
+		before    StageResult
 		wantStage string
 		wantRun   string
 	}{
@@ -929,11 +930,41 @@ func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
 			wantStage: "failed",
 		},
 		{
+			name:      "delivery retry exhausted",
+			kind:      "delivery",
+			stage:     "ci",
+			before:    StageResult{Runs: 3},
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "failed", Log: "check inspection failed: unavailable"}},
+			wantStage: "cancelled",
+		},
+		{
+			name:      "read-only CI outcome unknown",
+			kind:      "delivery",
+			stage:     "ci",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "unknown-outcome", Log: "check read interrupted"}},
+			wantStage: "failed",
+		},
+		{
 			name:      "not-passed delivery",
 			kind:      "delivery",
 			stage:     "pr",
 			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "failed", Log: "PR request failed"}},
 			wantStage: "failed",
+		},
+		{
+			name:      "PR completed before cancellation",
+			kind:      "delivery",
+			stage:     "pr",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "passed"}, URL: "https://example.invalid/pr/7", Head: "candidate", Stage: StageResult{Number: 7}},
+			wantStage: "passed",
+		},
+		{
+			name:      "uncertain push outcome keeps recovery custody",
+			kind:      "delivery",
+			stage:     "push",
+			outcome:   stepOutcome{reviewOutcome: reviewOutcome{Status: "unknown-outcome", Log: "push result unknown"}},
+			wantStage: "unknown-outcome",
+			wantRun:   "recovery-required",
 		},
 		{
 			name:    "review follow-up",
@@ -966,6 +997,14 @@ func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
 			wantStage: "failed",
 		},
 		{
+			name:      "unknown command write outcome keeps recovery custody",
+			kind:      "commands",
+			stage:     "test",
+			outcome:   stepOutcome{Stage: StageResult{Status: "unknown-outcome", Reason: "writer tree unknown"}},
+			wantStage: "unknown-outcome",
+			wantRun:   "recovery-required",
+		},
+		{
 			name:      "unknown repair write outcome keeps recovery custody",
 			kind:      "repair",
 			stage:     "test",
@@ -976,7 +1015,8 @@ func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := &Run{Status: "cancelling", Token: "current", Pipeline: &Pipeline{Status: "running", Active: &Step{ID: "step", Stage: tc.stage, Kind: tc.kind}, Stages: []StageResult{{Name: tc.stage, Status: "running"}}}}
+			stage := StageResult{Name: tc.stage, Status: "running", Runs: tc.before.Runs}
+			r := &Run{Status: "cancelling", Token: "current", Pipeline: &Pipeline{Status: "running", Active: &Step{ID: "step", Stage: tc.stage, Kind: tc.kind}, Stages: []StageResult{stage}}}
 			if tc.setup != nil {
 				tc.setup(r)
 			}
@@ -997,6 +1037,12 @@ func TestCompleteStepCancellationSettlesEveryOrdinaryOutcome(t *testing.T) {
 			if tc.stage == "ci" && tc.name == "pending CI returns failed" {
 				if got := r.Pipeline.stage("ci").Checks; len(got) != 1 || got[0].Status != "in_progress" {
 					t.Fatalf("CI evidence was lost: %+v", got)
+				}
+			}
+			if tc.name == "PR completed before cancellation" {
+				pr := r.Pipeline.stage("pr")
+				if pr.URL != tc.outcome.URL || pr.Head != tc.outcome.Head || pr.Number != tc.outcome.Stage.Number {
+					t.Fatalf("completed PR evidence was lost: %+v", pr)
 				}
 			}
 		})
