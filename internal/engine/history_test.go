@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 	"github.com/Thanhbinh1905/greenhouse/internal/runner"
 )
 
@@ -217,6 +219,88 @@ func TestMigrationPreservesActiveCustodyAndTrust(t *testing.T) {
 	}
 }
 
+func TestExpiredRemovedDecisionArchivesWithoutDroppingCandidateWork(t *testing.T) {
+	home := t.TempDir()
+	repositoryPath := t.TempDir()
+	git(t, repositoryPath, "init", "-b", "main")
+	git(t, repositoryPath, "config", "user.name", "Test")
+	git(t, repositoryPath, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(repositoryPath, "tracked"), []byte("source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repositoryPath, "add", "tracked")
+	git(t, repositoryPath, "commit", "-m", "source")
+	identity, err := repository.Resolve(repositoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.Worktree = filepath.Join(repositoryPath, "removed")
+	candidateTree := git(t, repositoryPath, "rev-parse", "HEAD^{tree}")
+	candidateHead := git(t, repositoryPath, "commit-tree", strings.TrimSpace(candidateTree), "-p", identity.Head, "-m", "unpublished candidate")
+	candidateHead = strings.TrimSpace(candidateHead)
+	git(t, repositoryPath, "update-ref", "refs/heads/greenhouse", candidateHead)
+	s, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().UTC().Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s.Runs["decision"] = &Run{ID: "decision", Input: "input", Token: "token", StartedAt: old, Submitted: identity, Candidate: identity.Head, Status: "needs-decision", Configs: []Snapshot{{ID: "config", Settings: s.Defaults}}, Attempts: []Attempt{{Execution: "decision-execution"}}, Pipeline: &Pipeline{Status: "needs-decision"}}
+	s.Slots[Digest([]string{identity.Repository, identity.Worktree})] = "decision"
+	s.Runs["owned"] = &Run{ID: "owned", Input: "input", Token: "token", StartedAt: old, Submitted: identity, Candidate: candidateHead, Status: "needs-decision", Configs: []Snapshot{{ID: "config", Settings: s.Defaults}}, Pipeline: &Pipeline{Status: "needs-decision", Ref: "refs/heads/greenhouse", Worktree: filepath.Join(repositoryPath, "candidate")}}
+	s.Slots["owned-slot"] = "owned"
+	releaseRemovedWorktrees(s)
+	if _, held := s.Slots[Digest([]string{identity.Repository, identity.Worktree})]; held {
+		t.Fatal("expired decision retained its removed worktree slot")
+	}
+	if s.Slots["owned-slot"] != "owned" || !ownedWork(s.Runs["owned"]).Owned {
+		t.Fatal("candidate-only work was not protected")
+	}
+	if err := persist(home, s); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspected := handleRequest(restarted, Request{Version: 1, Op: "inspect", Path: repositoryPath, RunID: "decision"})
+	if inspected.Outcome != "ok" || inspected.RunID != "decision" {
+		t.Fatalf("inspect --run did not answer after archive: %+v", inspected)
+	}
+	record, ok := restarted.Retention["decision"]
+	if !ok || record.SettledAt != old || len(record.Executions) != 1 || record.Executions[0] != "decision-execution" {
+		t.Fatalf("archived decision retention record = %+v", record)
+	}
+	if err := os.Remove(historyPath(home, "runs", "decision")); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(home, "transcripts", "decision.log")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("expired decision diagnostic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := cleanupDiagnostics(home, restarted, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finished) != 1 || finished[0] != "decision" {
+		t.Fatalf("pruned decision cleanup IDs = %v", finished)
+	}
+	if _, err := os.Lstat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("pruned decision transcript remains: %v", err)
+	}
+	if !applyDiagnosticsCleanup(restarted, diagnosticsCleanupResult{records: retentionIndex{"decision": record}, finished: finished}) {
+		t.Fatal("pruned decision retention record was not applied")
+	}
+	if _, ok := restarted.Retention["decision"]; ok {
+		t.Fatal("pruned decision retention record remains")
+	}
+	if restarted.Runs["owned"] == nil || restarted.Runs["owned"].Pipeline == nil {
+		t.Fatal("candidate-only work was archived or altered")
+	}
+}
+
 func TestUncommittedReceiptIsNotReplayed(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -241,6 +325,60 @@ func TestUncommittedReceiptIsNotReplayed(t *testing.T) {
 	}
 	if got, found, err := historicalReceipt(reloaded, "action"); err != nil || !found || got.Digest != receipt.Digest {
 		t.Fatalf("committed receipt missing: %v", err)
+	}
+}
+
+func TestOrdinarySaveDoesNotReadRunArchives(t *testing.T) {
+	home := t.TempDir()
+	s, err := load(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	const archiveCount = 500
+	var marker string
+	historyDir := filepath.Join(home, "history", "runs")
+	if err := os.MkdirAll(historyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < archiveCount; i++ {
+		id := fmt.Sprintf("archive-%03d", i)
+		path := historyPath(home, "runs", id)
+		if err := os.WriteFile(path, []byte(strings.Repeat(" ", 128*1024)+`{}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if i == archiveCount/2 {
+			marker = path
+		}
+	}
+	oldAccess := time.Unix(1, 0)
+	if err := os.Chtimes(marker, oldAccess, now); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
+	s.Runs["expired-held"] = &Run{ID: "expired-held", Input: "input", Token: "token", Candidate: "head", Status: "complete", SettledAt: old, Configs: []Snapshot{{ID: "config"}}}
+	s.Slots["held-slot"] = "expired-held"
+	stateWrites := 0
+	started := time.Now()
+	if err := persistWithWriter(home, s, func(path string, data []byte) error {
+		if filepath.Base(path) == "state.json" {
+			stateWrites++
+		}
+		return runner.WriteFileDurably(path, data)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saveDuration := time.Since(started)
+	t.Logf("ordinary save with %d run archives: %s", archiveCount, saveDuration)
+	info, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Sys().(*syscall.Stat_t).Atim.Sec != oldAccess.Unix() {
+		t.Fatal("ordinary save read an archived run")
+	}
+	if stateWrites != 1 || len(s.Retention) != 0 {
+		t.Fatalf("ordinary save wrote state %d times and retained %d expired records", stateWrites, len(s.Retention))
 	}
 }
 
