@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ type ResolutionCheck struct {
 	File    string `json:"file,omitempty"`
 	Start   int    `json:"start,omitempty"`
 	End     int    `json:"end,omitempty"`
+	// Unanswered marks a finding listed as open only because nobody answered; it yields to any real answer.
+	Unanswered bool `json:"unanswered,omitempty"`
 }
 
 type DeferralAuthority struct {
@@ -274,6 +277,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		}
 		return id
 	}
+	stated := map[string]bool{}
 	counts := map[string]int{}
 	for _, item := range items {
 		var fields map[string]json.RawMessage
@@ -283,6 +287,10 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		var finding string
 		if json.Unmarshal(fields["finding"], &finding) == nil && finding != "" {
 			counts[carried(finding)]++
+			var check string
+			if json.Unmarshal(fields["check"], &check) == nil && (check == "open" || check == "rejected") && want[carried(finding)] {
+				stated[carried(finding)] = true
+			}
 		}
 	}
 	valid := make([]ResolutionCheck, 0, len(items))
@@ -333,6 +341,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		valid = append(valid, c)
 	}
 	v.Resolutions = valid
+	v.StatedOpen = slices.Sorted(maps.Keys(stated))
 	for _, c := range valid {
 		if c.Check != "confirmed" || c.Kind != "not-a-problem" || responseKinds[c.Finding] != "" || reported[c.Finding] {
 			continue

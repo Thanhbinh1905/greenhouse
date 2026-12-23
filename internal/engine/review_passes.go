@@ -13,7 +13,6 @@ import (
 
 func mergeReviewPassResults(passes []reviewOutcome, paths []string, prior []PriorFinding) reviewOutcome {
 	merged := mergeReviewPasses(passes, paths)
-	requirePriorConsensus(&merged, passes, prior)
 	if merged.Result != nil {
 		rejectReportedResolutions(merged.Result, prior)
 	}
@@ -106,44 +105,6 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 
 const notAnswered = "not answered by the reviewer"
 
-func requirePriorConsensus(merged *reviewOutcome, passes []reviewOutcome, prior []PriorFinding) {
-	if merged.Result == nil {
-		return
-	}
-	for _, finding := range prior {
-		answers := make(map[string]ResolutionCheck, len(passes))
-		missing := false
-		for _, pass := range passes {
-			if pass.Result == nil {
-				missing = true
-				continue
-			}
-			found := false
-			for _, check := range pass.Result.Resolutions {
-				if check.Finding == finding.ID {
-					answers[check.Check+"/"+check.Kind] = check
-					found = true
-				}
-			}
-			missing = missing || !found
-		}
-		// Silence from every pass is left out, so it cannot override an answer from another round.
-		if len(answers) > 0 && (missing || len(answers) > 1) {
-			reason := "review passes disagreed about the resolution"
-			if missing {
-				reason = notAnswered
-			}
-			check := ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: reason}
-			index := slices.IndexFunc(merged.Result.Resolutions, func(existing ResolutionCheck) bool { return existing.Finding == finding.ID })
-			if index < 0 {
-				merged.Result.Resolutions = append(merged.Result.Resolutions, check)
-			} else {
-				merged.Result.Resolutions[index] = check
-			}
-		}
-	}
-}
-
 func addMergedFinding(findings []Finding, finding Finding) []Finding {
 	kept := findings[:0:0]
 	for _, prior := range findings {
@@ -165,6 +126,7 @@ func mergeVerdictRecords(into, from *Verdict) {
 	into.RejectedFindings = append(into.RejectedFindings, from.RejectedFindings...)
 	into.Dismissed = append(into.Dismissed, from.Dismissed...)
 	into.Conflicts = append(into.Conflicts, from.Conflicts...)
+	into.StatedOpen = slices.Concat(into.StatedOpen, from.StatedOpen)
 	for id, reason := range from.DismissalReasons {
 		if into.DismissalReasons == nil {
 			into.DismissalReasons = map[string]string{}
@@ -182,6 +144,9 @@ func mergeVerdictRecords(into, from *Verdict) {
 		switch {
 		case i < 0:
 			into.Resolutions = append(into.Resolutions, check)
+		case check.Unanswered:
+		case into.Resolutions[i].Unanswered:
+			into.Resolutions[i] = check
 		case check.Check == "rejected" && into.Resolutions[i].Check != "rejected":
 			into.Resolutions[i] = check
 		case check.Check != into.Resolutions[i].Check || check.Kind != into.Resolutions[i].Kind:

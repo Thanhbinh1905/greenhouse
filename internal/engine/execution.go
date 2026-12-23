@@ -77,6 +77,8 @@ type Verdict struct {
 	Documentation    *DocAssessment    `json:"documentation,omitempty"`
 	Resolutions      []ResolutionCheck `json:"resolutions,omitempty"`
 	Conflicts        []FindingConflict `json:"conflicts,omitempty"`
+	// StatedOpen names findings a reviewer called open, including in items that were otherwise ignored.
+	StatedOpen       []string          `json:"stated_open,omitempty"`
 	DismissalReasons map[string]string `json:"dismissal_reasons,omitempty"`
 }
 type TokenUsage struct {
@@ -1141,6 +1143,10 @@ func rejectReportedResolutions(v *Verdict, prior []PriorFinding) {
 		if check.Check != "confirmed" {
 			continue
 		}
+		if slices.Contains(v.StatedOpen, check.Finding) {
+			check.Check = "rejected"
+			continue
+		}
 		for _, finding := range prior {
 			if finding.ID == check.Finding && (findingReported(finding.Finding, v.Findings) || resolutionReported(finding.Finding, *check, v.Findings)) {
 				check.Check = "rejected"
@@ -1732,6 +1738,14 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 			continue
 		}
 		ids[f.ID] = true
+		f.Conflicts = slices.DeleteFunc(f.Conflicts, func(id string) bool {
+			prior, ok := priorFindings[id]
+			invalid := !ok || !conflictable(x, prior) || prior.File != f.File || prior.Start > f.End || f.Start > prior.End
+			if invalid {
+				v.Diagnostics = append(v.Diagnostics, safeMessage("ignored invalid finding conflict "+id))
+			}
+			return invalid
+		})
 		unchangedSinceAcceptance := (f.Priority == "P0" || f.Priority == "P1") && len(f.Conflicts) == 0 && !f.TargetIntroduced && findingUnchangedSinceAccepted(x, *f)
 		if unchangedSinceAcceptance {
 			v.Dismissed = append(v.Dismissed, *f)
@@ -1746,10 +1760,7 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 				return nil, errors.New("only blocking findings can conflict")
 			}
 			for _, id := range f.Conflicts {
-				prior, ok := priorFindings[id]
-				if !ok || !conflictable(x, prior) || prior.File != f.File || prior.Start > f.End || f.Start > prior.End {
-					return nil, errors.New("invalid finding conflict")
-				}
+				prior := priorFindings[id]
 				v.Conflicts = append(v.Conflicts, FindingConflict{Earlier: prior.Finding, Finding: *f})
 				v.Dismissed = append(v.Dismissed, prior.Finding)
 			}

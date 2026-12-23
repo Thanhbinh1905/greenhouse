@@ -248,12 +248,16 @@ func recordStandaloneReview(r *Run, x *Execution) {
 	responder, _ := pendingResponses(r)
 	for _, prior := range x.PriorFindings {
 		check, answered := checks[prior.ID]
-		repair := ""
-		if responder != nil {
-			repair = responder.ID
-		}
+		repair := answeredBy(responder, x, prior.ID)
 		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.Finding, x.Result.Findings), repair))
 	}
+}
+
+func answeredBy(responder *Repair, x *Execution, finding string) string {
+	if responder != nil && slices.ContainsFunc(x.Responses, func(response ResolutionResponse) bool { return response.Finding == finding }) {
+		return responder.ID
+	}
+	return ""
 }
 
 func carriedFindings(r *Run) []Finding {
@@ -310,10 +314,8 @@ func recordReview(r *Run, x *Execution) {
 			continue
 		}
 		check, answered := checks[finding.ID]
-		repair := ""
-		if responder != nil {
-			repair = responder.ID
-		} else {
+		repair := answeredBy(responder, x, finding.ID)
+		if repair == "" {
 			repair = repairForFinding(p, finding)
 		}
 		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, findingReported(finding, x.Result.Findings), repair))
