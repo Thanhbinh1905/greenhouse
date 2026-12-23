@@ -1629,6 +1629,7 @@ func Daemon(h string) (retErr error) {
 			if len(p.Repairs) > 0 {
 				repair = p.Repairs[len(p.Repairs)-1]
 			}
+			findings := slices.Clone(r.Findings)
 			go func() {
 				defer cancel()
 				switch step.Kind {
@@ -1642,7 +1643,7 @@ func Daemon(h string) (retErr error) {
 					if step.Stage != "push" {
 						emit(event)
 					}
-					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate, r.Findings)
+					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate, findings)
 					o.PullReuse, o.PullNotice = pc.PullReuse, pc.PullNotice
 					o.Status, o.Log = o.Stage.Status, o.Stage.Reason
 					if step.Stage != "push" {
@@ -2171,6 +2172,11 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 		return
 	}
 	r.Findings = append([]Finding(nil), result.Findings...)
+	for _, prior := range r.HostHistory {
+		if (prior.State == "open" || prior.State == "not-answered") && !findingReported(prior.Finding, r.Findings) {
+			r.Findings = append(r.Findings, prior.Finding)
+		}
+	}
 	r.Status = status
 }
 
@@ -2296,6 +2302,7 @@ func finishReview(r *Run, done reviewOutcome) {
 	r.Review.Result = done.Result
 	if done.Result != nil {
 		dropOverruledDismissals(done.Result)
+		dropContradictedDismissals(done.Result, r.Review.PriorFindings)
 		if status == "clean-review" || status == "outstanding-findings" {
 			dismissAccepted(r.Review, done.Result)
 		}
@@ -2357,7 +2364,10 @@ func finishReview(r *Run, done reviewOutcome) {
 				r.Findings = append(r.Findings, f)
 			}
 		}
-		dismissFindings(r, done.Result.Dismissed)
+		// A partial host review records nothing, so it removes nothing either.
+		if r.Host == nil || status != "partial-review" {
+			dismissFindings(r, done.Result.Dismissed)
+		}
 		if r.Pipeline == nil && r.Host == nil {
 			recordStandaloneReview(r, r.Review)
 		}

@@ -526,9 +526,9 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 				result.Coverage = slices.Clone(result.Coverage)
 				result.Uncovered = slices.Clone(result.Uncovered)
 				result.Findings = slices.Clone(result.Findings)
-				result.Dismissed = slices.Clone(result.Dismissed)
 				result.RejectedFindings = slices.Clone(result.RejectedFindings)
-				result.Conflicts = slices.Clone(result.Conflicts)
+				// What an earlier review settled or dismissed does not settle or dismiss anything in this one.
+				result.Resolutions, result.Answers, result.Dismissed, result.DismissalReasons, result.Conflicts = nil, nil, nil, nil, nil
 				result.Head = x.Rules.Candidate
 				for j := range result.Findings {
 					result.Findings[j].Head = x.Rules.Candidate

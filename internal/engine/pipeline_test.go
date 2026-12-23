@@ -61,14 +61,15 @@ func TestConventionalPullTitle(t *testing.T) {
 }
 
 const fullReviewer = `#!/usr/bin/python3
-import json,sys,os
+import json,sys,os,re
 if '--list-models' in sys.argv:
     print('provider model context')
     print('fixture model 128K')
     print('openai gpt-5.6-luna 128K')
     sys.exit(0)
 root=os.path.dirname(__file__)
-b=json.JSONDecoder().raw_decode(sys.stdin.read())[0]
+raw=sys.stdin.read()
+b=json.JSONDecoder().raw_decode(raw)[0]
 if b['Intent'].startswith('Independently verify'):
     provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
     v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'x','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Sample is wrong','action':'Fix the sample','rule':'','head':b['Head']}]}
@@ -106,6 +107,11 @@ if b.get('Responses') or b.get('PriorFindings'):
         if item_check == 'confirmed':
             response=next((r for r in b.get('Responses',[]) if r['finding']==finding),None)
             resolution.update(kind='fixed' if response is None or response['response']=='fixed' else ('deferred' if response['response']=='deferred' else 'not-a-problem'),file=item.get('file','sample.txt'),start=item.get('start',1),end=item.get('end',1))
+            if resolution['kind']=='fixed':
+                # A fix is shown on changed lines: the last line the diff adds to the finding's file.
+                hunks=re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))?',raw.split('+++ b/'+resolution['file']+'\n')[-1].split('\ndiff --git ')[0],re.M) if '+++ b/'+resolution['file']+'\n' in raw else []
+                if hunks:
+                    resolution['start']=resolution['end']=int(hunks[-1][0])+int(hunks[-1][1] or 1)-1
         v['resolutions'].append(resolution)
 provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))

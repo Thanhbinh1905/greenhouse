@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -376,5 +377,153 @@ else:
 	findings, _ := result["findings"].([]any)
 	if len(conflicts) != 0 || len(findings) == 0 {
 		t.Fatalf("a conflict settled a finding nobody answered: %v", result)
+	}
+}
+
+func TestAReusedShardBringsNoAnswerOrDismissal(t *testing.T) {
+	bin, repo, home, _ := preparedShardFixture(t, "clean")
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD~1"))
+	root := filepath.Dir(home)
+	// Beta reports a finding, then calls it not a problem; later the boundary pass reports it again.
+	report := `findings=[]
+finding={'id':'x','priority':'P1','origin':'correctness','file':'beta/b1.txt','start':1,'end':1,'explanation':'Beta breaks','action':'Fix beta','rule':'','head':b['Head']}
+step=open(root+'/step').read()
+if shard.get('Name')=='Beta' and step=='report': findings=[finding]
+if shard.get('Boundary') and step=='again': findings=[finding]
+extra={}
+if b.get('PriorFindings') and step=='dismiss':
+ extra={'resolutions':[{'finding':b['PriorFindings'][0]['id'],'check':'resolved','kind':'not-a-problem','reason':'never wrong','file':'beta/b1.txt','start':1,'end':1}]}
+answer(dict({'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings},**extra))
+`
+	i := strings.Index(shardFakeReviewer, "findings=[]\n")
+	if i < 0 {
+		t.Fatal("fake reviewer answer template not found")
+	}
+	if err := os.WriteFile(filepath.Join(root, "fake-pi"), []byte(shardFakeReviewer[:i]+report), 0700); err != nil {
+		t.Fatal(err)
+	}
+	v := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
+	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 8, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	for round, step := range []string{"report", "dismiss", "again"} {
+		if err := os.WriteFile(filepath.Join(root, "step"), []byte(step), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if round > 0 {
+			if err := os.WriteFile(filepath.Join(repo, "alpha/a1.txt"), []byte(step+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", step)
+		}
+		v = hostCall(t, bin, repo, home, v, "new", step+"-new", nil)
+		v = hostCall(t, bin, repo, home, v, "apply", step+"-apply", map[string]any{"settings": settings})
+		v = hostCall(t, bin, repo, home, v, "resolve-rules", step+"-rules", nil)
+		v = hostCall(t, bin, repo, home, v, "prepare", step+"-prepare", map[string]any{"intent": "Add three features: alpha, beta and gamma", "target": target})
+		v = hostCall(t, bin, repo, home, v, "review", step+"-review", map[string]any{"grant": step})
+		if v["outcome"] != "ok" {
+			t.Fatalf("%s: %v", step, v)
+		}
+		v = hostSettle(t, bin, repo, home)
+	}
+	findings, _ := runOf(t, v)["findings"].([]any)
+	result := v["host_result"].(map[string]any)
+	if len(findings) != 1 || result["dismissed_findings"] != nil || result["resolutions"] != nil {
+		t.Fatalf("an old dismissal or answer of a reused shard reached this review: findings=%v dismissed=%v resolutions=%v", findings, result["dismissed_findings"], result["resolutions"])
+	}
+}
+
+func TestFixedEvidenceUsesTheReviewBaseOnlyWithoutAFindingHead(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q", "-b", "main")
+	commit := func(message string, files map[string]string) string {
+		t.Helper()
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git(t, dir, "add", "-A")
+		git(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", message)
+		return strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	}
+	lines := func(second string) string { return "one\n" + second + "\nthree\nfour\nfive\nsix\nseven\n" }
+	base := commit("base", map[string]string{"a.go": lines("safe"), "gone.go": "old\n"})
+	git(t, dir, "checkout", "-qb", "work")
+	reported := commit("defect", map[string]string{"a.go": lines("defect")})
+	unrelated := commit("unrelated", map[string]string{"b.go": "b\n"})
+	finding := Finding{ID: "f", Head: reported, File: "a.go", Start: 2, End: 2}
+	closes := func(name string, head, candidate, reviewBase string, finding Finding, want bool) {
+		t.Helper()
+		finding.Head = head
+		x := &Execution{Source: repository.Identity{Worktree: dir}, Rules: InputIdentity{Candidate: candidate}, ReviewBase: reviewBase}
+		if got := resolutionEvidenceExists(x, finding, ResolutionCheck{Kind: "fixed", File: finding.File, Start: finding.Start, End: finding.End}); got != want {
+			t.Errorf("%s: accepted=%t, want %t", name, got, want)
+		}
+	}
+	closes("lines unchanged since the finding", reported, unrelated, base, finding, false)
+	fixed := commit("fix", map[string]string{"a.go": lines("fixed")})
+	closes("lines changed since the finding", reported, fixed, base, finding, true)
+	closes("finding head unknown", strings.Repeat("0", 40), unrelated, base, finding, true)
+	closes("finding has no head", "", unrelated, base, finding, true)
+
+	git(t, dir, "checkout", "-q", "main")
+	upstream := commit("upstream", map[string]string{"c.go": "c\n"})
+	git(t, dir, "checkout", "-qb", "rebased")
+	commit("rebased fix", map[string]string{"a.go": lines("fixed")})
+	rebased := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	closes("fix after the finding head was rebased away", reported, rebased, upstream, finding, true)
+
+	git(t, dir, "checkout", "-q", "main")
+	mainFix := commit("fix on main", map[string]string{"a.go": lines("fixed upstream")})
+	git(t, dir, "checkout", "-q", "work")
+	git(t, dir, "reset", "-q", "--hard", unrelated)
+	git(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "-q", "-X", "theirs", "-m", "merge main", mainFix)
+	merged := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	closes("fix merged from main", reported, merged, mainFix, finding, true)
+
+	if err := os.Remove(filepath.Join(dir, "a.go")); err != nil {
+		t.Fatal(err)
+	}
+	removed := commit("delete", map[string]string{})
+	closes("file deleted", reported, removed, mainFix, finding, true)
+}
+
+// A finding nobody settled must stay in the run, whatever a dismissal elsewhere says.
+func TestAnUnsettledFindingStaysInTheRun(t *testing.T) {
+	finding := Finding{ID: "carried", Priority: "P1", Action: "Fix it", File: "a.go", Start: 1, End: 1}
+	prior := []PriorFinding{{Finding: finding, State: "open"}}
+	dropped := finding
+	dropped.Confirmation = &Confirmation{Status: "dropped"}
+	for name, result := range map[string]*Verdict{
+		"a confirmation pass could not reproduce a carried finding": {Dismissed: []Finding{dropped}},
+		"one shard dismissed what another reports":                  {Findings: []Finding{finding}, Dismissed: []Finding{dropped}},
+	} {
+		r := &Run{Findings: []Finding{finding}, Pipeline: &Pipeline{}}
+		recordReview(r, &Execution{PriorFindings: prior, Result: result})
+		if blocking, _ := Outstanding(r); len(blocking) != 1 {
+			t.Errorf("pipeline, %s: finding left the run", name)
+		}
+	}
+	_, repo, _ := fixture(t)
+	source, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		status string
+		result *Verdict
+	}{
+		"partial review dismisses it":  {"partial-review", &Verdict{Verdict: "partial", Dismissed: []Finding{finding}, DismissalReasons: map[string]string{finding.ID: "never wrong"}}},
+		"settled review says nothing":  {"clean-review", &Verdict{Verdict: "clean"}},
+		"confirmation could not do it": {"clean-review", &Verdict{Verdict: "clean", Dismissed: []Finding{dropped}}},
+	} {
+		r := &Run{Status: "running", Submitted: source, Host: &Host{Name: "h", ID: "1"}, Inherited: &Inheritance{}, Findings: []Finding{finding},
+			HostHistory: slices.Clone(prior), Configs: []Snapshot{{Settings: Settings{Limit: 1}}}, ReviewUsed: 1, Review: &Execution{ID: "host", PriorFindings: prior}}
+		finishReview(r, reviewOutcome{Status: test.status, Result: test.result, Snapshot: "unchanged"})
+		if _, listed := findingByID(r.Findings, finding.ID); !listed {
+			t.Errorf("host, %s: finding left run.findings", name)
+		}
+		if result := hostResult(r, true); len(result.Findings) != 1 || len(result.Dismissed) != 0 {
+			t.Errorf("host, %s: findings=%v dismissed=%v", name, result.Findings, result.Dismissed)
+		}
 	}
 }

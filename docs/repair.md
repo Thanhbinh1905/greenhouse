@@ -100,6 +100,6 @@ A finding counts as resolved only when the review confirms the response and does
 
 AXI carries the same data in the repair's `responses`, the review's `result.resolutions` and `run.pipeline.resolutions` (with `kind`).
 
-The terminal lists each finding as `Outstanding`, `Resolved (fixed)`, `Resolved (dispute upheld)` or `Resolved (deferred)`. Below it come `Response <kind>: <reason>` and `Review check <check>: <reason>`.
+The terminal lists each finding as `Outstanding`, `Resolved (fixed)`, `Resolved (not a real problem)`, `Resolved (deferred)`, `Resolved (resolved by a clean review)` or `Resolved (dismissed)`. Below it come `Response <kind>: <reason>` and `Review check <check>: <reason>`.
 
 A one-pass repair shows its responses as `Not independently checked`, because one-pass never rereviews.

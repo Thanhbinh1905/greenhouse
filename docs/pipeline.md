@@ -81,7 +81,7 @@ Every review receives each open finding from earlier reviews, including a findin
 
 | `kind` | Meaning | Evidence |
 | --- | --- | --- |
-| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the finding's head or the review base. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
+| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the finding's head, or since the review base when that head cannot be read. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
 | `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
 | `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
 
@@ -257,7 +257,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each closed finding with its review, candidate, kind and evidence. A finding dismissed with a reason has the kind `dismissed`.
+The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records what each review decided about each carried finding, with its review, candidate, kind and evidence. An entry of kind `rejected` or `not-answered`, or one with `reopened` set, is still open. A finding dismissed with a reason has the kind `dismissed`.
 
 ### The review cap
 
