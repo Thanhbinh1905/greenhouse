@@ -333,6 +333,7 @@ func TestHostFollowupPassReportsEarlierPassesOnce(t *testing.T) {
 		name, second, status, reason string
 		calls                        int
 	}{
+		{"paused", "print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'503: service unavailable'}}));sys.exit(0)", "outstanding-findings", "", 3},
 		{"cancelled", "time.sleep(30)", "clean-review", "", 3},
 		{"inconclusive", "sys.exit(1)", "partial-review", "crash", 3},
 		{"not-admitted", "", "partial-review", "", 1},
@@ -383,11 +384,20 @@ sys.exit(0)`)
 				}
 			}
 			settled := hostSettle(t, bin, repo, home)
+			if c.name == "paused" {
+				if v = hostCall(t, bin, repo, home, settled, "resume", "resume", nil); v["outcome"] != "ok" {
+					t.Fatalf("resume: %v", v)
+				}
+				settled = hostSettle(t, bin, repo, home)
+			}
 			result := settled["host_result"].(map[string]any)
 			stored := runOf(t, settled)["review"].(map[string]any)["result"].(map[string]any)
 			coverage, findings, uncovered := []string{"a.txt"}, 1, 1
 			if c.name == "cancelled" {
 				coverage, findings, uncovered = []string{"a.txt", "b.txt"}, 0, 0
+			}
+			if c.name == "paused" {
+				coverage, uncovered = []string{"a.txt", "b.txt"}, 0
 			}
 			paths, _ := result["uncovered"].([]any)
 			reason, _ := result["reason"].(string)
