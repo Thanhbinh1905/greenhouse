@@ -815,12 +815,48 @@ func executorTimeout(s Settings) time.Duration {
 	return d
 }
 
-func valid(s Settings) bool {
+func valid(s Settings) bool { return checkSettings(s) == nil }
+
+func checkSettings(s Settings) error {
+	wrong := func(field string, value any, want string) error {
+		if text, ok := value.(string); ok {
+			value = strconv.Quote(text)
+		}
+		return fmt.Errorf("invalid settings: %s is %v, want %s", field, value, want)
+	}
+	if s.Mode != "auto" && s.Mode != "ask" && s.Mode != "yolo" {
+		return wrong("mode", s.Mode, "auto, ask or yolo")
+	}
+	if s.Preset != "one-pass" && s.Preset != "full" {
+		return wrong("preset", s.Preset, "one-pass or full")
+	}
+	if s.Limit < 1 || s.Limit > 1000 {
+		return wrong("limit", s.Limit, "1 through 1000")
+	}
+	if len(s.Rules) > 32 {
+		return fmt.Errorf("invalid settings: rules has %d names, want at most 32", len(s.Rules))
+	}
+	for _, role := range []struct{ name, backend, model string }{{"reviewer", s.ReviewerBackend, s.ReviewerModel}, {"fixer", s.FixerBackend, s.FixerModel}} {
+		if validModelSelection(role.backend, role.model) {
+			continue
+		}
+		if _, ok := executionBackends[role.backend]; !ok {
+			return wrong(role.name+"_backend", role.backend, "pi, claude or codex")
+		}
+		want := "at most 128 letters, digits, '.', '-' or '_', not starting with '-' or '.'"
+		if role.backend == BackendPi {
+			want = "provider/model, at most 256 bytes, without spaces or *?[]: and not starting with '-'"
+		}
+		return wrong(role.name+"_model", role.model, want+`, or "" for the native default`)
+	}
 	timeout, err := time.ParseDuration(string(s.ExecutorTimeout))
 	if s.ExecutorTimeout != "" && (err != nil || timeout <= 0) {
-		return false
+		return wrong("executor_timeout", string(s.ExecutorTimeout), "a positive Go duration such as 45m")
 	}
-	return (s.Mode == "auto" || s.Mode == "ask" || s.Mode == "yolo") && (s.Preset == "one-pass" || s.Preset == "full") && s.Limit >= 1 && s.Limit <= 1000 && len(s.Rules) <= 32 && validModelSelection(s.ReviewerBackend, s.ReviewerModel) && validModelSelection(s.FixerBackend, s.FixerModel) && (s.AutoResume == "" || s.AutoResume == "on" || s.AutoResume == "off")
+	if s.AutoResume != "" && s.AutoResume != "on" && s.AutoResume != "off" {
+		return wrong("auto_resume", s.AutoResume, `on, off or ""`)
+	}
+	return nil
 }
 func withModelDefaults(s Settings, defaults Settings) Settings {
 	if s.ReviewerBackend == "" {
@@ -836,6 +872,9 @@ func withModelDefaults(s Settings, defaults Settings) Settings {
 		}
 	}
 	return s
+}
+func reasonRequired(op string) string {
+	return `reason required: add "reason" to the ` + op + ` request`
 }
 func handle(s *Store, q Request) Response {
 	v := handleRequest(s, q)
@@ -982,7 +1021,7 @@ func handleRequest(s *Store, q Request) Response {
 	if q.Op == "trust" {
 		_, _, status := repositoryDefaults(s, id)
 		if !ValidText(q.Reason) {
-			return fail("reason required", r)
+			return fail(reasonRequired(q.Op), r)
 		}
 		if q.Digest == status.PipelineDigest && status.PipelineStatus != "absent" {
 			s.Trust[pipelineTrustKey(id)] = Trust{Repository: id.Repository, PipelinePath: status.PipelinePath, PipelineDigest: status.PipelineDigest, Actor: actor, Reason: q.Reason, Action: q.Action}
@@ -1000,7 +1039,7 @@ func handleRequest(s *Store, q Request) Response {
 	}
 	if q.Op == "migrate" {
 		if !ValidText(q.Reason) {
-			return fail("reason required", r)
+			return fail(reasonRequired(q.Op), r)
 		}
 		records, err := migrateConfig(actor, q.Reason, q.Action)
 		s.Migrations = append(s.Migrations, records...)
@@ -1266,14 +1305,17 @@ func handleRequest(s *Store, q Request) Response {
 			}
 			q.Settings = &normalized
 		}
-		if q.Settings == nil || !valid(*q.Settings) {
-			return fail("invalid settings", r)
+		if q.Settings == nil {
+			return fail(`invalid settings: add "settings" to the `+q.Op+` request with mode, preset, limit and rules; JSON inspect shows the current ones in run.configs`, r)
 		}
-		if q.Settings.Limit < r.ReviewUsed+r.RepairUsed {
-			return fail("limit below consumed usage", r)
+		if err := checkSettings(*q.Settings); err != nil {
+			return fail(err.Error(), r)
+		}
+		if used := r.ReviewUsed + r.RepairUsed; q.Settings.Limit < used {
+			return fail(fmt.Sprintf("limit below consumed usage: limit is %d, want %d through 1000", q.Settings.Limit, used), r)
 		}
 		if q.Reason == "" {
-			return fail("reason required", r)
+			return fail(reasonRequired(q.Op), r)
 		}
 		if q.Op == "apply" {
 			if r.Repair != nil && r.Pause == nil {

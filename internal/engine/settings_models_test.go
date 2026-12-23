@@ -61,7 +61,7 @@ func TestApplyRejectsInvalidBackendAndModelIdentifiers(t *testing.T) {
 	bin, repo, home, v := prepareFixture(t)
 	settings := Settings{Mode: "auto", Preset: "one-pass", Limit: 4, Rules: []string{"unslop"}, ReviewerBackend: "claude", ReviewerModel: "openai/*", FixerBackend: "pi", FixerModel: "openai/gpt-5.6-luna"}
 	result := mutate(t, bin, repo, home, v, "apply", "invalid-provider-model", settings)
-	if result["outcome"] != "refused" || result["error"] != "invalid settings" {
+	if result["outcome"] != "refused" || result["error"] != `invalid settings: reviewer_model is "openai/*", want at most 128 letters, digits, '.', '-' or '_', not starting with '-' or '.', or "" for the native default` {
 		t.Fatalf("invalid backend/model was accepted: %v", result)
 	}
 }
