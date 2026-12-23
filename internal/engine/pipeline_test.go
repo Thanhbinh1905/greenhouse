@@ -159,12 +159,14 @@ if os.path.exists(root+'/fix-fail'):
     sys.exit(1)
 if staged('then-review'):
     open(root+'/review-mode','w').write(open(staged('then-review')).read())
+response=open(root+'/fix-response').read().strip() if os.path.exists(root+'/fix-response') else 'fixed'
+if staged('then-response'):
+    open(root+'/fix-response','w').write(open(staged('then-response')).read())
 if os.path.exists(root+'/fix-escalate'):
     answer=json.dumps({'escalate':open(root+'/fix-escalate').read(),'reason':'the correct repair changes the requested behavior'})
     print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':answer}]}}))
     print(json.dumps({'type':'agent_settled','aborted':False}))
     sys.exit(0)
-response=open(root+'/fix-response').read().strip() if os.path.exists(root+'/fix-response') else 'fixed'
 def respond():
     if not b.get('Selected') or response=='missing':
         return
