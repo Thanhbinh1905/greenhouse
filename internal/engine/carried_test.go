@@ -222,7 +222,7 @@ else:
 		t.Fatal(err)
 	}
 	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
-	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
 	v = hostSettleWithFindings(t, bin, repo, home)
 	write("touch both", "changed\n")
 	v = hostCall(t, bin, repo, home, v, "new", "second-successor", nil)
@@ -303,7 +303,7 @@ else:
 		t.Fatal(err)
 	}
 	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
-	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
 	v = hostSettleWithFindings(t, bin, repo, home)
 	for _, round := range []struct{ name, content string }{{"second", "fixed\n"}, {"third", "fixed again\n"}} {
 		commit(round.name, round.content)
@@ -312,7 +312,7 @@ else:
 		v = hostCall(t, bin, repo, home, v, "apply", round.name+"-apply", map[string]any{"settings": settings})
 		v = hostCall(t, bin, repo, home, v, "resolve-rules", round.name+"-rules", nil)
 		v = hostCall(t, bin, repo, home, v, "prepare", round.name+"-prepare", map[string]any{"intent": "Review sample change", "target": target})
-		v = hostCall(t, bin, repo, home, v, "review", round.name+"-review", map[string]any{"grant": round.name})
+		hostCall(t, bin, repo, home, v, "review", round.name+"-review", map[string]any{"grant": round.name})
 		v = hostSettle(t, bin, repo, home)
 	}
 	result := v["host_result"].(map[string]any)
@@ -360,7 +360,7 @@ else:
 		t.Fatal(err)
 	}
 	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
-	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
 	v = hostSettleWithFindings(t, bin, repo, home)
 	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
 	for _, name := range []string{"second", "third"} {
@@ -369,7 +369,7 @@ else:
 		v = hostCall(t, bin, repo, home, v, "apply", name+"-apply", map[string]any{"settings": settings})
 		v = hostCall(t, bin, repo, home, v, "resolve-rules", name+"-rules", nil)
 		v = hostCall(t, bin, repo, home, v, "prepare", name+"-prepare", map[string]any{"intent": "Review sample change", "target": target})
-		v = hostCall(t, bin, repo, home, v, "review", name+"-review", map[string]any{"grant": name})
+		hostCall(t, bin, repo, home, v, "review", name+"-review", map[string]any{"grant": name})
 		v = hostSettle(t, bin, repo, home)
 	}
 	result := v["host_result"].(map[string]any)
