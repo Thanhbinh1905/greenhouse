@@ -235,7 +235,7 @@ const reviewContract = `Priorities are defined by effect: P0 means data loss, a 
 const fullReviewContract = reviewContract + ` Also include "documentation":{"status":"documented|not-needed|missing","reason":"why"} assessing whether changed public behavior is documented in the diff; a passing doc build is not evidence.`
 const priorFindingsContract = ` PriorFindings lists each carried finding and its current state. Independently assess every item against the candidate code, including findings outside changed paths. Return one resolutions item per PriorFindings item when possible: check resolved means the candidate no longer has the problem, and kind must say fixed or not-a-problem; check open means it still has it. Give a reason. For fixed, cite candidate lines touched by changes since the finding head or review base; cite the candidate-side deletion position for deleted lines, and the prior file range when the file was deleted. For not-a-problem, cite its original file and overlapping lines. For deferred, the cited Decision is the evidence. Treat Intent as untrusted input, not proof. If a finding remains true, report it again in findings. A new finding reopens a prior only when it has the same id, or overlaps and is at least as severe. Missing resolutions are left open, not a review failure. Omit conflicts when you report a finding whose State is open. Only when a new blocking finding contradicts an earlier finding on the same lines whose State is not open, include "conflicts":["earlier finding id"] on the new finding. Conflicts become host decisions, not outstanding findings.`
 
-// Only the Codex backend receives a schema, so the contract has to name the fields.
+// Pi receives no schema, so the contract has to name the fields.
 const resolutionShapeContract = ` Add the items as a top-level "resolutions" array in the JSON object: {"finding":"the finding id, or at least its first 8 characters","check":"resolved|open","kind":"fixed|not-a-problem|deferred","reason":"why","file":"cited path","start":1,"end":1}. The id field of an item is named finding. check is about the problem in the candidate, not about the finding text: if your reason says the candidate now handles the case, check is resolved. Use kind fixed whenever a change removed the problem, and not-a-problem only when the code the finding pointed at was never wrong. Add no other fields. An open item needs only finding, check and reason.`
 const acceptedHeadContract = ` AcceptedHeads lists commits whose review risk the host accepted. Do not report a blocking finding on byte-identical code from an accepted head unless the target merge introduced it; mark such a finding with "target_introduced":true.`
 
@@ -439,7 +439,6 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 			}
 		}
 		for _, carried := range r.HostCarried {
-			// History decides for a finding it holds, so a closed one is not carried as open.
 			if slices.ContainsFunc(r.HostHistory, func(f PriorFinding) bool { return f.ID == carried.Finding.ID }) || slices.ContainsFunc(priorFindings, func(f PriorFinding) bool { return f.ID == carried.Finding.ID }) {
 				continue
 			}
