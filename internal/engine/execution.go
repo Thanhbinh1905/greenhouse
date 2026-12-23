@@ -190,9 +190,9 @@ func admitReview(r *Run) error {
 	if r.ReviewUsed > 0 {
 		return errors.New("one-pass review already consumed")
 	}
-	return admitReviewAgain(r, nil)
+	return admitReviewAgain(r, false)
 }
-func admitReviewAgain(r *Run, paths []string) error {
+func admitReviewAgain(r *Run, continued bool) error {
 	if r.Intent == "" || r.Target == "" {
 		return errors.New("explicit intent and immutable target required")
 	}
@@ -214,12 +214,26 @@ func admitReviewAgain(r *Run, paths []string) error {
 			snapshot = s
 		}
 	}
-	if e := startReviewPass(r, snapshot, paths); e != nil {
+	var unread []string
+	if continued && sameReviewRules(r, snapshot) {
+		unread = r.FollowupPaths
+	}
+	if e := startReviewPass(r, snapshot, unread); e != nil {
 		return e
+	}
+	if len(unread) == 0 {
+		clearFollowup(r)
 	}
 	r.SettledAt = ""
 	setRunStage(r, "independent-review")
 	return nil
+}
+
+func sameReviewRules(r *Run, now *RuleSnapshot) bool {
+	i := slices.IndexFunc(r.RuleSnapshots, func(s RuleSnapshot) bool { return s.ID == r.Review.Rules.SnapshotID })
+	return i >= 0 && now != nil && r.RuleSnapshots[i].Candidate == now.Candidate && slices.EqualFunc(r.RuleSnapshots[i].Rules, now.Rules, func(a, b RuleEvidence) bool {
+		return a.Selection == b.Selection && a.Status == b.Status && a.Digest == b.Digest
+	})
 }
 
 func startReviewPass(r *Run, snapshot *RuleSnapshot, paths []string) error {

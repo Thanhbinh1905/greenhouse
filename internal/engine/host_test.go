@@ -333,7 +333,7 @@ func TestHostFollowupPassReportsEarlierPassesOnce(t *testing.T) {
 		name, second, status, reason string
 		calls                        int
 	}{
-		{"paused", "print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'503: service unavailable'}}));sys.exit(0)", "outstanding-findings", "", 3},
+		{"paused", "if n==2: print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'503: service unavailable'}}));sys.exit(0)", "outstanding-findings", "", 3},
 		{"cancelled", "time.sleep(30)", "clean-review", "", 3},
 		{"inconclusive", "sys.exit(1)", "partial-review", "crash", 3},
 		{"not-admitted", "", "partial-review", "", 1},

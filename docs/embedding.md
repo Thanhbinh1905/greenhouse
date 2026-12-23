@@ -176,7 +176,7 @@ A review that exceeds the configured executor limit (`executor_timeout`, default
 
 After restart, complete executor records preserve the stop reason and captured usage. Legacy stopped records without a stop reason report `cancelled`.
 
-A backend pause, such as a lost login or an unavailable backend, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. If a follow-up pass paused, only the paths left are read again. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
+A backend pause, such as a lost login or an unavailable backend, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. If a follow-up pass paused, only the paths left are read again. If the rules changed during the pause, the whole change is read again and the results of the earlier passes are dropped. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
 
 ### Backend quota in host mode
 
