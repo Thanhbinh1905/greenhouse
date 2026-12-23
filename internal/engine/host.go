@@ -292,7 +292,10 @@ func latestHostFindings(r *Run) []Finding {
 	} else {
 		findings = append(findings, r.HostFindings...)
 		for _, carried := range r.HostCarried {
-			if !carried.Kept || slices.ContainsFunc(findings, func(f Finding) bool {
+			closed := slices.ContainsFunc(r.HostHistory, func(f PriorFinding) bool {
+				return f.ID == carried.Finding.ID && f.State != "open" && f.State != "not-answered"
+			})
+			if !carried.Kept || closed || slices.ContainsFunc(findings, func(f Finding) bool {
 				return findingSuppresses(carried.Finding, f)
 			}) {
 				continue

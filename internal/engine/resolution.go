@@ -355,15 +355,16 @@ func resolutionEvidenceExists(x *Execution, prior Finding, c ResolutionCheck) bo
 		return false
 	}
 	if c.Kind == "fixed" {
-		if !resolutionEvidenceChanged(x, prior, c) {
-			return false
-		}
 		content, err := findingContent(x.Source.Worktree, x.Rules.Candidate, c.File)
 		if err != nil {
 			return false
 		}
-		if content == nil {
-			return c.File == prior.File && c.Start <= prior.End && prior.Start <= c.End && findingExisted(x, prior)
+		// A deleted file has no candidate lines for a diff to touch.
+		if content == nil && c.File == prior.File {
+			return c.Start <= prior.End && prior.Start <= c.End && findingExisted(x, prior)
+		}
+		if content == nil || !resolutionEvidenceChanged(x, prior, c) {
+			return false
 		}
 		lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
 		if c.End > len(lines) {

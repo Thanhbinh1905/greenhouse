@@ -439,7 +439,8 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 			}
 		}
 		for _, carried := range r.HostCarried {
-			if slices.ContainsFunc(priorFindings, func(f PriorFinding) bool { return f.ID == carried.Finding.ID }) {
+			// History decides for a finding it holds, so a closed one is not carried as open.
+			if slices.ContainsFunc(r.HostHistory, func(f PriorFinding) bool { return f.ID == carried.Finding.ID }) || slices.ContainsFunc(priorFindings, func(f PriorFinding) bool { return f.ID == carried.Finding.ID }) {
 				continue
 			}
 			priorFindings = append(priorFindings, PriorFinding{Finding: carried.Finding, State: "open"})

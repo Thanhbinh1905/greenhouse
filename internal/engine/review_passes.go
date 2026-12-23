@@ -104,6 +104,8 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	return merged
 }
 
+const notAnswered = "not answered by the reviewer"
+
 func requirePriorConsensus(merged *reviewOutcome, passes []reviewOutcome, prior []PriorFinding) {
 	if merged.Result == nil {
 		return
@@ -125,10 +127,11 @@ func requirePriorConsensus(merged *reviewOutcome, passes []reviewOutcome, prior 
 			}
 			missing = missing || !found
 		}
-		if missing || len(answers) > 1 {
+		// Silence from every pass is left out, so it cannot override an answer from another round.
+		if len(answers) > 0 && (missing || len(answers) > 1) {
 			reason := "review passes disagreed about the resolution"
 			if missing {
-				reason = "not answered by the reviewer"
+				reason = notAnswered
 			}
 			check := ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: reason}
 			index := slices.IndexFunc(merged.Result.Resolutions, func(existing ResolutionCheck) bool { return existing.Finding == finding.ID })

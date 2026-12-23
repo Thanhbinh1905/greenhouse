@@ -704,13 +704,13 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 	// A first pass rejection of a file left for the follow-up is no answer. Any other two different
 	// answers keep the finding open, because both passes could read the file.
 	unread := func(check ResolutionCheck) bool {
-		return check.Check == "rejected" && slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == check.Finding && slices.Contains(followed, f.File) })
+		return check.Check == "rejected" && check.Reason == notAnswered || check.Check == "rejected" && slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == check.Finding && slices.Contains(followed, f.File) })
 	}
 	merged.Resolutions = slices.DeleteFunc(slices.Clone(prior.Resolutions), unread)
 	mergeVerdictRecords(&merged, follow)
 	for _, finding := range carried {
 		if !slices.ContainsFunc(merged.Resolutions, func(check ResolutionCheck) bool { return check.Finding == finding.ID }) {
-			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: "not answered by the reviewer"})
+			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: notAnswered})
 		}
 	}
 	return &merged

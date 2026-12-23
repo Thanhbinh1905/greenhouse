@@ -2301,7 +2301,7 @@ func finishReview(r *Run, done reviewOutcome) {
 					if reported := findingReported(prior.Finding, done.Result.Findings); reported {
 						r.HostHistory[i].State = "open"
 					} else if !answered {
-						r.HostHistory[i].State = stateForMissingHostResolution(prior.State)
+						r.HostHistory[i].State = stateForMissingHostResolution(r.HostHistory[i].State)
 					} else if check.Check == "confirmed" && (check.Kind == "not-a-problem" || responses[prior.ID] == "disputed") {
 						r.HostHistory[i].State = "not-a-problem"
 					} else if check.Check == "confirmed" && responses[prior.ID] == "deferred" {
