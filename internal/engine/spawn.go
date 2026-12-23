@@ -48,10 +48,15 @@ func startDaemon(h string) (net.Conn, error) {
 		// Without lingering, logout stops the user manager's units but not an SSH
 		// session's setsid processes, so only a caller under the manager uses a unit.
 		cgroup, _ := os.ReadFile("/proc/self/cgroup")
-		// The second try covers a unit that was still stopping during the first.
-		for try := 0; try < 2 && strings.Contains(string(cgroup), "/user@"); try++ {
-			if unitErr = startDaemonUnit(h, exe, env); unitErr != nil {
+		// systemd refuses a unit name while executors of an earlier daemon still
+		// run in it, so the second try uses a name of its own.
+		for _, suffix := range []string{"", "-" + opaque()[:8]} {
+			if !strings.Contains(string(cgroup), "/user@") {
 				break
+			}
+			unit := "greenhouse-" + Digest(h)[:12] + suffix + ".service"
+			if unitErr = startDaemonUnit(unit, exe, env); unitErr != nil {
+				continue
 			}
 			if c := awaitDaemon(h, nil); c != nil {
 				return c, nil
@@ -91,18 +96,9 @@ func startDaemon(h string) (net.Conn, error) {
 	return nil, fmt.Errorf("%w; fix the cause, or if this sandbox cannot write the state home, run `greenhouse axi inspect` once in a terminal outside it", err)
 }
 
-func startDaemonUnit(h, exe string, env []string) error {
+func startDaemonUnit(unit, exe string, env []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	run := func(name string, args ...string) error {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Env = env
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(output)))
-		}
-		return nil
-	}
-	unit := "greenhouse-" + Digest(h)[:12] + ".service"
 	// By default systemd kills the executors when the daemon dies, and the daemon
 	// when an executor runs out of memory.
 	args := []string{"--user", "--quiet", "--collect", "--unit=" + unit, "-p", "KillMode=process", "-p", "OOMPolicy=continue", "-p", "WorkingDirectory=/"}
@@ -111,12 +107,12 @@ func startDaemonUnit(h, exe string, env []string) error {
 			args = append(args, "--setenv="+name) // Values in arguments would expose secrets to other users.
 		}
 	}
-	err := run("systemd-run", append(args, "--", exe, "daemon")...)
-	// systemd-run refuses a unit that another client started or whose executors still run.
-	if err != nil && run("systemctl", "--user", "start", unit) == nil {
-		return nil
+	cmd := exec.CommandContext(ctx, "systemd-run", append(args, "--", exe, "daemon")...)
+	cmd.Env = env
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(output)))
 	}
-	return err
+	return nil
 }
 
 func sharedDaemonEnv(h, taskTemp string) []string {

@@ -4,7 +4,7 @@ One daemon per state directory keeps your runs. Clients attach to it, and the da
 
 The first client starts the daemon:
 
-- A client that runs under a systemd user manager starts the transient unit `greenhouse-<id>.service`, one per state directory. The daemon then outlives the terminal or Posse Task that started it.
+- A client that runs under a systemd user manager starts the transient unit `greenhouse-<id>.service`, one per state directory. If executors of an earlier daemon still hold that name, the unit is `greenhouse-<id>-<random>.service`. The daemon then outlives the terminal or Posse Task that started it.
 - Every other client, such as an SSH login, starts the daemon in its own session, because logout can stop the user manager and its units. A client also does this when the unit cannot start.
 - If the state directory is inside the scratch directory of a Posse Task, the daemon belongs to that Task and stops with it.
 
