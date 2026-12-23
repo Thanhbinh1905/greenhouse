@@ -2282,6 +2282,7 @@ func finishReview(r *Run, done reviewOutcome) {
 	r.Status, r.Review.Status, r.Review.Log = status, status, done.Log
 	r.Review.Result = done.Result
 	if done.Result != nil {
+		dropOverruledDismissals(done.Result)
 		if status == "clean-review" || status == "outstanding-findings" {
 			dismissAccepted(r.Review, done.Result)
 		}
@@ -2370,15 +2371,18 @@ func repairHeld(x *Repair) bool {
 }
 
 func reviewArgsMatch(x *Execution) bool {
-	buildArgs := func(resolutions bool) ([]string, error) {
-		schema := verdictSchema(x.Full, resolutions)
+	buildArgs := func(schema string) ([]string, error) {
 		if x.Config.Native {
 			return agentArgs(x.Config, "reviewer", schema, reviewerPrompt)
 		}
 		return legacyAgentArgs(x.Config, "reviewer", schema, reviewerPrompt), nil
 	}
-	for _, resolutions := range []bool{len(x.PriorFindings) > 0 || len(x.Responses) > 0, len(x.Responses) > 0} {
-		expected, err := buildArgs(resolutions)
+	schemas := []string{verdictSchema(x.Full, len(x.PriorFindings) > 0 || len(x.Responses) > 0), verdictSchema(x.Full, len(x.Responses) > 0)}
+	if len(x.Responses) > 0 {
+		schemas = append(schemas, earlierVerdictSchema(x.Full))
+	}
+	for _, schema := range schemas {
+		expected, err := buildArgs(schema)
 		if err != nil {
 			return false
 		}

@@ -1362,6 +1362,20 @@ func parseReview(b []byte, x *Execution) (*Verdict, error) {
 
 const acceptedDismissal = "out of scope: byte-identical finding code since accepted head"
 
+// dropOverruledDismissals keeps a not-a-problem dismissal only while the merged answer still confirms it.
+func dropOverruledDismissals(v *Verdict) {
+	v.Dismissed = slices.DeleteFunc(v.Dismissed, func(f Finding) bool {
+		reason, dismissed := v.DismissalReasons[f.ID]
+		if !dismissed || reason == acceptedDismissal || f.Confirmation != nil || !slices.ContainsFunc(v.Resolutions, func(c ResolutionCheck) bool {
+			return c.Finding == f.ID && (c.Check != "confirmed" || c.Kind != "not-a-problem")
+		}) {
+			return false
+		}
+		delete(v.DismissalReasons, f.ID)
+		return true
+	})
+}
+
 // dismissAccepted closes carried blocking findings on lines of an accepted head; that decision needs no reviewer answer.
 func dismissAccepted(x *Execution, v *Verdict) {
 	for _, prior := range x.PriorFindings {

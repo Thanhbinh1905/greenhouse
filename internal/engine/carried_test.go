@@ -110,3 +110,41 @@ func TestSilentPassesDoNotOverrideAnEarlierConfirmation(t *testing.T) {
 		t.Fatalf("an earlier silence counted as a second answer: %+v", confirmed)
 	}
 }
+
+func TestDismissalOverruledByAnotherPassLeavesTheFindingOpen(t *testing.T) {
+	finding := Finding{ID: "disputed", Priority: "P1", Action: "Fix it", File: "sample.go", Start: 1, End: 1}
+	r := &Run{Findings: []Finding{finding}, Pipeline: &Pipeline{}}
+	x := &Execution{PriorFindings: []PriorFinding{{Finding: finding}}, Result: &Verdict{
+		Dismissed:        []Finding{finding},
+		DismissalReasons: map[string]string{finding.ID: "one pass says it was never wrong"},
+		Resolutions:      []ResolutionCheck{{Finding: finding.ID, Check: "rejected", Reason: "review passes disagreed about the resolution"}},
+	}}
+	recordReview(r, x)
+	if blocking, _ := Outstanding(r); len(blocking) != 1 {
+		t.Fatalf("a finding one pass kept open disappeared: %+v", r.Findings)
+	}
+}
+
+func TestPullRequestBodyMarksADismissedFinding(t *testing.T) {
+	finding := Finding{ID: "never-wrong", Priority: "P1", Explanation: "Looks broken"}
+	p := &Pipeline{Intent: "change", Reviews: []Execution{{
+		PriorFindings: []PriorFinding{{Finding: finding}},
+		Result:        &Verdict{Dismissed: []Finding{finding}, DismissalReasons: map[string]string{finding.ID: "the input is validated earlier"}},
+	}}}
+	body := pullRequestBody(p, "head", []Finding{finding})
+	if !strings.Contains(body, "- No open findings.") || !strings.Contains(body, "- never-wrong: dismissed: the input is validated earlier") {
+		t.Fatalf("dismissed finding is listed wrongly:\n%s", body)
+	}
+}
+
+func TestClaudeReviewSavedBeforeTheSchemaChangeStillVerifies(t *testing.T) {
+	x := &Execution{Config: ReviewerConfig{Backend: BackendClaude, Model: "model", Executable: "claude", Native: true}, Responses: []ResolutionResponse{{Finding: "a"}}, ReviewBudget: "30m0s"}
+	args, err := agentArgs(x.Config, "reviewer", earlierVerdictSchema(false), reviewerPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Args = args
+	if !strings.Contains(strings.Join(args, " "), `["confirmed","rejected"]`) || !reviewArgsMatch(x) {
+		t.Fatalf("a saved review became unverifiable: %v", args)
+	}
+}

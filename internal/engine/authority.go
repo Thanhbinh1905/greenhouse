@@ -271,6 +271,7 @@ func FindingIDs(findings []Finding) []string {
 
 func recordReview(r *Run, x *Execution) {
 	p := r.Pipeline
+	dropOverruledDismissals(x.Result)
 	dismissAccepted(x, x.Result)
 	carried, informational := Outstanding(r)
 	carried = append(carried, informational...)
