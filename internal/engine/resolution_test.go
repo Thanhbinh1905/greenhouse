@@ -374,6 +374,28 @@ func TestFixedResponseWithoutEditRefusesTheRepair(t *testing.T) {
 	}
 }
 
+func TestRepairSurvivesAnUnknownFindingID(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := repairFixture(t)
+	fixer := `#!/usr/bin/python3
+import json
+with open('sample.txt','w') as f: f.write('repaired\n')
+answer={'responses':[{'finding':'ffffffff-mistyped','response':'fixed','reason':'repaired the line'}]}
+print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(answer)}]}}))
+print(json.dumps({'type':'agent_settled','aborted':False}))
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(home), "fake-fixer"), []byte(fixer), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if started := repairRequest(t, bin, repo, home, v, "repair", "repair", selectedID(t, v)); started["outcome"] != "ok" {
+		t.Fatal(started)
+	}
+	repair := runOf(t, waitRepair(t, bin, repo, home))["repair"].(map[string]any)
+	if repair["status"] != "fixed-not-independently-rereviewed" || repair["head"] == "" || repair["responses"] != nil || !strings.Contains(repair["log"].(string), `"ffffffff-mistyped"`) {
+		t.Fatalf("an unknown finding id must not discard the repair: %v", repair)
+	}
+}
+
 func TestWeakerOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) {
 	_, repo, _ := fixture(t)
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("original\n"), 0600); err != nil {
