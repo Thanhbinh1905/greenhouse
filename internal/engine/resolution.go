@@ -258,14 +258,14 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		v.Resolutions = nil
 		return nil
 	}
-	// A reviewer can miscopy a 64-character id, so its first 12 characters name the finding.
+	// A reviewer can miscopy a 64-character id, so its first 8 characters name the finding.
 	carried := func(id string) string {
-		if want[id] || len(id) < 12 {
+		if want[id] || len(id) < 8 {
 			return id
 		}
 		var matches []string
 		for known := range want {
-			if strings.HasPrefix(known, id[:12]) {
+			if strings.HasPrefix(known, id[:8]) {
 				matches = append(matches, known)
 			}
 		}
