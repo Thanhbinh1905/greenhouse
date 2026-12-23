@@ -2303,6 +2303,11 @@ func finishReview(r *Run, done reviewOutcome) {
 	if done.Result != nil {
 		dropOverruledDismissals(done.Result)
 		dropContradictedDismissals(done.Result, r.Review.PriorFindings)
+		known := slices.Clone(r.Findings)
+		for _, historical := range r.HostHistory {
+			known = append(known, historical.Finding)
+		}
+		inheritFirstHeads(done.Result.Findings, r.Review.PriorFindings, known)
 		if status == "clean-review" || status == "outstanding-findings" {
 			dismissAccepted(r.Review, done.Result)
 		}

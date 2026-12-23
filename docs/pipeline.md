@@ -81,7 +81,7 @@ Every review receives each open finding from earlier reviews, including a findin
 
 | `kind` | Meaning | Evidence |
 | --- | --- | --- |
-| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the finding's head, or since the review base when that head cannot be read. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
+| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the head where the finding was first reported (`first_head`), or since the review base when that head cannot be read. A report that repeats an earlier finding keeps its first head. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
 | `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
 | `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
 

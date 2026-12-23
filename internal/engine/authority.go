@@ -285,6 +285,7 @@ func FindingIDs(findings []Finding) []string {
 
 func recordReview(r *Run, x *Execution) {
 	p := r.Pipeline
+	inheritFirstHeads(x.Result.Findings, x.PriorFindings, r.Findings)
 	dropOverruledDismissals(x.Result)
 	dropContradictedDismissals(x.Result, x.PriorFindings)
 	dismissAccepted(x, x.Result)

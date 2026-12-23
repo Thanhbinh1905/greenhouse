@@ -460,6 +460,9 @@ func TestFixedEvidenceUsesTheReviewBaseOnlyWithoutAFindingHead(t *testing.T) {
 		}
 	}
 	closes("lines unchanged since the finding", reported, unrelated, base, finding, false)
+	again := finding
+	again.FirstHead = reported
+	closes("lines unchanged since the first of two reports", unrelated, unrelated, base, again, false)
 	fixed := commit("fix", map[string]string{"a.go": lines("fixed")})
 	closes("lines changed since the finding", reported, fixed, base, finding, true)
 	closes("finding head unknown", strings.Repeat("0", 40), unrelated, base, finding, true)
@@ -525,5 +528,31 @@ func TestAnUnsettledFindingStaysInTheRun(t *testing.T) {
 		if result := hostResult(r, true); len(result.Findings) != 1 || len(result.Dismissed) != 0 {
 			t.Errorf("host, %s: findings=%v dismissed=%v", name, result.Findings, result.Dismissed)
 		}
+	}
+}
+
+func TestAFixedFindingReportedAgainByMistakeCanStillClose(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, root, v := authorityFixture(t, "auto", 8, repairPlan)
+	// Review 1 reports line 1 and the repair fixes it. Review 2 wrongly reports it again,
+	// the next repair adds a line, and review 3 confirms the fix on line 1.
+	rounds := `with open(root+'/review-invocations','a') as f: f.write('review\n')
+with open(root+'/heads','a') as f: f.write(b['Head']+'\n')
+n=len(set(open(root+'/heads').read().split()))
+open(root+'/review-mode','w').write('findings' if n<3 else 'clean')
+open(root+'/review-check','w').write('rejected' if n==2 else 'confirmed')
+open(root+'/fix-content','w').write('review fixed\n' if n==1 else 'review fixed\nmore\n')
+`
+	script := strings.Replace(fullReviewer, "with open(root+'/review-invocations','a') as f: f.write('review\\n')\n", rounds, 1)
+	script = strings.Replace(script, "if resolution['kind']=='fixed':", "if False:", 1)
+	if !strings.Contains(script, rounds) || !strings.Contains(script, "if False:") {
+		t.Fatal("fake reviewer template changed")
+	}
+	writeExecutable(t, filepath.Join(root, "fake-pi"), script)
+	mutate(t, bin, repo, home, v, "pipeline", "start", nil)
+	done := waitPipeline(t, bin, repo, home)
+	run := runOf(t, done)
+	if run["status"] != "locally-ready" {
+		t.Fatalf("status=%v resolutions=%v", run["status"], run["pipeline"].(map[string]any)["resolutions"])
 	}
 }
