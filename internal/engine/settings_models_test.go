@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,11 @@ func TestApplyRejectsInvalidBackendAndModelIdentifiers(t *testing.T) {
 	result = mutate(t, bin, repo, home, v, "apply", "no-rules", settings)
 	if result["outcome"] != "refused" || result["error"] != `invalid settings: add "rules" to "settings" with the rule names, or "rules": [] to select none` {
 		t.Fatalf("apply without rules was accepted: %v", result)
+	}
+	result = axi(t, bin, repo, home, `{"version":1,"op":"apply","action_id":"all-problems","settings":{"reviewer_backend":"nope"}}`)
+	for _, field := range []string{"mode is missing", "preset is missing", "limit is missing", "reviewer_backend is \"nope\"", `add "rules"`, "reason is missing", "run_id is missing", "expected is missing"} {
+		if !strings.Contains(result["error"].(string), field) {
+			t.Fatalf("refusal does not name %s: %v", field, result)
+		}
 	}
 }

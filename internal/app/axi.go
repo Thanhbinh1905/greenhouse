@@ -144,8 +144,11 @@ func compactResponse(v engine.Response) map[string]any {
 		delete(result, key)
 	}
 	if run, ok := result["run"].(map[string]any); ok {
-		for _, key := range []string{"selected_diff", "reviewer", "review", "repair", "rule_snapshots", "configs", "events", "prior_repairs", "host_responses", "host_findings"} {
+		for _, key := range []string{"selected_diff", "reviewer", "review", "repair", "rule_snapshots", "events", "prior_repairs", "host_responses", "host_findings"} {
 			delete(run, key)
+		}
+		if configs, ok := run["configs"].([]any); ok && len(configs) > 0 {
+			run["configs"] = configs[len(configs)-1:]
 		}
 		if p, ok := run["pipeline"].(map[string]any); ok {
 			for _, key := range []string{"reviews", "repairs", "command_digests", "plan", "grants"} {
