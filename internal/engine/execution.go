@@ -184,22 +184,15 @@ func trustedReviewer() (ReviewerConfig, error) {
 	return trustedAgent(BackendPi, "", "")
 }
 func admitReview(r *Run) error {
-	if r.Host != nil {
-		return admitReviewAgain(r)
-	}
 	if settings := r.Configs[len(r.Configs)-1].Settings; r.ReviewUsed+r.RepairUsed >= settings.Limit {
 		return errors.New("review budget exhausted")
 	}
 	if r.ReviewUsed > 0 {
 		return errors.New("one-pass review already consumed")
 	}
-	return admitReviewAgain(r)
+	return admitReviewAgain(r, false)
 }
-func admitReviewAgain(r *Run) error {
-	grant := ""
-	if r.Host != nil && r.Review != nil {
-		grant = r.Review.Grant
-	}
+func admitReviewAgain(r *Run, continued bool) error {
 	if r.Intent == "" || r.Target == "" {
 		return errors.New("explicit intent and immutable target required")
 	}
@@ -221,17 +214,38 @@ func admitReviewAgain(r *Run) error {
 			snapshot = s
 		}
 	}
-	x, e := reviewExecution(r, snapshot, false)
-	if e != nil {
+	var unread []string
+	if continued && sameReviewRules(r, snapshot) {
+		unread = r.FollowupPaths
+	}
+	if e := startReviewPass(r, snapshot, unread); e != nil {
 		return e
 	}
-	x.Grant = grant
+	if len(unread) == 0 {
+		clearFollowup(r)
+	}
 	r.SettledAt = ""
-	r.Review = x
 	setRunStage(r, "independent-review")
-	r.Status = "running"
+	return nil
+}
+
+func sameReviewRules(r *Run, now *RuleSnapshot) bool {
+	i := slices.IndexFunc(r.RuleSnapshots, func(s RuleSnapshot) bool { return s.ID == r.Review.Rules.SnapshotID })
+	return i >= 0 && now != nil && r.RuleSnapshots[i].Candidate == now.Candidate && slices.EqualFunc(r.RuleSnapshots[i].Rules, now.Rules, func(a, b RuleEvidence) bool {
+		return a.Selection == b.Selection && a.Status == b.Status && a.Digest == b.Digest
+	})
+}
+
+func startReviewPass(r *Run, snapshot *RuleSnapshot, paths []string) error {
+	x, err := reviewExecutionPaths(r, snapshot, false, paths)
+	if err != nil {
+		return err
+	}
+	if n := len(r.HostGrants); n > 0 {
+		x.Grant = r.HostGrants[n-1]
+	}
+	r.Review, r.Pause, r.Status, r.Token = x, nil, "running", opaque()
 	r.ReviewUsed++
-	r.Token = opaque()
 	return nil
 }
 
@@ -267,10 +281,6 @@ func pipelineAcceptedHeads(acceptances []Acceptance, candidate, inputs, config s
 		}
 	}
 	return heads
-}
-
-func reviewExecution(r *Run, snapshot *RuleSnapshot, full bool) (*Execution, error) {
-	return reviewExecutionPaths(r, snapshot, full, nil)
 }
 
 func reviewExecutionPaths(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {

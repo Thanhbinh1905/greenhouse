@@ -230,11 +230,10 @@ func admitHostReview(r *Run, grant string, responses []ResolutionResponse) error
 	}
 	previous := r.HostResponses
 	r.HostResponses = response
-	if err := admitReviewAgain(r); err != nil {
+	if err := admitReviewAgain(r, false); err != nil {
 		r.HostResponses = previous
 		return err
 	}
-	clearFollowup(r)
 	r.Review.Grant = grant
 	r.HostGrants = append(r.HostGrants, grant)
 	r.Events = append(r.Events, Event{Kind: "host-review", Actor: r.Host.Name, Reason: "grant " + grant})

@@ -592,6 +592,10 @@ func haltedReview(done reviewOutcome) bool {
 	return done.Status == "cancelled" || done.Status == "paused" || done.Status == "unconfigured" || done.Status == "stale"
 }
 
+func timedOutPass(done reviewOutcome) bool {
+	return done.Status == "cancelled" && done.Answer.Reason == "timeout"
+}
+
 func settledReview(done reviewOutcome) bool {
 	return done.Result != nil && (done.Status == "clean-review" || done.Status == "outstanding-findings" || done.Status == "partial-review")
 }
@@ -636,6 +640,10 @@ func reviewShardPart(ctx context.Context, x *Execution, source *shardSource, pat
 		}
 		identifyUsage(follow.Answer.UsageBreakdown, identity)
 		breakdown = append(breakdown, follow.Answer.UsageBreakdown...)
+		if timedOutPass(follow) {
+			done.Answer.Reason, done.Answer.Diagnostic = follow.Answer.Reason, follow.Answer.Diagnostic
+			break
+		}
 		if haltedReview(follow) {
 			done = follow
 			done.InputDigests = inputDigests
@@ -785,6 +793,9 @@ func aggregateShardReview(parts []reviewOutcome) reviewOutcome {
 		}
 		if strings.HasPrefix(part.Snapshot, "modified") && !strings.HasPrefix(done.Snapshot, "modified") {
 			done.Snapshot = part.Snapshot
+		}
+		if done.Answer.Reason == "" && part.Answer.Reason == "timeout" {
+			done.Answer.Reason, done.Answer.Diagnostic = part.Answer.Reason, part.Answer.Diagnostic
 		}
 		switch {
 		case haltedReview(*part):

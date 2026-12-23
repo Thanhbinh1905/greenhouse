@@ -226,7 +226,7 @@ func resumeRun(s *Store, r *Run, actor string) error {
 	case r.Pipeline != nil:
 		err = resumePipeline(s, r, p)
 	case p.Kind == "review":
-		err = admitReview(r)
+		err = admitReviewAgain(r, true)
 	case r.Repair != nil && r.Repair.ID == p.Execution:
 		var x *Repair
 		if x, err = readmitRepair(r, *r.Repair); err == nil {
@@ -504,12 +504,8 @@ func rerunStage(s *Store, r *Run, actor string) error {
 	if r.Review == nil || r.Status != "cancelled" && r.Status != "inconclusive" && r.Status != "unconfigured" && r.Status != "recovery-discarded" {
 		return errors.New("nothing to rerun: the review is not paused, failed or cancelled")
 	}
-	unfinished := r.Status == "recovery-discarded"
-	if err := admitReviewAgain(r); err != nil {
+	if err := admitReviewAgain(r, r.Status == "recovery-discarded"); err != nil {
 		return err
-	}
-	if !unfinished {
-		clearFollowup(r)
 	}
 	r.Events = append(r.Events, Event{Kind: "rerun", Actor: actor, Reason: "rerun independent review"})
 	return nil

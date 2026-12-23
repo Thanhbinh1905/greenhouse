@@ -36,6 +36,7 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 		if pass.Status == "cancelled" || pass.Status == "paused" || pass.Status == "unconfigured" || pass.Status == "stale" {
 			if merged.Status == "inconclusive" {
 				merged.Status, merged.Failure = pass.Status, pass.Failure
+				merged.Answer.Reason, merged.Answer.Diagnostic = pass.Answer.Reason, pass.Answer.Diagnostic
 			}
 		}
 		if pass.Confinement != nil && merged.Confinement == nil {
