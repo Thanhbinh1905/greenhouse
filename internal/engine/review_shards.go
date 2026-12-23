@@ -495,6 +495,10 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 		}
 	}
 	for i, shard := range plan {
+		// A reused result answers nothing, so the shard holding a carried finding runs again.
+		if i < len(reused) && len(findingIDs[shard.Name]) > 0 {
+			reused[i] = nil
+		}
 		record.Shards[i] = ReviewShard{Name: shard.Name, Summary: shard.Summary, Paths: slices.Clone(shard.Paths), ShardResult: ShardResult{Status: "pending"}}
 	}
 	outcomes := make([]reviewOutcome, len(plan))

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -146,5 +147,20 @@ func TestClaudeReviewSavedBeforeTheSchemaChangeStillVerifies(t *testing.T) {
 	x.Args = args
 	if !strings.Contains(strings.Join(args, " "), `["confirmed","rejected"]`) || !reviewArgsMatch(x) {
 		t.Fatalf("a saved review became unverifiable: %v", args)
+	}
+}
+
+func TestAShardThatOwnsACarriedFindingIsReviewedAgain(t *testing.T) {
+	t.Setenv("GREENHOUSE_HOME", t.TempDir())
+	clean := ShardResult{Status: "clean-review", Result: &Verdict{Verdict: "clean"}}
+	prior := &ShardReview{Planner: "planned", Shards: []ReviewShard{
+		{Name: "Alpha", Paths: []string{"a.go"}, ShardResult: clean},
+		{Name: "Beta", Paths: []string{"b.go"}, ShardResult: clean},
+	}}
+	x := &Execution{Paths: []string{"a.go", "b.go"}, PriorFindings: []PriorFinding{{Finding: Finding{ID: "open", File: "a.go"}}}}
+	source := &shardSource{prior: prior, changed: map[string]bool{"b.go": true}, run: Run{Configs: []Snapshot{{}}}}
+	done := reviewShards(context.Background(), x, source, nil)
+	if done.Shards.Shards[0].Status == "clean-review" {
+		t.Fatal("Alpha's stored result was reused, so no reviewer received its carried finding")
 	}
 }
