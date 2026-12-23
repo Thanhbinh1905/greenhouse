@@ -11,7 +11,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -1404,12 +1403,17 @@ func acceptRepairProgress(r *Run, id string, value Repair) bool {
 }
 
 func Daemon(h string) (retErr error) {
+	defer func() {
+		if retErr != nil && !errors.Is(retErr, errStateHomeOwned) {
+			reportStartupFailure(retErr)
+		}
+	}()
 	f, e := os.OpenFile(filepath.Join(h, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
 		return e
 	}
 	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
-		return errors.Join(errors.New("daemon already owns state home"), f.Close())
+		return errors.Join(errStateHomeOwned, f.Close())
 	}
 	defer func() {
 		retErr = errors.Join(retErr, syscall.Flock(int(f.Fd()), syscall.LOCK_UN), f.Close())
@@ -1438,6 +1442,9 @@ func Daemon(h string) (retErr error) {
 			retErr = errors.Join(retErr, err)
 		}
 	}()
+	if e = os.Unsetenv(startupLogVariable); e != nil {
+		return e
+	}
 	pid, _ := json.Marshal(os.Getpid())
 	if e = runner.WriteFileDurably(filepath.Join(h, "pid"), pid); e != nil {
 		return e
@@ -2105,48 +2112,7 @@ func send(h string, q Request, spawn bool, attempt int, deadline time.Time) (v R
 	socket := filepath.Join(h, "socket")
 	c, e := net.DialTimeout("unix", socket, time.Second)
 	if e != nil && spawn {
-		exe, x := os.Executable()
-		if x != nil {
-			return v, x
-		}
-		cmd := exec.Command(exe, "daemon")
-		cmd.Dir = string(filepath.Separator)
-		devNull, x := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-		if x != nil {
-			return v, x
-		}
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
-		var daemonLog *os.File
-		if path := os.Getenv("GREENHOUSE_TEST_DAEMON_LOG"); path != "" {
-			daemonLog, x = os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-			if x != nil {
-				_ = devNull.Close()
-				return v, x
-			}
-			cmd.Stdout, cmd.Stderr = daemonLog, daemonLog
-		}
-		cmd.Env = append(os.Environ(), "GREENHOUSE_HOME="+h)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if x = cmd.Start(); x != nil {
-			_ = devNull.Close()
-			if daemonLog != nil {
-				_ = daemonLog.Close()
-			}
-			return v, x
-		}
-		go func() { _ = cmd.Wait() }() // The daemon's lifecycle is observed through its socket.
-		_ = devNull.Close()
-		if daemonLog != nil {
-			_ = daemonLog.Close()
-		}
-		deadline := time.Now().Add(60 * time.Second)
-		for time.Now().Before(deadline) {
-			c, e = net.DialTimeout("unix", socket, 100*time.Millisecond)
-			if e == nil {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		c, e = startDaemon(h)
 	}
 	if e != nil {
 		if q.Op == "stop" && (errors.Is(e, syscall.ENOENT) || errors.Is(e, syscall.ECONNREFUSED)) {
