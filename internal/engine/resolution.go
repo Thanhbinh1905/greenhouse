@@ -185,40 +185,40 @@ func pendingResponses(r *Run) (*Repair, []ResolutionResponse) {
 	if r.Pipeline == nil {
 		return nil, nil
 	}
-	for i := len(r.Pipeline.Repairs) - 1; i >= 0; i-- {
-		x := &r.Pipeline.Repairs[i]
-		if x.Stage != "review" {
-			continue
-		}
-		if len(x.Responses) == 0 || responsesChecked(r.Pipeline, x) {
-			return nil, nil
-		}
-		return x, x.Responses
+	x := latestReviewRepair(r.Pipeline)
+	if x == nil || len(x.Responses) == 0 || responsesChecked(r.Pipeline, x) {
+		return nil, nil
 	}
-	return nil, nil
+	return x, x.Responses
+}
+
+func latestReviewRepair(p *Pipeline) *Repair {
+	for i := len(p.Repairs) - 1; i >= 0; i-- {
+		if p.Repairs[i].Stage == "review" {
+			return &p.Repairs[i]
+		}
+	}
+	return nil
 }
 
 func responsesChecked(p *Pipeline, repair *Repair) bool {
-	for _, review := range p.Reviews {
-		if review.Result == nil || len(review.Responses) != len(repair.Responses) || (!repair.StartedAt.IsZero() && !review.StartedAt.After(repair.StartedAt)) {
-			continue
-		}
-		answers := make(map[string]ResolutionResponse, len(review.Responses))
-		for _, response := range review.Responses {
-			answers[response.Finding] = response
-		}
-		allMatched := true
-		for _, response := range repair.Responses {
-			if answer, ok := answers[response.Finding]; !ok || answer != response {
-				allMatched = false
-				break
-			}
-		}
-		if allMatched {
-			return true
+	return slices.ContainsFunc(p.Reviews, func(review Execution) bool { return reviewChecked(&review, repair) })
+}
+
+func reviewChecked(review *Execution, repair *Repair) bool {
+	if review.Result == nil || len(review.Responses) != len(repair.Responses) || (!repair.StartedAt.IsZero() && !review.StartedAt.After(repair.StartedAt)) {
+		return false
+	}
+	answers := make(map[string]ResolutionResponse, len(review.Responses))
+	for _, response := range review.Responses {
+		answers[response.Finding] = response
+	}
+	for _, response := range repair.Responses {
+		if answer, ok := answers[response.Finding]; !ok || answer != response {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func resolutionLedger(r *Run) []Resolution {
@@ -657,21 +657,15 @@ func ResolvedKinds(r *Run) map[string]string {
 
 func ResponseLines(r *Run) map[string][]string {
 	out := map[string][]string{}
-	var x *Repair
+	x := r.Repair
 	if r.Pipeline != nil {
-		for i := len(r.Pipeline.Repairs) - 1; i >= 0 && x == nil; i-- {
-			if len(r.Pipeline.Repairs[i].Responses) > 0 {
-				x = &r.Pipeline.Repairs[i]
-			}
-		}
-	} else if r.Repair != nil && len(r.Repair.Responses) > 0 {
-		x = r.Repair
+		x = latestReviewRepair(r.Pipeline)
 	}
 	if x == nil {
 		return out
 	}
 	checks := map[string]ResolutionCheck{}
-	if r.Review != nil && r.Review.Result != nil && len(r.Review.Responses) > 0 {
+	if r.Review != nil && reviewChecked(r.Review, x) {
 		for _, c := range r.Review.Result.Resolutions {
 			checks[c.Finding] = c
 		}
