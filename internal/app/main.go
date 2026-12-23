@@ -34,6 +34,24 @@ func Main() {
   greenhouse stop         Stop the daemon; refuse while work is running.
   greenhouse [-h|--help]   Show this help (also: greenhouse axi --help).
 
+Apply settings to the current run (JSON on stdin only):
+  echo '{"version":2,"op":"attach"}' | greenhouse axi
+  Copy run_id, input_id, gate_id and token (sent as expected) from the answer;
+  run.configs[-1].settings holds the current settings. Send all of them back
+  with your changes, a reason and a new action_id:
+  {"version":2,"op":"apply","run_id":"<run_id>","input_id":"<input_id>",
+   "gate_id":"<gate_id>","expected":"<token>","action_id":"apply-1",
+   "reason":"select the review model",
+   "settings":{"mode":"auto","preset":"one-pass","limit":4,
+    "rules":["unslop","no-comments"],
+    "reviewer_backend":"claude","reviewer_model":"claude-sonnet-5-6",
+    "reviewer_effort":"","fixer_backend":"claude",
+    "fixer_model":"claude-sonnet-5-6","fixer_effort":"",
+    "executor_timeout":"45m","auto_resume":""}}
+  mode: auto|ask|yolo   preset: one-pass|full   limit: 1-1000
+  backend: pi|claude|codex (pi models are provider/model)
+  An empty model or effort selects the native default.
+
 Host review (protocol version 2):
   attach (or new) with host identity, apply settings, resolve-rules,
   prepare with intent (what the change should do) and target (an exact commit).
