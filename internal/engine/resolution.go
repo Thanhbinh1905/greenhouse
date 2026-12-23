@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,8 +26,12 @@ type ResolutionCheck struct {
 	File    string `json:"file,omitempty"`
 	Start   int    `json:"start,omitempty"`
 	End     int    `json:"end,omitempty"`
-	// Unanswered marks a finding listed as open only because nobody answered; it yields to any real answer.
+	// Unanswered marks a finding listed as open only because nobody answered.
 	Unanswered bool `json:"unanswered,omitempty"`
+	// Unread marks an answer from a round that left the finding's file unread.
+	Unread bool `json:"unread,omitempty"`
+	// Reported marks an open answer that comes from the round reporting the finding again.
+	Reported bool `json:"reported,omitempty"`
 }
 
 type DeferralAuthority struct {
@@ -277,7 +280,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		}
 		return id
 	}
-	stated := map[string]bool{}
+	var ignoredOpen []ResolutionCheck
 	counts := map[string]int{}
 	for _, item := range items {
 		var fields map[string]json.RawMessage
@@ -289,7 +292,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 			counts[carried(finding)]++
 			var check string
 			if json.Unmarshal(fields["check"], &check) == nil && (check == "open" || check == "rejected") && want[carried(finding)] {
-				stated[carried(finding)] = true
+				ignoredOpen = append(ignoredOpen, ResolutionCheck{Finding: carried(finding), Check: "rejected", Reason: "answered open in an item that was otherwise ignored"})
 			}
 		}
 	}
@@ -332,7 +335,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 			}
 			prior, hasPrior := priorByID[c.Finding]
 			if hasPrior && (reported[c.Finding] || resolutionReported(prior, c, v.Findings)) {
-				c.Check = "rejected"
+				c.Check, c.Reported = "rejected", true
 			} else if c.Kind != "deferred" && (!hasPrior || !resolutionEvidenceExists(x, prior, c)) {
 				v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution for %s: code evidence %s:%d-%d is missing, unchanged or invalid", c.Finding, c.File, c.Start, c.End))
 				continue
@@ -341,7 +344,9 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		valid = append(valid, c)
 	}
 	v.Resolutions = valid
-	v.StatedOpen = slices.Sorted(maps.Keys(stated))
+	if len(ignoredOpen) > 0 {
+		v.Answers = append(slices.Clone(valid), ignoredOpen...)
+	}
 	for _, c := range valid {
 		if c.Check != "confirmed" || c.Kind != "not-a-problem" || responseKinds[c.Finding] != "" || reported[c.Finding] {
 			continue
@@ -357,6 +362,65 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		v.DismissalReasons[c.Finding] = c.Reason
 	}
 	return nil
+}
+
+// answerList is what the reviewers of a verdict said about carried findings; silence is not listed.
+func answerList(v *Verdict) []ResolutionCheck {
+	source := v.Answers
+	if source == nil {
+		source = v.Resolutions
+	}
+	return slices.DeleteFunc(slices.Clone(source), func(c ResolutionCheck) bool { return c.Unanswered })
+}
+
+// decideFinding alone says whether the answers about one finding leave it open or settle it. Any open answer
+// keeps it open, except one from a round that did not read the file when a round that did read it answered.
+func decideFinding(answers []ResolutionCheck) ResolutionCheck {
+	read := slices.ContainsFunc(answers, func(c ResolutionCheck) bool { return !c.Unread })
+	var settled ResolutionCheck
+	for _, answer := range answers {
+		unread, reported := answer.Unread, answer.Reported
+		answer.Unread, answer.Reported = false, false
+		switch {
+		case answer.Check != "confirmed":
+			if !unread || reported || !read {
+				return answer
+			}
+		case settled.Check == "":
+			settled = answer
+		case settled.Kind != answer.Kind:
+			return ResolutionCheck{Finding: answer.Finding, Check: "rejected", Reason: "review passes disagreed about the prior finding"}
+		}
+	}
+	return settled
+}
+
+// settleAnswers derives the resolutions and dismissals of a verdict from its answers.
+func settleAnswers(v *Verdict) {
+	var ids []string
+	answers := map[string][]ResolutionCheck{}
+	for _, answer := range answerList(v) {
+		if answers[answer.Finding] == nil {
+			ids = append(ids, answer.Finding)
+		}
+		answers[answer.Finding] = append(answers[answer.Finding], answer)
+	}
+	v.Resolutions = nil
+	for _, id := range ids {
+		v.Resolutions = append(v.Resolutions, decideFinding(answers[id]))
+	}
+	dropOverruledDismissals(v)
+}
+
+// answeredChecks leaves out findings that are listed only because nobody answered them.
+func answeredChecks(v *Verdict) map[string]ResolutionCheck {
+	checks := map[string]ResolutionCheck{}
+	for _, check := range v.Resolutions {
+		if !check.Unanswered {
+			checks[check.Finding] = check
+		}
+	}
+	return checks
 }
 
 func resolutionEvidenceExists(x *Execution, prior Finding, c ResolutionCheck) bool {
@@ -534,7 +598,7 @@ func findingSuppresses(prior, reported Finding) bool {
 func ResolvedKinds(r *Run) map[string]string {
 	out := map[string]string{}
 	resolutions := resolutionLedger(r)
-	labels := map[string]string{"": "fixed", "fixed": "fixed", "dispute-upheld": "not a real problem", "deferred": "deferred", "clean-review": "resolved by a clean review"}
+	labels := map[string]string{"": "fixed", "fixed": "fixed", "dispute-upheld": "not a real problem", "deferred": "deferred", "clean-review": "resolved by a clean review", "dismissed": "dismissed"}
 	for _, res := range resolutions {
 		if res.Reopened != "" {
 			delete(out, res.Finding)

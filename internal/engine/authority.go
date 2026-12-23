@@ -241,16 +241,26 @@ func recordStandaloneReview(r *Run, x *Execution) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
-	checks := map[string]ResolutionCheck{}
-	for _, check := range x.Result.Resolutions {
-		checks[check.Finding] = check
-	}
+	checks := answeredChecks(x.Result)
 	responder, _ := pendingResponses(r)
 	for _, prior := range x.PriorFindings {
+		if dismissal, dismissed := dismissalOf(x, prior.ID); dismissed {
+			r.Resolutions = append(r.Resolutions, dismissal)
+			continue
+		}
 		check, answered := checks[prior.ID]
 		repair := answeredBy(responder, x, prior.ID)
 		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.Finding, x.Result.Findings), repair))
 	}
+}
+
+// dismissalOf records a finding the review removed with a stated reason.
+func dismissalOf(x *Execution, id string) (Resolution, bool) {
+	reason, ok := x.Result.DismissalReasons[id]
+	if _, listed := findingByID(x.Result.Dismissed, id); !listed || !ok {
+		return Resolution{}, false
+	}
+	return Resolution{Finding: id, Review: x.ID, Candidate: x.Rules.Candidate, Kind: "dismissed", Reason: reason}, true
 }
 
 func answeredBy(responder *Repair, x *Execution, finding string) string {
@@ -304,13 +314,11 @@ func recordReview(r *Run, x *Execution) {
 			p.Resolutions[i].Reopened = x.ID
 		}
 	}
-	checks := map[string]ResolutionCheck{}
-	for _, c := range x.Result.Resolutions {
-		checks[c.Finding] = c
-	}
+	checks := answeredChecks(x.Result)
 	responder, _ := pendingResponses(r)
 	for _, finding := range carried {
-		if _, dismissed := findingByID(x.Result.Dismissed, finding.ID); dismissed {
+		if dismissal, dismissed := dismissalOf(x, finding.ID); dismissed {
+			p.Resolutions = append(p.Resolutions, dismissal)
 			continue
 		}
 		check, answered := checks[finding.ID]

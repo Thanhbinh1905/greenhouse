@@ -128,11 +128,10 @@ func TestDismissalOverruledByAnotherPassLeavesTheFindingOpen(t *testing.T) {
 
 func TestPullRequestBodyMarksADismissedFinding(t *testing.T) {
 	finding := Finding{ID: "never-wrong", Priority: "P1", Explanation: "Looks broken"}
-	p := &Pipeline{Intent: "change", Reviews: []Execution{{
-		PriorFindings: []PriorFinding{{Finding: finding}},
-		Result:        &Verdict{Dismissed: []Finding{finding}, DismissalReasons: map[string]string{finding.ID: "the input is validated earlier"}},
-	}}}
-	body := pullRequestBody(p, "head", []Finding{finding})
+	r := &Run{Findings: []Finding{finding}, Pipeline: &Pipeline{Intent: "change"}}
+	x := &Execution{PriorFindings: []PriorFinding{{Finding: finding}}, Result: &Verdict{Dismissed: []Finding{finding}, DismissalReasons: map[string]string{finding.ID: "the input is validated earlier"}}}
+	recordReview(r, x)
+	body := pullRequestBody(r.Pipeline, "head", []Finding{finding})
 	if !strings.Contains(body, "- No open findings.") || !strings.Contains(body, "- never-wrong: dismissed: the input is validated earlier") {
 		t.Fatalf("dismissed finding is listed wrongly:\n%s", body)
 	}

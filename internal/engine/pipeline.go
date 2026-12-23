@@ -390,18 +390,13 @@ func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	for _, finding := range allFindings {
 		findings[finding.ID] = finding
 	}
-	dismissed := map[string]string{}
 	for _, review := range p.Reviews {
 		for _, prior := range review.PriorFindings {
 			findings[prior.ID] = prior.Finding
 		}
 		if review.Result != nil && review.Unverifiable == "" {
-			for id, reason := range review.Result.DismissalReasons {
-				dismissed[id] = reason
-			}
 			for _, finding := range review.Result.Findings {
 				findings[finding.ID] = finding
-				delete(dismissed, finding.ID)
 			}
 		}
 	}
@@ -419,9 +414,6 @@ func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	resolvedKinds := ResolvedKinds(&Run{Pipeline: p})
 	open, resolved := make([]string, 0, len(findings)), make([]string, 0, len(findings))
 	for id := range findings {
-		if reason, ok := dismissed[id]; ok && resolvedKinds[id] == "" {
-			resolvedKinds[id] = "dismissed: " + reason
-		}
 		if _, ok := resolvedKinds[id]; ok {
 			resolved = append(resolved, id)
 		} else {
@@ -455,6 +447,9 @@ func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	for _, id := range resolved {
 		resolution := resolutions[id]
 		description := resolvedKinds[id]
+		if description == "dismissed" {
+			description += ": " + resolution.Reason
+		}
 		if resolution.Candidate != "" {
 			description += " at " + resolution.Candidate
 		}

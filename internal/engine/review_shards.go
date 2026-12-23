@@ -706,13 +706,12 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 	merged.Findings = append(slices.Clone(prior.Findings), follow.Findings...)
 	merged.Uncovered = slices.DeleteFunc(slices.Clone(prior.Uncovered), func(u UncoveredPath) bool { return slices.Contains(followed, u.Path) })
 	merged.Uncovered = append(merged.Uncovered, follow.Uncovered...)
-	// Silence, or a first pass rejection of a file left for the follow-up, is no answer. Any other two different
-	// answers keep the finding open, because both passes could read the file.
-	unread := func(check ResolutionCheck) bool {
-		return check.Check == "rejected" && (check.Unanswered || slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == check.Finding && slices.Contains(followed, f.File) }))
-	}
-	merged.Resolutions = slices.DeleteFunc(slices.Clone(prior.Resolutions), unread)
-	mergeVerdictRecords(&merged, follow)
+	merged.Answers = markUnread(answerList(prior), followed, carried)
+	merged.Resolutions = nil
+	later := *follow
+	later.Answers = markUnread(answerList(follow), budgetUncovered(follow), carried)
+	later.Resolutions = nil
+	mergeVerdictRecords(&merged, &later)
 	for _, finding := range carried {
 		if !slices.ContainsFunc(merged.Resolutions, func(check ResolutionCheck) bool { return check.Finding == finding.ID }) {
 			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: notAnswered, Unanswered: true})
@@ -722,12 +721,23 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 	return &merged
 }
 
+// markUnread marks the answers of a round about findings in files that round left unread.
+func markUnread(answers []ResolutionCheck, unread []string, carried []PriorFinding) []ResolutionCheck {
+	for i := range answers {
+		if !answers[i].Reported && slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == answers[i].Finding && slices.Contains(unread, f.File) }) {
+			answers[i].Unread = true
+		}
+	}
+	return answers
+}
+
+// carryRoundAnswers merges the answers of earlier follow-up rounds into the answers of this one.
 func carryRoundAnswers(earlier, round *Verdict, followed []string, carried []PriorFinding) {
 	if earlier == nil {
 		return
 	}
-	answers := answersOf(earlier)
-	merged := mergeFollowupResult(answers, round, followed, carried)
+	merged := mergeFollowupResult(answersOf(earlier), round, followed, carried)
+	round.Answers = merged.Answers
 	round.Resolutions = slices.DeleteFunc(merged.Resolutions, func(c ResolutionCheck) bool { return c.Unanswered })
 	listed := map[string]bool{}
 	round.Dismissed = slices.DeleteFunc(merged.Dismissed, func(f Finding) bool {
@@ -735,11 +745,11 @@ func carryRoundAnswers(earlier, round *Verdict, followed []string, carried []Pri
 		listed[f.ID] = true
 		return repeated
 	})
-	round.DismissalReasons, round.Conflicts, round.StatedOpen = merged.DismissalReasons, merged.Conflicts, merged.StatedOpen
+	round.DismissalReasons, round.Conflicts = merged.DismissalReasons, merged.Conflicts
 }
 
 func answersOf(v *Verdict) *Verdict {
-	return &Verdict{Resolutions: slices.Clone(v.Resolutions), Dismissed: slices.Clone(v.Dismissed), DismissalReasons: maps.Clone(v.DismissalReasons), Conflicts: slices.Clone(v.Conflicts), StatedOpen: slices.Clone(v.StatedOpen)}
+	return &Verdict{Answers: slices.Clone(v.Answers), Resolutions: slices.Clone(v.Resolutions), Dismissed: slices.Clone(v.Dismissed), DismissalReasons: maps.Clone(v.DismissalReasons), Conflicts: slices.Clone(v.Conflicts)}
 }
 
 // settleShardReview keeps a finding open when any shard reported it, even if another confirmed it.

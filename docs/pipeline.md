@@ -257,7 +257,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each closed finding with its review, candidate, kind and evidence. A dismissed finding has no entry there.
+The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each closed finding with its review, candidate, kind and evidence. A finding dismissed with a reason has the kind `dismissed`.
 
 ### The review cap
 

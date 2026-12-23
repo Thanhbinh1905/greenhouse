@@ -2226,7 +2226,7 @@ func finishReview(r *Run, done reviewOutcome) {
 		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial", Coverage: append([]string(nil), r.FollowupCoverage...), Findings: append([]Finding(nil), r.FollowupFindings...), Uncovered: append([]UncoveredPath(nil), r.FollowupUncovered...)}
 		if r.FollowupAnswers != nil {
 			done.Result.Resolutions, done.Result.Dismissed, done.Result.DismissalReasons, done.Result.Conflicts = r.FollowupAnswers.Resolutions, r.FollowupAnswers.Dismissed, r.FollowupAnswers.DismissalReasons, r.FollowupAnswers.Conflicts
-			done.Result.StatedOpen = r.FollowupAnswers.StatedOpen
+			done.Result.Answers = r.FollowupAnswers.Answers
 			r.FollowupAnswers = nil
 		}
 		for _, path := range r.FollowupPaths {
@@ -2301,10 +2301,7 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		if r.Host != nil && (status == "clean-review" || status == "outstanding-findings") {
 			r.HostFindings = append([]Finding{}, done.Result.Findings...)
-			checks := map[string]ResolutionCheck{}
-			for _, check := range done.Result.Resolutions {
-				checks[check.Finding] = check
-			}
+			checks := answeredChecks(done.Result)
 			responses := map[string]string{}
 			for _, response := range r.Review.Responses {
 				responses[response.Finding] = response.Response

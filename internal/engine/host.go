@@ -388,6 +388,13 @@ func hostResult(r *Run, current bool) *HostResult {
 		v.Findings = unique
 	}
 	if x.Unverifiable == "" {
+		if !settled {
+			v.Dismissed = slices.DeleteFunc(v.Dismissed, func(f Finding) bool {
+				return slices.ContainsFunc(r.HostHistory, func(prior PriorFinding) bool {
+					return prior.ID == f.ID && (prior.State == "open" || prior.State == "not-answered")
+				})
+			})
+		}
 		for _, prior := range r.HostHistory {
 			if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(v.Findings, func(f Finding) bool {
 				return findingSuppresses(prior.Finding, f)

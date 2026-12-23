@@ -77,8 +77,8 @@ type Verdict struct {
 	Documentation    *DocAssessment    `json:"documentation,omitempty"`
 	Resolutions      []ResolutionCheck `json:"resolutions,omitempty"`
 	Conflicts        []FindingConflict `json:"conflicts,omitempty"`
-	// StatedOpen names findings a reviewer called open, including in items that were otherwise ignored.
-	StatedOpen       []string          `json:"stated_open,omitempty"`
+	// Answers is every answer behind Resolutions, kept so that a later round can settle them again.
+	Answers          []ResolutionCheck `json:"answers,omitempty"`
 	DismissalReasons map[string]string `json:"dismissal_reasons,omitempty"`
 }
 type TokenUsage struct {
@@ -1143,17 +1143,17 @@ func rejectReportedResolutions(v *Verdict, prior []PriorFinding) {
 		if check.Check != "confirmed" {
 			continue
 		}
-		if slices.Contains(v.StatedOpen, check.Finding) {
-			check.Check = "rejected"
-			continue
-		}
 		for _, finding := range prior {
 			if finding.ID == check.Finding && (findingReported(finding.Finding, v.Findings) || resolutionReported(finding.Finding, *check, v.Findings)) {
 				check.Check = "rejected"
+				if v.Answers != nil {
+					v.Answers = append(v.Answers, ResolutionCheck{Finding: check.Finding, Check: "rejected", Reason: check.Reason, Reported: true})
+				}
 				break
 			}
 		}
 	}
+	dropOverruledDismissals(v)
 }
 
 func executeReviewPasses(ctx context.Context, x *Execution) reviewOutcome {
@@ -1393,6 +1393,7 @@ const acceptedDismissal = "out of scope: byte-identical finding code since accep
 
 // dropOverruledDismissals keeps a not-a-problem dismissal only while the merged answer still confirms it.
 func dropOverruledDismissals(v *Verdict) {
+	var overruled []string
 	v.Dismissed = slices.DeleteFunc(v.Dismissed, func(f Finding) bool {
 		reason, dismissed := v.DismissalReasons[f.ID]
 		if !dismissed || reason == acceptedDismissal || f.Confirmation != nil || !slices.ContainsFunc(v.Resolutions, func(c ResolutionCheck) bool {
@@ -1400,9 +1401,12 @@ func dropOverruledDismissals(v *Verdict) {
 		}) {
 			return false
 		}
-		delete(v.DismissalReasons, f.ID)
+		overruled = append(overruled, f.ID)
 		return true
 	})
+	for _, id := range overruled {
+		delete(v.DismissalReasons, id)
+	}
 }
 
 // dismissAccepted closes carried blocking findings on lines of an accepted head; that decision needs no reviewer answer.

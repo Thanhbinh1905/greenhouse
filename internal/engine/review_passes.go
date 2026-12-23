@@ -126,7 +126,6 @@ func mergeVerdictRecords(into, from *Verdict) {
 	into.RejectedFindings = append(into.RejectedFindings, from.RejectedFindings...)
 	into.Dismissed = append(into.Dismissed, from.Dismissed...)
 	into.Conflicts = append(into.Conflicts, from.Conflicts...)
-	into.StatedOpen = slices.Concat(into.StatedOpen, from.StatedOpen)
 	for id, reason := range from.DismissalReasons {
 		if into.DismissalReasons == nil {
 			into.DismissalReasons = map[string]string{}
@@ -139,20 +138,8 @@ func mergeVerdictRecords(into, from *Verdict) {
 		doc := *from.Documentation
 		into.Documentation = &doc
 	}
-	for _, check := range from.Resolutions {
-		i := slices.IndexFunc(into.Resolutions, func(c ResolutionCheck) bool { return c.Finding == check.Finding })
-		switch {
-		case i < 0:
-			into.Resolutions = append(into.Resolutions, check)
-		case check.Unanswered:
-		case into.Resolutions[i].Unanswered:
-			into.Resolutions[i] = check
-		case check.Check == "rejected" && into.Resolutions[i].Check != "rejected":
-			into.Resolutions[i] = check
-		case check.Check != into.Resolutions[i].Check || check.Kind != into.Resolutions[i].Kind:
-			into.Resolutions[i] = ResolutionCheck{Finding: check.Finding, Check: "rejected", Reason: "review passes disagreed about the prior finding"}
-		}
-	}
+	into.Answers = append(answerList(into), answerList(from)...)
+	settleAnswers(into)
 }
 
 func priorityRank(priority string) int {
