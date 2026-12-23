@@ -61,7 +61,7 @@ A repair that failed or was not handed back does not block the author: see [Cont
 
 ## Resolution responses
 
-A finding repair must end with one response per selected finding, as the fixer's final answer:
+The fixer's final answer holds one response per selected finding:
 
 ```json
 {"responses":[{"finding":"<id>","response":"fixed","reason":"rewrote the bounds check"}]}
@@ -75,11 +75,22 @@ A finding repair must end with one response per selected finding, as the fixer's
 
 The repair is refused as `fixer-failed`, and nothing is committed, when any of these occur:
 
-- a missing, duplicate or unknown response
+- no response object
+- a malformed response
 - a response without a reason
 - a deferral without a listed authority, or an authority on a response that is not a deferral
-- edits without any `fixed` response
+- edits when every selected finding has a response and none is `fixed`
 - a `fixed` response whose finding's file was not edited
+
+A mistyped finding id does not refuse a repair:
+
+- An id names a selected finding when its first 8 characters match only that one.
+- A response for an unknown finding is ignored.
+- Different responses for one finding are all ignored.
+
+A finding without a response stays open for the next review. The repair's `log` names what was ignored.
+
+[Host responses](embedding.md) are not tolerant: an unknown or duplicate id refuses the request, consumes no grant and can be sent again.
 
 When every response is a dispute or deferral and nothing changed, the repair ends `responded-no-change` without a commit.
 
