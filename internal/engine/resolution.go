@@ -185,17 +185,20 @@ func pendingResponses(r *Run) (*Repair, []ResolutionResponse) {
 	if r.Pipeline == nil {
 		return nil, nil
 	}
-	for i := len(r.Pipeline.Repairs) - 1; i >= 0; i-- {
-		x := &r.Pipeline.Repairs[i]
-		if x.Stage != "review" {
-			continue
-		}
-		if len(x.Responses) == 0 || responsesChecked(r.Pipeline, x) {
-			return nil, nil
-		}
-		return x, x.Responses
+	x := latestReviewRepair(r.Pipeline)
+	if x == nil || len(x.Responses) == 0 || responsesChecked(r.Pipeline, x) {
+		return nil, nil
 	}
-	return nil, nil
+	return x, x.Responses
+}
+
+func latestReviewRepair(p *Pipeline) *Repair {
+	for i := len(p.Repairs) - 1; i >= 0; i-- {
+		if p.Repairs[i].Stage == "review" {
+			return &p.Repairs[i]
+		}
+	}
+	return nil
 }
 
 func responsesChecked(p *Pipeline, repair *Repair) bool {
@@ -657,15 +660,9 @@ func ResolvedKinds(r *Run) map[string]string {
 
 func ResponseLines(r *Run) map[string][]string {
 	out := map[string][]string{}
-	var x *Repair
+	x := r.Repair
 	if r.Pipeline != nil {
-		for i := len(r.Pipeline.Repairs) - 1; i >= 0 && x == nil; i-- {
-			if len(r.Pipeline.Repairs[i].Responses) > 0 {
-				x = &r.Pipeline.Repairs[i]
-			}
-		}
-	} else if r.Repair != nil && len(r.Repair.Responses) > 0 {
-		x = r.Repair
+		x = latestReviewRepair(r.Pipeline)
 	}
 	if x == nil {
 		return out

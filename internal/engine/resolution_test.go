@@ -221,6 +221,9 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(root, "fix-then-review"), []byte("findings"), 0600); err != nil {
 					t.Fatal(err)
 				}
+				if err := os.WriteFile(filepath.Join(root, "fix-then-response"), []byte("missing"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if started := mutate(t, bin, repo, home, v, "pipeline", "start", nil); started["outcome"] != "ok" {
 				t.Fatal(started)
@@ -262,6 +265,10 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 			}
 			if len(run["findings"].([]any)) == 0 || run["status"] == "locally-ready" {
 				t.Fatalf("a rejected dispute must leave the finding outstanding: %v", run)
+			}
+			screen := terminalOutput(t, bin, repo, home, "q\n")
+			if len(p["repairs"].([]any)) < 2 || strings.Contains(screen, "Response disputed") {
+				t.Fatalf("terminal must not show the answer of an earlier repair:\n%s", screen)
 			}
 		})
 	}
