@@ -118,6 +118,7 @@ Before the controller resets a paused repair's private candidate to its last com
 `resume` (line client `r`) continues at the paused stage.
 
 - A paused review runs again in a fresh session with the same bound input.
+- If a follow-up pass paused, only the paths left are read again. If the rules changed during the pause, the results of the earlier passes are dropped and the whole change is read again.
 - A paused repair runs again from the restored candidate.
 
 Greenhouse never reuses a partial transcript.

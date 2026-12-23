@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Thanhbinh1905/greenhouse/internal/daemonutil"
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
@@ -364,6 +365,70 @@ func TestRecoveryNewRunKeepsFinalFixGrantAcrossPrepare(t *testing.T) {
 		return waitPipeline(t, bin, repo, home)
 	}()); has(stringsOf(d["options"]), "final-fix") {
 		t.Fatalf("the successor was offered a second final-fix grant: %v", d)
+	}
+}
+
+func TestRecoveryNewRunReviewsAndRepairsWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := repairFixture(t)
+	root := filepath.Dir(home)
+	crashRepair := func(name string) {
+		t.Helper()
+		config := filepath.Join(home, "fixer.json")
+		original, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal(original, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		started := filepath.Join(root, name)
+		cfg["executable"] = started + ".py"
+		writeExecutable(t, started+".py", "#!/usr/bin/python3\n"+fixturePiCatalog+"import pathlib,time; pathlib.Path('"+started+"').write_text('started'); time.sleep(1)\n")
+		data, _ := json.Marshal(cfg)
+		if err := writeConfigBytes(config, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if admitted := repairRequest(t, bin, repo, home, v, "repair", name, selectedID(t, v)); admitted["outcome"] != "ok" {
+			t.Fatalf("%s: %v", name, admitted)
+		}
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not start", name)
+			}
+		}
+		if err := daemonutil.KillDaemon(home); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeConfigBytes(config, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		v = recoverRequest(t, bin, repo, home, waitProbed(t, bin, repo, home), "new-run", "recover-"+name)
+		if v["outcome"] != "ok" {
+			t.Fatalf("recover %s: %v", name, v)
+		}
+		if v = mutate(t, bin, repo, home, v, "resolve-rules", "rules-"+name, nil); v["outcome"] != "ok" {
+			t.Fatal(v)
+		}
+	}
+	crashRepair("crashed-repair")
+	if v = mutate(t, bin, repo, home, v, "review", "review-after-recovery", nil); v["outcome"] != "ok" {
+		t.Fatalf("first review after recovery: %v", v)
+	}
+	v = waitReviewWithFindings(t, bin, repo, home)
+	if used := v["budget"].(map[string]any)["total"]; used != float64(3) {
+		t.Fatalf("budget used = %v, want the earlier 2 rounds and this review", used)
+	}
+	if !has(stringsOf(v["actions"]), "repair") {
+		t.Fatalf("repair is not offered: %v", v["blocked"])
+	}
+	crashRepair("second-crashed-repair")
+	if refused := mutate(t, bin, repo, home, v, "review", "review-over-limit", nil); refused["outcome"] == "ok" || !strings.Contains(fmt.Sprint(refused["error"]), "review budget exhausted") {
+		t.Fatalf("a review over the limit: %v", refused)
 	}
 }
 

@@ -652,7 +652,7 @@ func view(s *Store, r *Run) Response {
 		if stoppedHere {
 			if id == expectedSource {
 				v.Actions = append(v.Actions, "apply", "save", "resolve-rules")
-				if !held && r.Status == "outstanding-findings" && r.Repair == nil && r.RepairUsed == 0 && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit && repairable(r) {
+				if !held && r.Status == "outstanding-findings" && r.Repair == nil && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit && repairable(r) {
 					v.Actions = append(v.Actions, "repair")
 				}
 				if r.Repair != nil && r.Repair.Status == "fixed-not-independently-rereviewed" && (r.Repair.Handback == "awaiting-handback" || r.Repair.Handback == "handback-in-progress") {
@@ -724,7 +724,7 @@ func view(s *Store, r *Run) Response {
 		if r.Host == nil && r.Status == "outstanding-findings" && r.Repair == nil && !repairable(r) {
 			v.Blocked = append(v.Blocked, "selected repair unavailable: actionable findings and private trusted fixer/check configuration are required")
 		}
-		if r.RepairUsed > 0 && r.Pipeline == nil {
+		if r.Repair != nil && r.RepairUsed > 0 && r.Pipeline == nil {
 			v.Blocked = append(v.Blocked, "optional repair admission consumed; no second repair")
 		}
 		if r.Repair != nil && r.Repair.Status == "fixed-not-independently-rereviewed" {
