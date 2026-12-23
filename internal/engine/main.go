@@ -817,45 +817,55 @@ func executorTimeout(s Settings) time.Duration {
 func valid(s Settings) bool { return checkSettings(s) == nil }
 
 func checkSettings(s Settings) error {
-	wrong := func(field string, value any, want string) error {
-		if text, ok := value.(string); ok {
-			value = strconv.Quote(text)
+	if problems := settingsProblems(s); problems != nil {
+		return fmt.Errorf("invalid settings: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+func settingsProblems(s Settings) (problems []string) {
+	wrong := func(field string, value any, want string) {
+		is := fmt.Sprintf("is %v", value)
+		if value == "" || value == 0 {
+			is = "is missing"
+		} else if text, ok := value.(string); ok {
+			is = "is " + strconv.Quote(text)
 		}
-		return fmt.Errorf("invalid settings: %s is %v, want %s", field, value, want)
+		problems = append(problems, fmt.Sprintf("%s %s, want %s", field, is, want))
 	}
 	if s.Mode != "auto" && s.Mode != "ask" && s.Mode != "yolo" {
-		return wrong("mode", s.Mode, "auto, ask or yolo")
+		wrong("mode", s.Mode, "auto, ask or yolo")
 	}
 	if s.Preset != "one-pass" && s.Preset != "full" {
-		return wrong("preset", s.Preset, "one-pass or full")
+		wrong("preset", s.Preset, "one-pass or full")
 	}
 	if s.Limit < 1 || s.Limit > 1000 {
-		return wrong("limit", s.Limit, "1 through 1000")
+		wrong("limit", s.Limit, "1 through 1000")
 	}
 	if len(s.Rules) > 32 {
-		return fmt.Errorf("invalid settings: rules has %d names, want at most 32", len(s.Rules))
+		problems = append(problems, fmt.Sprintf("rules has %d names, want at most 32", len(s.Rules)))
 	}
 	for _, role := range []struct{ name, backend, model string }{{"reviewer", s.ReviewerBackend, s.ReviewerModel}, {"fixer", s.FixerBackend, s.FixerModel}} {
 		if validModelSelection(role.backend, role.model) {
 			continue
 		}
 		if _, ok := executionBackends[role.backend]; !ok {
-			return wrong(role.name+"_backend", role.backend, "pi, claude or codex")
+			wrong(role.name+"_backend", role.backend, "pi, claude or codex")
+			continue
 		}
 		want := "at most 128 letters, digits, '.', '-' or '_', not starting with '-' or '.'"
 		if role.backend == BackendPi {
 			want = "provider/model, at most 256 bytes, without spaces or *?[]: and not starting with '-'"
 		}
-		return wrong(role.name+"_model", role.model, want+`, or "" for the native default`)
+		wrong(role.name+"_model", role.model, want+`, or "" for the native default`)
 	}
 	timeout, err := time.ParseDuration(string(s.ExecutorTimeout))
 	if s.ExecutorTimeout != "" && (err != nil || timeout <= 0) {
-		return wrong("executor_timeout", string(s.ExecutorTimeout), "a positive Go duration such as 45m")
+		wrong("executor_timeout", string(s.ExecutorTimeout), "a positive Go duration such as 45m")
 	}
 	if s.AutoResume != "" && s.AutoResume != "on" && s.AutoResume != "off" {
-		return wrong("auto_resume", s.AutoResume, `on, off or ""`)
+		wrong("auto_resume", s.AutoResume, `on, off or ""`)
 	}
-	return nil
+	return problems
 }
 func withModelDefaults(s Settings, defaults Settings) Settings {
 	if s.ReviewerBackend == "" {
@@ -871,6 +881,38 @@ func withModelDefaults(s Settings, defaults Settings) Settings {
 		}
 	}
 	return s
+}
+func completeSettings(s, current Settings) Settings {
+	s = withModelDefaults(s, current)
+	if s.ExecutorTimeout == "" {
+		s.ExecutorTimeout = current.ExecutorTimeout
+		if s.ExecutorTimeout == "" {
+			s.ExecutorTimeout = "45m"
+		}
+	}
+	return s
+}
+
+// applyProblems lists every missing or invalid field of an apply or save request.
+func applyProblems(q Request, r *Run) (problems []string) {
+	if q.Settings == nil {
+		problems = append(problems, `add "settings" to the `+q.Op+` request with mode, preset, limit and rules; JSON inspect shows the current ones in run.configs`)
+	} else {
+		s := completeSettings(*q.Settings, r.Configs[len(r.Configs)-1].Settings)
+		problems = settingsProblems(s)
+		if s.Rules == nil {
+			problems = append(problems, `add "rules" to "settings" with the rule names, or "rules": [] to select none`)
+		}
+		if used := r.ReviewUsed + r.RepairUsed; s.Limit > 0 && s.Limit < used {
+			problems = append(problems, fmt.Sprintf("limit below consumed usage: limit is %d, want %d through 1000", s.Limit, used))
+		}
+	}
+	for _, field := range [][2]string{{"reason", q.Reason}, {"action_id", q.Action}, {"run_id", q.RunID}, {"input_id", q.Input}, {"gate_id", q.Gate}, {"expected", q.Expected}} {
+		if field[1] == "" {
+			problems = append(problems, field[0]+" is missing")
+		}
+	}
+	return problems
 }
 func reasonRequired(op string) string {
 	return `reason required: add "reason" to the ` + op + ` request`
@@ -996,7 +1038,8 @@ func handleRequest(s *Store, q Request) Response {
 	if q.Op != "apply" && q.Op != "save" && q.Op != "new" && q.Op != "resolve-rules" && q.Op != "review" && q.Op != "prepare" && q.Op != "cancel" && q.Op != "repair" && q.Op != "handback" && q.Op != "pipeline" && q.Op != "validate" && q.Op != "resolve-conflict" && q.Op != "decide" && q.Op != "accept-head" && q.Op != "resume" && q.Op != "rerun" && q.Op != "rerun-from-start" && q.Op != "cancel-auto-resume" && q.Op != "migrate" && q.Op != "trust" && q.Op != "recover" {
 		return fail("unsupported operation: "+q.Op, r)
 	}
-	if q.Action == "" {
+	settingsOp := q.Op == "apply" || q.Op == "save"
+	if q.Action == "" && !settingsOp {
 		return fail("action_id required", r)
 	}
 	if refusal := hostRefusal(r, q); refusal != "" {
@@ -1051,7 +1094,13 @@ func handleRequest(s *Store, q Request) Response {
 		return v
 	}
 	if r == nil || q.RunID != r.ID && (q.Op != "new" || r.Review == nil || r.Review.Unverifiable == "") || q.Expected != r.Token || q.Input != r.Input || q.Gate != currentGate(r) {
-		return fail("stale run/input/gate/token", r)
+		msg := "stale run/input/gate/token"
+		if settingsOp && r != nil {
+			if problems := applyProblems(q, r); problems != nil {
+				msg += "; invalid settings: " + strings.Join(problems, "; ")
+			}
+		}
+		return fail(msg, r)
 	}
 	if r.Review != nil && r.Review.Unverifiable != "" && q.Op != "new" {
 		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
@@ -1292,33 +1341,12 @@ func handleRequest(s *Store, q Request) Response {
 		invalidate(r, "")
 		supersede(r)
 		r.Token = opaque()
-	} else if q.Op == "apply" || q.Op == "save" {
-		if q.Settings != nil {
-			current := r.Configs[len(r.Configs)-1].Settings
-			normalized := withModelDefaults(*q.Settings, current)
-			if normalized.ExecutorTimeout == "" {
-				normalized.ExecutorTimeout = current.ExecutorTimeout
-				if normalized.ExecutorTimeout == "" {
-					normalized.ExecutorTimeout = "45m"
-				}
-			}
-			q.Settings = &normalized
+	} else if settingsOp {
+		if problems := applyProblems(q, r); problems != nil {
+			return fail("invalid settings: "+strings.Join(problems, "; "), r)
 		}
-		if q.Settings == nil {
-			return fail(`invalid settings: add "settings" to the `+q.Op+` request with mode, preset, limit and rules; JSON inspect shows the current ones in run.configs`, r)
-		}
-		if err := checkSettings(*q.Settings); err != nil {
-			return fail(err.Error(), r)
-		}
-		if q.Settings.Rules == nil {
-			return fail(`invalid settings: add "rules" to "settings" with the rule names, or "rules": [] to select none`, r)
-		}
-		if used := r.ReviewUsed + r.RepairUsed; q.Settings.Limit < used {
-			return fail(fmt.Sprintf("limit below consumed usage: limit is %d, want %d through 1000", q.Settings.Limit, used), r)
-		}
-		if q.Reason == "" {
-			return fail(reasonRequired(q.Op), r)
-		}
+		normalized := completeSettings(*q.Settings, r.Configs[len(r.Configs)-1].Settings)
+		q.Settings = &normalized
 		if q.Op == "apply" {
 			if r.Repair != nil && r.Pause == nil {
 				return fail("repair inputs and authority are immutable after authorization", r)
