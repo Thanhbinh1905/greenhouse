@@ -184,22 +184,15 @@ func trustedReviewer() (ReviewerConfig, error) {
 	return trustedAgent(BackendPi, "", "")
 }
 func admitReview(r *Run) error {
-	if r.Host != nil {
-		return admitReviewAgain(r)
-	}
 	if settings := r.Configs[len(r.Configs)-1].Settings; r.ReviewUsed+r.RepairUsed >= settings.Limit {
 		return errors.New("review budget exhausted")
 	}
 	if r.ReviewUsed > 0 {
 		return errors.New("one-pass review already consumed")
 	}
-	return admitReviewAgain(r)
+	return admitReviewAgain(r, nil)
 }
-func admitReviewAgain(r *Run) error {
-	grant := ""
-	if r.Host != nil && r.Review != nil {
-		grant = r.Review.Grant
-	}
+func admitReviewAgain(r *Run, paths []string) error {
 	if r.Intent == "" || r.Target == "" {
 		return errors.New("explicit intent and immutable target required")
 	}
@@ -221,17 +214,24 @@ func admitReviewAgain(r *Run) error {
 			snapshot = s
 		}
 	}
-	x, e := reviewExecution(r, snapshot, false)
-	if e != nil {
+	if e := startReviewPass(r, snapshot, paths); e != nil {
 		return e
 	}
-	x.Grant = grant
 	r.SettledAt = ""
-	r.Review = x
 	setRunStage(r, "independent-review")
-	r.Status = "running"
+	return nil
+}
+
+func startReviewPass(r *Run, snapshot *RuleSnapshot, paths []string) error {
+	x, err := reviewExecutionPaths(r, snapshot, false, paths)
+	if err != nil {
+		return err
+	}
+	if n := len(r.HostGrants); n > 0 {
+		x.Grant = r.HostGrants[n-1]
+	}
+	r.Review, r.Pause, r.Status, r.Token = x, nil, "running", opaque()
 	r.ReviewUsed++
-	r.Token = opaque()
 	return nil
 }
 
@@ -267,10 +267,6 @@ func pipelineAcceptedHeads(acceptances []Acceptance, candidate, inputs, config s
 		}
 	}
 	return heads
-}
-
-func reviewExecution(r *Run, snapshot *RuleSnapshot, full bool) (*Execution, error) {
-	return reviewExecutionPaths(r, snapshot, full, nil)
 }
 
 func reviewExecutionPaths(r *Run, snapshot *RuleSnapshot, full bool, selected []string) (*Execution, error) {

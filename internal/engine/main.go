@@ -2231,13 +2231,7 @@ func stateForMissingHostResolution(state string) string {
 }
 
 func admitFollowup(r *Run, paths []string) bool {
-	next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, paths)
-	if err != nil {
-		return false
-	}
-	r.Review, r.Status, r.Token = next, "running", opaque()
-	r.ReviewUsed++
-	return true
+	return startReviewPass(r, effectiveRuleSnapshot(r), paths) == nil
 }
 
 func clearFollowup(r *Run) {
@@ -2268,12 +2262,13 @@ func finishReview(r *Run, done reviewOutcome) {
 	if err != nil || id != r.Submitted {
 		status = "stale"
 	}
+	timedOut := status == "cancelled" && r.Status != "cancelling" && timedOutPass(done)
 	if status == "inconclusive" || status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
 	settings := r.Configs[len(r.Configs)-1].Settings
-	if done.Result == nil && len(r.FollowupPaths) > 0 && (status == "inconclusive" || status == "unconfigured") {
-		if !hostQuota && r.ReviewUsed+r.RepairUsed < settings.Limit && admitFollowup(r, r.FollowupPaths) {
+	if done.Result == nil && len(r.FollowupPaths) > 0 && (status == "inconclusive" || status == "unconfigured" || timedOut) {
+		if !hostQuota && !timedOut && r.ReviewUsed+r.RepairUsed < settings.Limit && admitFollowup(r, r.FollowupPaths) {
 			return
 		}
 		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial"}

@@ -230,7 +230,7 @@ func admitHostReview(r *Run, grant string, responses []ResolutionResponse) error
 	}
 	previous := r.HostResponses
 	r.HostResponses = response
-	if err := admitReviewAgain(r); err != nil {
+	if err := admitReviewAgain(r, nil); err != nil {
 		r.HostResponses = previous
 		return err
 	}

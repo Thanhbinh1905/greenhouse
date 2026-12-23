@@ -172,11 +172,11 @@ For new reviews, the ID is the lowercase SHA-256 hex digest of the JSON array `[
 
 Failed or inconclusive reviews include a classified `reason` and a credential-redacted `diagnostic` excerpt, bounded to the last 40 lines and at most 4 KiB, with `[truncated]` when shortened. These fields are omitted when empty. `usage` reports token counts, cache writes, cost source, model-call count and review wall time. `usage_breakdown` identifies the backend, model and consumption for each review stage. The same fields are available in `run.review` and `host_result`; terminal failures retain usage spent before failure.
 
-A review that exceeds the configured executor limit (`executor_timeout`, default `45m`) keeps `status: "cancelled"` and reports `reason: "timeout"`. Its diagnostic names the executor limit. An explicit cancellation reports `reason: "cancelled"`. Standalone and full-pipeline reviews retain the reason in `run.review.reason`, `host_result.reason`, and `run.attempts[].reason`, together with reported model and usage metadata.
+A review that exceeds the configured executor limit (`executor_timeout`, default `45m`) keeps `status: "cancelled"` and reports `reason: "timeout"`. Its diagnostic names the executor limit. When the limit ends a [follow-up pass](#generated-and-uncovered-paths), the review settles `status: "partial-review"` instead: it keeps `reason: "timeout"`, reports the results of the earlier passes and lists the paths left in `uncovered`. No further pass starts. An explicit cancellation reports `reason: "cancelled"`. Standalone and full-pipeline reviews retain the reason in `run.review.reason`, `host_result.reason`, and `run.attempts[].reason`, together with reported model and usage metadata.
 
 After restart, complete executor records preserve the stop reason and captured usage. Legacy stopped records without a stop reason report `cancelled`.
 
-A backend pause, such as a lost login or an unavailable backend, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
+A backend pause, such as a lost login or an unavailable backend, keeps the review's grant and gives no verdict. `resume` or `rerun` continues that review under the same grant, so the host spends no second grant. If a follow-up pass paused, only the paths left are read again. Interrupted reviews use [recovery](recovery.md) as in standalone mode.
 
 ### Backend quota in host mode
 

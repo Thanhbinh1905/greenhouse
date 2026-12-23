@@ -635,7 +635,7 @@ func rerunAfterDiscard(s *Store, r *Run, actor string) error {
 	switch rec.Kind {
 	case "review":
 		r.Review.Status = "recovery-discarded"
-		return admitReviewAgain(r)
+		return admitReviewAgain(r, r.FollowupPaths)
 	case "repair":
 		old := *r.Repair
 		x, err := readmitRepair(r, old)
