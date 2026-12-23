@@ -38,7 +38,7 @@ type DeferralAuthority struct {
 
 const responseContract = `Finish with only a JSON object {"responses":[{"finding":"selected finding id","response":"fixed|disputed|deferred","reason":"what changed, or why not","authority":"Authorities id, deferred only"}]} holding exactly one response per Selected finding. Use fixed only after editing the candidate to resolve the finding, disputed when the finding is not a real defect, and deferred only when an Authorities entry covers postponing it. A dispute or deferral is not a fix; leave its lines unchanged. Edit only to resolve a finding you answer fixed, and change only the lines that resolution requires. Unselected findings are out of scope: leave every other line as it is, even one that seems to break a criterion or hold another defect. Criteria apply to the lines you change.`
 
-const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, confirmed means the current candidate resolves the finding; cite candidate lines touched by changes since the finding head or review base, the candidate-side deletion position for deleted lines, or the prior file range when the file was deleted. For disputed, confirmed means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, confirmed means the cited Decision covers postponing it; no code citation is needed. Confirmed checks need a kind and reason. Report a defect that remains as a finding again.`
+const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, check resolved means the current candidate resolves the finding; cite candidate lines touched by changes since the finding head or review base, the candidate-side deletion position for deleted lines, or the prior file range when the file was deleted. For disputed, resolved means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, resolved means the cited Decision covers postponing it; no code citation is needed. Resolved checks need a kind and reason. Report a defect that remains as a finding again.`
 
 var resolutionKinds = map[string]string{"fixed": "fixed", "disputed": "dispute-upheld", "deferred": "deferred"}
 
@@ -293,6 +293,13 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 			continue
 		}
 		c.Finding = carried(c.Finding)
+		// The reviewer is asked for resolved or open: it read "rejected" as rejecting the finding.
+		switch c.Check {
+		case "resolved":
+			c.Check = "confirmed"
+		case "open":
+			c.Check = "rejected"
+		}
 		if !want[c.Finding] {
 			v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution for unknown finding %s", c.Finding))
 			continue
