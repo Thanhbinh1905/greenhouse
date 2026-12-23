@@ -92,7 +92,7 @@ type shardSource struct {
 	changed   map[string]bool
 }
 
-func newShardSource(r *Run) *shardSource {
+func newShardSource(s *Store, r *Run) *shardSource {
 	x := r.Review
 	if x == nil || !x.ReviewShards || len(x.Paths) < minShardedPaths || !slices.Equal(x.Paths, x.AllPaths) {
 		return nil
@@ -107,7 +107,9 @@ func newShardSource(r *Run) *shardSource {
 	}
 	settings := r.Configs[len(r.Configs)-1].Settings
 	source.followups = max(settings.Limit-r.ReviewUsed-r.RepairUsed, 0)
-	if r.PriorShards != nil {
+	now := effectiveRuleSnapshot(r)
+	before, _ := historicalRun(s, r.Predecessor)
+	if r.PriorShards != nil && before != nil && before.Review != nil && reviewedUnder(before, before.Review, now) {
 		changed, err := changedSinceHead(r.Submitted.Worktree, r.PriorShards.Head, x.Rules.Candidate)
 		if err == nil {
 			source.prior, source.changed = r.PriorShards, changed
@@ -119,7 +121,7 @@ func newShardSource(r *Run) *shardSource {
 				continue
 			}
 			changed, err := changedSinceHead(r.Submitted.Worktree, previous.Shards.Head, x.Rules.Candidate)
-			if err == nil {
+			if err == nil && reviewedUnder(r, previous, now) {
 				source.prior, source.changed = previous.Shards, changed
 			}
 			break

@@ -947,9 +947,9 @@ func advancePipeline(s *Store, r *Run) *Step {
 			step.Kind = "delivery"
 		default:
 			if st.Name == "docs" {
-				if doc := r.Review.Result.Documentation; doc.Status == "missing" {
+				if x := r.Review; x != nil && x.Result != nil && x.Result.Documentation != nil && x.Result.Documentation.Status == "missing" {
 					st.Status, st.Inputs, st.Candidate, st.Commands = "failed", in, r.Candidate, nil
-					st.Reason = "documentation impact unresolved: " + doc.Reason
+					st.Reason = "documentation impact unresolved: " + x.Result.Documentation.Reason
 					st.Runs++
 					i--
 					continue

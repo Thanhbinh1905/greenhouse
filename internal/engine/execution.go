@@ -230,8 +230,12 @@ func admitReviewAgain(r *Run, continued bool) error {
 }
 
 func sameReviewRules(r *Run, now *RuleSnapshot) bool {
-	i := slices.IndexFunc(r.RuleSnapshots, func(s RuleSnapshot) bool { return s.ID == r.Review.Rules.SnapshotID })
-	return i >= 0 && now != nil && r.RuleSnapshots[i].Candidate == now.Candidate && slices.EqualFunc(r.RuleSnapshots[i].Rules, now.Rules, func(a, b RuleEvidence) bool {
+	return now != nil && r.Review.Rules.Candidate == now.Candidate && reviewedUnder(r, r.Review, now)
+}
+
+func reviewedUnder(r *Run, x *Execution, now *RuleSnapshot) bool {
+	i := slices.IndexFunc(r.RuleSnapshots, func(s RuleSnapshot) bool { return s.ID == x.Rules.SnapshotID })
+	return i >= 0 && now != nil && slices.EqualFunc(r.RuleSnapshots[i].Rules, now.Rules, func(a, b RuleEvidence) bool {
 		return a.Selection == b.Selection && a.Status == b.Status && a.Digest == b.Digest
 	})
 }

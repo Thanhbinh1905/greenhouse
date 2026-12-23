@@ -68,7 +68,7 @@ With a valid plan of two or more shards:
 
 `run.review.input_digests` maps reviewer execution IDs to SHA-256 digests of their initial stdin. It includes planner, shard, boundary and confirmation executions; a finalization turn retains the initial digest for its execution ID. These digests let evaluators verify each saved input against the execution that received it.
 
-On rereview, Greenhouse compares the new head with the prior reviewed head. Shards whose paths did not change keep their prior results unless they hold a carried finding that needs an answer. Those shards, changed shards, and the boundary pass rerun. New paths are assigned by the planner, with a separate shard as fallback. Reused findings are carried forward with the new reviewed head.
+On rereview, Greenhouse compares the new head with the prior reviewed head. Shards whose paths did not change keep their prior results unless they hold a carried finding that needs an answer. Those shards, changed shards, and the boundary pass rerun. If the review rules changed, every shard reruns. New paths are assigned by the planner, with a separate shard as fallback. Reused findings are carried forward with the new reviewed head.
 
 The planner's usage counts in `run.review.usage`. `host_result.shards` lists each shard and the boundary pass with `name`, `summary`, `paths`, `boundary`, `status` and `verdict`. The field is omitted for an unsplit review. A host keeps reading the overall `status`, `verdict` and `findings`.
 
