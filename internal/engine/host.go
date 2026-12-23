@@ -234,13 +234,6 @@ func admitHostReview(r *Run, grant string, responses []ResolutionResponse) error
 		r.HostResponses = previous
 		return err
 	}
-	if response != nil {
-		for _, answer := range response.Responses {
-			if i := slices.IndexFunc(r.HostHistory, func(prior PriorFinding) bool { return prior.ID == answer.Finding }); i >= 0 {
-				r.HostHistory[i].State = answer.Response
-			}
-		}
-	}
 	r.Review.Grant = grant
 	r.HostGrants = append(r.HostGrants, grant)
 	r.Events = append(r.Events, Event{Kind: "host-review", Actor: r.Host.Name, Reason: "grant " + grant})
@@ -293,17 +286,30 @@ func classifyHostFindings(r *Run) error {
 }
 
 func latestHostFindings(r *Run) []Finding {
+	var findings []Finding
 	if x := r.Review; x != nil && x.Result != nil && (x.Status == "clean-review" || x.Status == "outstanding-findings") {
-		return append([]Finding(nil), x.Result.Findings...)
+		findings = append(findings, x.Result.Findings...)
+	} else {
+		findings = append(findings, r.HostFindings...)
+		for _, carried := range r.HostCarried {
+			closed := slices.ContainsFunc(r.HostHistory, func(f PriorFinding) bool {
+				return f.ID == carried.Finding.ID && f.State != "open" && f.State != "not-answered"
+			})
+			if !carried.Kept || closed || slices.ContainsFunc(findings, func(f Finding) bool {
+				return findingSuppresses(carried.Finding, f)
+			}) {
+				continue
+			}
+			findings = append(findings, carried.Finding)
+		}
 	}
-	findings := append([]Finding(nil), r.HostFindings...)
-	for _, carried := range r.HostCarried {
-		if !carried.Kept || slices.ContainsFunc(findings, func(f Finding) bool {
-			return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+	for _, prior := range r.HostHistory {
+		if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(findings, func(f Finding) bool {
+			return findingSuppresses(prior.Finding, f)
 		}) {
 			continue
 		}
-		findings = append(findings, carried.Finding)
+		findings = append(findings, prior.Finding)
 	}
 	return findings
 }
@@ -363,16 +369,46 @@ func hostResult(r *Run, current bool) *HostResult {
 	settled := x.Result != nil && (x.Status == "clean-review" || x.Status == "outstanding-findings")
 	for _, carried := range r.HostCarried {
 		if settled || !carried.Kept || slices.ContainsFunc(v.Findings, func(f Finding) bool {
-			return f.ID == carried.Finding.ID || f.File == carried.Finding.File && f.Start <= carried.Finding.End && carried.Finding.Start <= f.End
+			return f.ID == carried.Finding.ID
 		}) {
 			continue
 		}
 		finding := carried.Finding
 		finding.Head = r.Candidate
 		v.Findings = append(v.Findings, finding)
-		if x.Status == "clean-review" || x.Status == "outstanding-findings" {
-			v.Verdict = "findings"
-			v.Status = "outstanding-findings"
+	}
+	if settled {
+		unique := make([]Finding, 0, len(v.Findings))
+		for _, finding := range v.Findings {
+			if slices.ContainsFunc(unique, func(prior Finding) bool { return prior.ID == finding.ID }) {
+				continue
+			}
+			unique = append(unique, finding)
+		}
+		v.Findings = unique
+	}
+	if x.Unverifiable == "" {
+		if !settled {
+			v.Dismissed = slices.DeleteFunc(v.Dismissed, func(f Finding) bool {
+				return slices.ContainsFunc(r.HostHistory, func(prior PriorFinding) bool {
+					return prior.ID == f.ID && (prior.State == "open" || prior.State == "not-answered")
+				})
+			})
+		}
+		for _, prior := range r.HostHistory {
+			if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(v.Findings, func(f Finding) bool {
+				return findingSuppresses(prior.Finding, f)
+			}) {
+				continue
+			}
+			finding := prior.Finding
+			finding.Head = r.Candidate
+			v.Findings = append(v.Findings, finding)
+		}
+	}
+	if settled {
+		if len(v.Findings) > 0 {
+			v.Verdict, v.Status = "findings", "outstanding-findings"
 		}
 	}
 	return v

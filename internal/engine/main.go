@@ -85,6 +85,7 @@ type Run struct {
 	Reviewer          *ReviewerConfig     `json:"reviewer,omitempty"`
 	SelectedDiff      string              `json:"selected_diff,omitempty"`
 	Findings          []Finding           `json:"findings,omitempty"`
+	Resolutions       []Resolution        `json:"resolutions,omitempty"`
 	Review            *Execution          `json:"review,omitempty"`
 	PriorShards       *ShardReview        `json:"prior_shards,omitempty"`
 	RuleSnapshots     []RuleSnapshot      `json:"rule_snapshots,omitempty"`
@@ -102,6 +103,7 @@ type Run struct {
 	FollowupCoverage  []string            `json:"followup_coverage,omitempty"`
 	FollowupFindings  []Finding           `json:"followup_findings,omitempty"`
 	FollowupUncovered []UncoveredPath     `json:"followup_uncovered,omitempty"`
+	FollowupAnswers   *Verdict            `json:"followup_answers,omitempty"`
 	RepairUsed        int                 `json:"repair_used"`
 	Repair            *Repair             `json:"repair,omitempty"`
 	Pipeline          *Pipeline           `json:"pipeline,omitempty"`
@@ -606,7 +608,7 @@ func view(s *Store, r *Run) Response {
 				pipeline := *r.Pipeline
 				pipeline.Status, pipeline.Outcome = "unverifiable", ""
 				pipeline.Reviews = nil
-				pipeline.ReviewPending, pipeline.ReviewCoverage, pipeline.ReviewFindings = nil, nil, nil
+				pipeline.ReviewPending, pipeline.ReviewCoverage, pipeline.ReviewFindings, pipeline.ReviewAnswers = nil, nil, nil, nil
 				snapshot.Pipeline = &pipeline
 			}
 			v.Run = &snapshot
@@ -1321,7 +1323,7 @@ func handleRequest(s *Store, q Request) Response {
 	} else {
 		var findings []Finding
 		if !crossHostNew && (r.Review == nil || r.Review.Unverifiable == "") {
-			findings = append(findings, r.Findings...)
+			findings = carriedFindings(r)
 		}
 		next := &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: findings, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "new", Actor: "client", Reason: "replaces " + prior}}}
 		setRunStage(next, "intent")
@@ -1627,6 +1629,7 @@ func Daemon(h string) (retErr error) {
 			if len(p.Repairs) > 0 {
 				repair = p.Repairs[len(p.Repairs)-1]
 			}
+			findings := slices.Clone(r.Findings)
 			go func() {
 				defer cancel()
 				switch step.Kind {
@@ -1640,7 +1643,7 @@ func Daemon(h string) (retErr error) {
 					if step.Stage != "push" {
 						emit(event)
 					}
-					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate)
+					o.Stage, o.Head, o.URL = runDeliveryStage(ctx, &pc, step.Stage, candidate, findings)
 					o.PullReuse, o.PullNotice = pc.PullReuse, pc.PullNotice
 					o.Status, o.Log = o.Stage.Status, o.Stage.Reason
 					if step.Stage != "push" {
@@ -2169,7 +2172,20 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 		return
 	}
 	r.Findings = append([]Finding(nil), result.Findings...)
+	for _, prior := range r.HostHistory {
+		if (prior.State == "open" || prior.State == "not-answered") && !findingReported(prior.Finding, r.Findings) {
+			r.Findings = append(r.Findings, prior.Finding)
+		}
+	}
 	r.Status = status
+}
+
+// "fixed-by-later-commit" only says the lines changed; without an answer nobody confirmed the fix.
+func stateForMissingHostResolution(state string) string {
+	if state == "open" || state == "not-answered" || state == "fixed-by-later-commit" {
+		return "not-answered"
+	}
+	return state
 }
 
 func finishReview(r *Run, done reviewOutcome) {
@@ -2199,6 +2215,9 @@ func finishReview(r *Run, done reviewOutcome) {
 	if status == "inconclusive" || status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
+	if status == "cancelled" || status == "stale" {
+		r.FollowupAnswers = nil
+	}
 	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {
 		settings := r.Configs[len(r.Configs)-1].Settings
 		if r.ReviewUsed+r.RepairUsed < settings.Limit {
@@ -2211,6 +2230,11 @@ func finishReview(r *Run, done reviewOutcome) {
 			}
 		}
 		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial", Coverage: append([]string(nil), r.FollowupCoverage...), Findings: append([]Finding(nil), r.FollowupFindings...), Uncovered: append([]UncoveredPath(nil), r.FollowupUncovered...)}
+		if r.FollowupAnswers != nil {
+			done.Result.Resolutions, done.Result.Dismissed, done.Result.DismissalReasons, done.Result.Conflicts = r.FollowupAnswers.Resolutions, r.FollowupAnswers.Dismissed, r.FollowupAnswers.DismissalReasons, r.FollowupAnswers.Conflicts
+			done.Result.Answers = r.FollowupAnswers.Answers
+			r.FollowupAnswers = nil
+		}
 		for _, path := range r.FollowupPaths {
 			done.Result.Uncovered = append(done.Result.Uncovered, UncoveredPath{Path: path, Reason: "review_budget"})
 		}
@@ -2225,6 +2249,9 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		settings := r.Configs[len(r.Configs)-1].Settings
 		settled := status == "clean-review" || status == "outstanding-findings" || status == "partial-review"
+		if settled {
+			carryRoundAnswers(r.FollowupAnswers, done.Result, r.FollowupPaths, r.Review.PriorFindings)
+		}
 		if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit && settled {
 			r.FollowupCoverage = append(r.FollowupCoverage, done.Result.Coverage...)
 			r.FollowupFindings = append(r.FollowupFindings, done.Result.Findings...)
@@ -2233,7 +2260,7 @@ func finishReview(r *Run, done reviewOutcome) {
 					r.FollowupUncovered = append(r.FollowupUncovered, path)
 				}
 			}
-			r.FollowupPaths = remaining
+			r.FollowupPaths, r.FollowupAnswers = remaining, answersOf(done.Result)
 			if next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, remaining); err == nil {
 				r.Review = next
 				r.ReviewUsed++
@@ -2259,7 +2286,8 @@ func finishReview(r *Run, done reviewOutcome) {
 			done.Result.Coverage = append(r.FollowupCoverage, done.Result.Coverage...)
 			done.Result.Findings = append(r.FollowupFindings, done.Result.Findings...)
 			done.Result.Uncovered = append(r.FollowupUncovered, done.Result.Uncovered...)
-			r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered = nil, nil, nil, nil
+			r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered, r.FollowupAnswers = nil, nil, nil, nil, nil
+			rejectReportedResolutions(done.Result, r.Review.PriorFindings)
 			if len(done.Result.Uncovered) == 0 {
 				done.Result.Verdict, status = "clean", "clean-review"
 				if len(done.Result.Findings) > 0 {
@@ -2273,14 +2301,53 @@ func finishReview(r *Run, done reviewOutcome) {
 	r.Status, r.Review.Status, r.Review.Log = status, status, done.Log
 	r.Review.Result = done.Result
 	if done.Result != nil {
+		dropOverruledDismissals(done.Result)
+		dropContradictedDismissals(done.Result, r.Review.PriorFindings)
+		known := slices.Clone(r.Findings)
+		for _, historical := range r.HostHistory {
+			known = append(known, historical.Finding)
+		}
+		inheritFirstHeads(done.Result.Findings, r.Review.PriorFindings, known)
+		if status == "clean-review" || status == "outstanding-findings" {
+			dismissAccepted(r.Review, done.Result)
+		}
 		if r.Host != nil && (status == "clean-review" || status == "outstanding-findings") {
 			r.HostFindings = append([]Finding{}, done.Result.Findings...)
+			checks := answeredChecks(done.Result)
+			responses := map[string]string{}
+			for _, response := range r.Review.Responses {
+				responses[response.Finding] = response.Response
+			}
+			for _, prior := range r.Review.PriorFindings {
+				if i := slices.IndexFunc(r.HostHistory, func(item PriorFinding) bool { return item.ID == prior.ID }); i >= 0 {
+					check, answered := checks[prior.ID]
+					if reported := findingReported(prior.Finding, done.Result.Findings); reported {
+						r.HostHistory[i].State = "open"
+					} else if !answered {
+						r.HostHistory[i].State = stateForMissingHostResolution(r.HostHistory[i].State)
+					} else if check.Check == "confirmed" && (check.Kind == "not-a-problem" || responses[prior.ID] == "disputed") {
+						r.HostHistory[i].State = "not-a-problem"
+					} else if check.Check == "confirmed" && responses[prior.ID] == "deferred" {
+						r.HostHistory[i].State = "deferred"
+					} else if check.Check == "confirmed" {
+						r.HostHistory[i].State = "fixed"
+					} else {
+						r.HostHistory[i].State = "open"
+					}
+				}
+			}
 			for _, finding := range done.Result.Findings {
 				if i := slices.IndexFunc(r.HostHistory, func(prior PriorFinding) bool { return prior.ID == finding.ID }); i >= 0 {
 					r.HostHistory[i].State = "open"
 					r.HostHistory[i].Finding = finding
 				} else {
 					r.HostHistory = append(r.HostHistory, PriorFinding{Finding: finding, State: "open"})
+				}
+			}
+			for i, prior := range r.HostHistory {
+				_, dismissed := findingByID(done.Result.Dismissed, prior.ID)
+				if dismissed && done.Result.DismissalReasons[prior.ID] == acceptedDismissal {
+					r.HostHistory[i].State = "dismissed"
 				}
 			}
 			for _, conflict := range done.Result.Conflicts {
@@ -2302,9 +2369,22 @@ func finishReview(r *Run, done reviewOutcome) {
 				r.Findings = append(r.Findings, f)
 			}
 		}
-		dismissFindings(r, done.Result.Dismissed)
-		if status == "clean-review" && len(r.Findings) > 0 {
-			r.Status = "outstanding-findings"
+		// A partial host review records nothing, so it removes nothing either.
+		if r.Host == nil || status != "partial-review" {
+			dismissFindings(r, done.Result.Dismissed)
+		}
+		if r.Pipeline == nil && r.Host == nil {
+			recordStandaloneReview(r, r.Review)
+		}
+		if status == "clean-review" {
+			actionable, informational := Outstanding(r)
+			// A host run keeps unanswered inherited findings only in HostHistory.
+			carried := r.Host != nil && slices.ContainsFunc(r.HostHistory, func(prior PriorFinding) bool {
+				return prior.State == "open" || prior.State == "not-answered"
+			})
+			if len(actionable)+len(informational) > 0 || carried {
+				r.Status = "outstanding-findings"
+			}
 		}
 	}
 	r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -2316,21 +2396,32 @@ func repairHeld(x *Repair) bool {
 }
 
 func reviewArgsMatch(x *Execution) bool {
-	expected, err := agentArgs(x.Config, "reviewer", verdictSchema(x.Full, len(x.Responses) > 0), reviewerPrompt)
-	if err != nil {
-		return false
+	buildArgs := func(schema string) ([]string, error) {
+		if x.Config.Native {
+			return agentArgs(x.Config, "reviewer", schema, reviewerPrompt)
+		}
+		return legacyAgentArgs(x.Config, "reviewer", schema, reviewerPrompt), nil
 	}
-	if !x.Config.Native {
-		expected = legacyAgentArgs(x.Config, "reviewer", verdictSchema(x.Full, len(x.Responses) > 0), reviewerPrompt)
+	schemas := []string{verdictSchema(x.Full, len(x.PriorFindings) > 0 || len(x.Responses) > 0), verdictSchema(x.Full, len(x.Responses) > 0)}
+	if len(x.Responses) > 0 {
+		schemas = append(schemas, earlierVerdictSchema(x.Full))
 	}
-	if Digest(x.Args) == Digest(expected) {
-		return true
+	for _, schema := range schemas {
+		expected, err := buildArgs(schema)
+		if err != nil {
+			return false
+		}
+		if Digest(x.Args) == Digest(expected) {
+			return true
+		}
+		if x.ReviewBudget == "" {
+			for i := range expected {
+				expected[i] = strings.ReplaceAll(expected[i], reviewerPrompt, preBudgetReviewerPrompt)
+			}
+			if Digest(x.Args) == Digest(expected) {
+				return true
+			}
+		}
 	}
-	if x.ReviewBudget != "" {
-		return false
-	}
-	for i := range expected {
-		expected[i] = strings.ReplaceAll(expected[i], reviewerPrompt, preBudgetReviewerPrompt)
-	}
-	return Digest(x.Args) == Digest(expected)
+	return false
 }

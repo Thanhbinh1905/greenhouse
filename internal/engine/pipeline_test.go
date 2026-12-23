@@ -61,14 +61,15 @@ func TestConventionalPullTitle(t *testing.T) {
 }
 
 const fullReviewer = `#!/usr/bin/python3
-import json,sys,os
+import json,sys,os,re
 if '--list-models' in sys.argv:
     print('provider model context')
     print('fixture model 128K')
     print('openai gpt-5.6-luna 128K')
     sys.exit(0)
 root=os.path.dirname(__file__)
-b=json.JSONDecoder().raw_decode(sys.stdin.read())[0]
+raw=sys.stdin.read()
+b=json.JSONDecoder().raw_decode(raw)[0]
 if b['Intent'].startswith('Independently verify'):
     provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
     v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'x','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Sample is wrong','action':'Fix the sample','rule':'','head':b['Head']}]}
@@ -92,9 +93,26 @@ if mode=='mixed':
     v['findings']=[{'id':'x','priority':p,'origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':e,'action':'Fix the sample','rule':'','head':b['Head']} for p,e in [('P1','Sample is wrong'),('P2','Sample is vague'),('P3','Sample could be shorter')]]
     v['findings'][1].update(origin='policy',rule='unslop/plain-prose')
     v['findings'][2].update(file='README.md')
-if b.get('Responses'):
+if b.get('Responses') or b.get('PriorFindings'):
     check=open(root+'/review-check').read().strip() if os.path.exists(root+'/review-check') else 'confirmed'
-    v['resolutions']=[{'finding':r['finding'],'check':check,'reason':'checked against the candidate'} for r in b['Responses']]
+    v['resolutions']=[]
+    prior={p['id']:p for p in b.get('PriorFindings',[])}
+    for response in b.get('Responses',[]):
+        prior.setdefault(response['finding'],{})
+    for finding, item in prior.items():
+        item_check='rejected' if item.get('priority') in ('P2','P3') else check
+        if item_check == 'none':
+            continue
+        resolution={'finding':finding,'check':item_check,'reason':'checked against the candidate'}
+        if item_check == 'confirmed':
+            response=next((r for r in b.get('Responses',[]) if r['finding']==finding),None)
+            resolution.update(kind='fixed' if response is None or response['response']=='fixed' else ('deferred' if response['response']=='deferred' else 'not-a-problem'),file=item.get('file','sample.txt'),start=item.get('start',1),end=item.get('end',1))
+            if resolution['kind']=='fixed':
+                # A fix is shown on changed lines: the last line the diff adds to the finding's file.
+                hunks=re.findall(r'^@@ -\S+ \+(\d+)(?:,(\d+))?',raw.split('+++ b/'+resolution['file']+'\n')[-1].split('\ndiff --git ')[0],re.M) if '+++ b/'+resolution['file']+'\n' in raw else []
+                if hunks:
+                    resolution['start']=resolution['end']=int(hunks[-1][0])+int(hunks[-1][1] or 1)-1
+        v['resolutions'].append(resolution)
 provider,model=sys.argv[sys.argv.index('--model')+1].split('/',1)
 print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':provider,'model':model,'stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))
 print(json.dumps({'type':'agent_settled','aborted':False}))
@@ -1165,6 +1183,35 @@ func TestUnknownCommandOutcomeHoldsRecoveryCustody(t *testing.T) {
 	}
 }
 
+func TestPullRequestBodySeparatesOpenAndResolvedFindings(t *testing.T) {
+	p := &Pipeline{
+		Intent: "Fix the reported defects",
+		Reviews: []Execution{{
+			PriorFindings: []PriorFinding{
+				{Finding: Finding{ID: "fixed", Priority: "P1", Explanation: "Was broken"}},
+				{Finding: Finding{ID: "unanswered", Priority: "P1", Explanation: "Needs review"}},
+			},
+			Result: &Verdict{Findings: []Finding{{ID: "open", Priority: "P1", Explanation: "Still broken"}}},
+		}},
+		Resolutions: []Resolution{
+			{Finding: "fixed", Candidate: "abc123", Kind: "fixed", File: "sample.txt", Start: 2, End: 2},
+			{Finding: "unanswered", Candidate: "abc123", Kind: "not-answered", Reason: "not answered by the reviewer"},
+		},
+	}
+	body := pullRequestBody(p, "head", []Finding{{ID: "fixed", Priority: "P1", Explanation: "Was broken"}, {ID: "unanswered", Priority: "P1", Explanation: "Needs review"}, {ID: "open", Priority: "P1", Explanation: "Still broken"}})
+	if !strings.Contains(body, "## Open findings\n- P1 open: Still broken") || !strings.Contains(body, "- P1 unanswered: Needs review (not-answered at abc123: not answered by the reviewer)") || !strings.Contains(body, "## Resolved findings\n- fixed: fixed at abc123 (sample.txt:2-2)") || strings.Contains(body, "- P1 fixed: Was broken") {
+		t.Fatalf("PR body does not distinguish open from resolved findings:\n%s", body)
+	}
+}
+
+func TestPullRequestBodySaysNoOpenFindingsWhenAllAreResolved(t *testing.T) {
+	p := &Pipeline{Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: Finding{ID: "fixed", Priority: "P1"}}}}}, Resolutions: []Resolution{{Finding: "fixed", Kind: "fixed", Candidate: "abc123"}}}
+	body := pullRequestBody(p, "head", []Finding{{ID: "fixed", Priority: "P1"}})
+	if !strings.Contains(body, "## Open findings\n- No open findings.") || strings.Contains(body, "No findings reported.") {
+		t.Fatalf("PR body misstates resolved findings:\n%s", body)
+	}
+}
+
 func TestRetainedFindingsBlockCleanFullReview(t *testing.T) {
 	t.Parallel()
 	bin, repo, home, v := pipelineFixture(t, repairPlan)
@@ -1181,14 +1228,19 @@ func TestRetainedFindingsBlockCleanFullReview(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "review-mode"), []byte("clean"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "review-check"), []byte("none"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	changed := mutate(t, bin, repo, home, parked, "apply", "change-rules", map[string]any{"mode": "ask", "preset": "full", "limit": 7, "rules": []string{"unslop", "no-comments"}})
 	mutate(t, bin, repo, home, changed, "pipeline", "continue", nil)
 	done := waitPipeline(t, bin, repo, home)
 	if got := countLines(t, filepath.Join(root, "review-invocations")); got["review"] != 2 {
 		t.Fatalf("review not rerun: %v", got)
 	}
-	if runOf(t, done)["status"] == "ci-ready" || stageOf(t, done, "review")["status"] != "needs-decision" || len(runOf(t, done)["findings"].([]any)) != 1 {
-		t.Fatalf("omitted retained finding was treated as resolved: %v", runOf(t, done)["pipeline"])
+	run := runOf(t, done)
+	resolutions := run["pipeline"].(map[string]any)["resolutions"].([]any)
+	if run["status"] == "ci-ready" || stageOf(t, done, "review")["status"] != "needs-decision" || len(run["findings"].([]any)) != 1 || len(resolutions) != 1 || resolutions[0].(map[string]any)["kind"] != "not-answered" {
+		t.Fatalf("omitted retained finding was treated as resolved or not identified as unanswered: %v", run["pipeline"])
 	}
 	if got := countLines(t, filepath.Join(root, "commands.log")); got["test"] != 0 {
 		t.Fatalf("gates ran past unresolved findings: %v", got)

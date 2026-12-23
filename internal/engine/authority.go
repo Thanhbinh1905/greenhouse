@@ -68,7 +68,11 @@ type Resolution struct {
 	Review    string `json:"review"`
 	Candidate string `json:"candidate"`
 	Reopened  string `json:"reopened,omitempty"`
-	Kind      string `json:"kind,omitempty"`
+	Kind      string `json:"kind"`
+	Reason    string `json:"reason,omitempty"`
+	File      string `json:"file,omitempty"`
+	Start     int    `json:"start,omitempty"`
+	End       int    `json:"end,omitempty"`
 }
 type Budget struct {
 	Review      int `json:"review"`
@@ -121,10 +125,8 @@ func budgetOf(r *Run) *Budget {
 
 func Outstanding(r *Run) (actionable, informational []Finding) {
 	resolved := map[string]bool{}
-	if r.Pipeline != nil {
-		for _, x := range r.Pipeline.Resolutions {
-			resolved[x.Finding] = resolved[x.Finding] || x.Reopened == ""
-		}
+	for _, x := range resolutionLedger(r) {
+		resolved[x.Finding] = x.Reopened == "" && (x.Kind == "" || x.Kind == "fixed" || x.Kind == "dispute-upheld" || x.Kind == "not-a-problem" || x.Kind == "deferred" || x.Kind == "clean-review")
 	}
 	for _, f := range r.Findings {
 		switch {
@@ -198,6 +200,81 @@ func classifyGateFindings(r *Run, findings []Finding) (blocking, repairable []Fi
 	return blocking, repairable, nil
 }
 
+func reviewedResolution(finding Finding, x *Execution, check ResolutionCheck, answered, reported bool, repair string) Resolution {
+	resolution := Resolution{Finding: finding.ID, Review: x.ID, Candidate: x.Rules.Candidate}
+	if !answered {
+		resolution.Kind, resolution.Reason = "not-answered", "not answered by the reviewer"
+		return resolution
+	}
+	if check.Check != "confirmed" || reported {
+		resolution.Kind, resolution.Reason = "rejected", check.Reason
+		if check.Check == "confirmed" {
+			resolution.Reason = "reviewer also reported the finding"
+		}
+		resolution.File, resolution.Start, resolution.End = check.File, check.Start, check.End
+		return resolution
+	}
+	resolution.Kind, resolution.Reason = "rejected", check.Reason
+	switch check.Kind {
+	case "fixed":
+		resolution.Kind = "fixed"
+	case "not-a-problem":
+		resolution.Kind = "dispute-upheld"
+	}
+	for _, response := range x.Responses {
+		if response.Finding == finding.ID {
+			resolution.Kind = resolutionKinds[response.Response]
+			break
+		}
+	}
+	resolution.Repair = repair
+	resolution.File, resolution.Start, resolution.End = check.File, check.Start, check.End
+	return resolution
+}
+
+func recordStandaloneReview(r *Run, x *Execution) {
+	if x.Result == nil {
+		return
+	}
+	for i := range r.Resolutions {
+		if r.Resolutions[i].Reopened == "" && reopens(r.Findings, x.Result.Findings, r.Resolutions[i].Finding) {
+			r.Resolutions[i].Reopened = x.ID
+		}
+	}
+	checks := answeredChecks(x.Result)
+	responder, _ := pendingResponses(r)
+	for _, prior := range x.PriorFindings {
+		if dismissal, dismissed := dismissalOf(x, prior.ID); dismissed {
+			r.Resolutions = append(r.Resolutions, dismissal)
+			continue
+		}
+		check, answered := checks[prior.ID]
+		repair := answeredBy(responder, x, prior.ID)
+		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.Finding, x.Result.Findings), repair))
+	}
+}
+
+// dismissalOf records a finding the review removed with a stated reason.
+func dismissalOf(x *Execution, id string) (Resolution, bool) {
+	reason, ok := x.Result.DismissalReasons[id]
+	if _, listed := findingByID(x.Result.Dismissed, id); !listed || !ok {
+		return Resolution{}, false
+	}
+	return Resolution{Finding: id, Review: x.ID, Candidate: x.Rules.Candidate, Kind: "dismissed", Reason: reason}, true
+}
+
+func answeredBy(responder *Repair, x *Execution, finding string) string {
+	if responder != nil && slices.ContainsFunc(x.Responses, func(response ResolutionResponse) bool { return response.Finding == finding }) {
+		return responder.ID
+	}
+	return ""
+}
+
+func carriedFindings(r *Run) []Finding {
+	actionable, informational := Outstanding(r)
+	return append(actionable, informational...)
+}
+
 func FindingIDs(findings []Finding) []string {
 	var ids []string
 	for _, f := range findings {
@@ -208,7 +285,14 @@ func FindingIDs(findings []Finding) []string {
 
 func recordReview(r *Run, x *Execution) {
 	p := r.Pipeline
+	inheritFirstHeads(x.Result.Findings, x.PriorFindings, r.Findings)
+	dropOverruledDismissals(x.Result)
+	dropContradictedDismissals(x.Result, x.PriorFindings)
+	dismissAccepted(x, x.Result)
+	carried, informational := Outstanding(r)
+	carried = append(carried, informational...)
 	index := map[string]int{}
+	priorFindings := slices.Clone(r.Findings)
 	for i, f := range r.Findings {
 		index[f.ID] = i
 	}
@@ -222,105 +306,39 @@ func recordReview(r *Run, x *Execution) {
 		}
 	}
 	dismissFindings(r, x.Result.Dismissed)
+	for i := range r.Resolutions {
+		if r.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, r.Resolutions[i].Finding) {
+			r.Resolutions[i].Reopened = x.ID
+		}
+	}
 	for i := range p.Resolutions {
-		if res := &p.Resolutions[i]; res.Reopened == "" && reported[res.Finding] {
-			res.Reopened = x.ID
+		if p.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, p.Resolutions[i].Finding) {
+			p.Resolutions[i].Reopened = x.ID
 		}
 	}
-	checks := map[string]string{}
-	for _, c := range x.Result.Resolutions {
-		checks[c.Finding] = c.Check
-	}
-	responses := map[string]string{}
-	for _, resp := range x.Responses {
-		responses[resp.Finding] = resp.Response
-	}
+	checks := answeredChecks(x.Result)
 	responder, _ := pendingResponses(r)
-	actionable, informational := Outstanding(r)
-	for _, f := range append(actionable, informational...) {
-		if reported[f.ID] {
+	for _, finding := range carried {
+		if dismissal, dismissed := dismissalOf(x, finding.ID); dismissed {
+			p.Resolutions = append(p.Resolutions, dismissal)
 			continue
 		}
-		if responder != nil && len(x.Responses) > 0 {
-			if kind := resolutionKinds[responses[f.ID]]; kind != "" && checks[f.ID] == "confirmed" {
-				p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Repair: responder.ID, Review: x.ID, Candidate: r.Candidate, Kind: kind})
-			}
-			continue
+		check, answered := checks[finding.ID]
+		repair := answeredBy(responder, x, finding.ID)
+		if repair == "" {
+			repair = repairForFinding(p, finding)
 		}
-		if repair := repairedBy(p, f); repair != "" {
-			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Repair: repair, Review: x.ID, Candidate: r.Candidate, Kind: "fixed"})
-		} else if cleanReviewSupersedes(r, x, f) {
-			p.Resolutions = append(p.Resolutions, Resolution{Finding: f.ID, Review: x.ID, Candidate: r.Candidate, Kind: "clean-review"})
-		}
+		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, findingReported(finding, x.Result.Findings), repair))
 	}
 }
 
-func cleanReviewSupersedes(r *Run, x *Execution, finding Finding) bool {
-	if x.Result == nil {
-		return false
-	}
-	clean := x.Status == "clean-review" && x.Result.Verdict == "clean" && len(x.Result.Uncovered) == 0
-	cleanExceptSkips := x.Status == "partial-review" && len(x.Result.Uncovered) > 0 && onlySkips(x.Result.Uncovered) && len(x.Result.Findings) == 0 && slices.Contains(x.Result.Coverage, finding.File)
-	if !clean && !cleanExceptSkips {
-		return false
-	}
-	if x.Rules.Candidate != r.Candidate || x.Result.Head != r.Candidate {
-		return false
-	}
-	worktree := r.Submitted.Worktree
-	if _, err := repository.Read(worktree, "merge-base", "--is-ancestor", finding.Head, r.Candidate); err == nil {
-		paths, err := changedPaths(&Run{Submitted: r.Submitted, Target: finding.Head, Candidate: r.Candidate})
-		if err != nil {
-			return false
-		}
-		return containsPath(paths, finding.File)
-	}
-	findingSource, err := findingSourceHead(worktree, finding.Head)
-	if err != nil {
-		return false
-	}
-	candidateSource, err := findingSourceHead(worktree, r.Candidate)
-	if err != nil {
-		return false
-	}
-	if _, err := repository.Read(worktree, "merge-base", "--is-ancestor", findingSource, candidateSource); err != nil {
-		return false
-	}
-	changed, err := repository.Read(worktree, "log", "--first-parent", "--no-merges", "--format=%H", findingSource+".."+candidateSource, "--", finding.File)
-	return err == nil && strings.TrimSpace(string(changed)) != ""
-}
-
-func containsPath(paths []string, target string) bool {
-	for _, path := range paths {
-		if path == target {
-			return true
-		}
-	}
-	return false
-}
-
-func findingSourceHead(worktree, head string) (string, error) {
-	parents, err := repository.Read(worktree, "rev-list", "--parents", "-n", "1", head)
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(string(parents))
-	if len(fields) == 0 {
-		return "", errors.New("commit has no object id")
-	}
-	if len(fields) > 2 {
-		return fields[1], nil
-	}
-	return fields[0], nil
-}
-
-func repairedBy(p *Pipeline, finding Finding) string {
+func repairForFinding(p *Pipeline, finding Finding) string {
 	for _, repair := range p.Repairs {
 		if repair.Stage != "review" || repair.Head == "" || len(repair.Responses) > 0 {
 			continue
 		}
-		for _, f := range repair.Selected {
-			if f.ID == finding.ID && f.Head == finding.Head {
+		for _, selected := range repair.Selected {
+			if selected.ID == finding.ID && selected.Head == finding.Head {
 				return repair.ID
 			}
 		}
@@ -523,7 +541,7 @@ func applyChoice(s *Store, r *Run, d *Decision, source repository.Identity, a An
 	case "rethink":
 		resume = false
 		p.Status, r.Status = "rethought", "rethought"
-		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: append([]Finding(nil), r.Findings...), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: source, Candidate: source.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
+		next = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), Findings: slices.Clone(r.Findings), Resolutions: resolutionLedger(r), Predecessor: r.ID, ID: opaque(), Input: opaque(), Token: opaque(), Submitted: source, Candidate: source.Head, Status: "unconfigured", Configs: []Snapshot{nextSnapshot(r.Configs[len(r.Configs)-1], r.Configs[len(r.Configs)-1].Settings, "rethink of "+r.ID)}, Events: []Event{{Kind: "rethink", Actor: a.Actor, Reason: "successor of " + r.ID + ": " + a.Reason, Used: r.ReviewUsed + r.RepairUsed, Review: r.ReviewUsed, Repair: r.RepairUsed}}}
 		setRunStage(next, "intent")
 		r.Successor = next.ID
 		s.Runs[next.ID] = next

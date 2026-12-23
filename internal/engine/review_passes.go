@@ -11,6 +11,14 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
+func mergeReviewPassResults(passes []reviewOutcome, paths []string, prior []PriorFinding) reviewOutcome {
+	merged := mergeReviewPasses(passes, paths)
+	if merged.Result != nil {
+		rejectReportedResolutions(merged.Result, prior)
+	}
+	return merged
+}
+
 func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	merged := reviewOutcome{Status: "inconclusive", Log: "merged independent review passes"}
 	if len(passes) == 0 {
@@ -95,6 +103,8 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	return merged
 }
 
+const notAnswered = "not answered by the reviewer"
+
 func addMergedFinding(findings []Finding, finding Finding) []Finding {
 	kept := findings[:0:0]
 	for _, prior := range findings {
@@ -128,15 +138,8 @@ func mergeVerdictRecords(into, from *Verdict) {
 		doc := *from.Documentation
 		into.Documentation = &doc
 	}
-	for _, check := range from.Resolutions {
-		i := slices.IndexFunc(into.Resolutions, func(c ResolutionCheck) bool { return c.Finding == check.Finding })
-		switch {
-		case i < 0:
-			into.Resolutions = append(into.Resolutions, check)
-		case check.Check == "rejected" && into.Resolutions[i].Check != "rejected":
-			into.Resolutions[i] = check
-		}
-	}
+	into.Answers = append(answerList(into), answerList(from)...)
+	settleAnswers(into)
 }
 
 func priorityRank(priority string) int {

@@ -14,13 +14,24 @@ import (
 func confirmationFake(initial, confirm string) string {
 	return fmt.Sprintf(`
 def emit(v):
+ if not v.get('findings') and b.get('PriorFindings') and not v.get('resolutions'):
+  prior=b['PriorFindings'][0]
+  v['resolutions']=[{'finding':prior['id'],'check':'confirmed','kind':'not-a-problem','reason':'confirmation found no defect','file':prior['file'],'start':prior['start'],'end':prior['end']}]
  print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))
  print(json.dumps({'type':'agent_settled','aborted':False}))
  sys.exit(0)
 def finding(priority, explanation):
  return {'id':'model-id','priority':priority,'origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':explanation,'action':'Fix the line','rule':'','head':b['Head']}
 def verdict(findings):
- return {'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}
+ result={'head':b['Head'],'verdict':'findings' if findings else 'clean','coverage':b['Paths'],'findings':findings}
+ if b.get('PriorFindings'):
+  prior=b['PriorFindings'][0]
+  check='rejected' if findings else 'confirmed'
+  resolution={'finding':prior['id'],'check':check,'reason':'reviewed the carried finding'}
+  if check=='confirmed':
+   resolution.update(kind='not-a-problem',file=prior['file'],start=prior['start'],end=prior['end'])
+  result['resolutions']=[resolution]
+ return result
 if 'Independently verify' in b['Intent']:
  emit(%s)
 emit(%s)
@@ -153,7 +164,7 @@ func TestDismissedFindingLeavesTheRunLedger(t *testing.T) {
 	}
 	git(t, repo, "add", "sample.txt")
 	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
-	installFake(t, home, confirmationFake("verdict([finding('P1','Line one is wrong')])", "verdict([] if os.path.exists(root+'/drop') else [finding('P1','Line one is wrong')])"))
+	installFake(t, home, confirmationFake("verdict([] if os.path.exists(root+'/drop') else [finding('P1','Line one is wrong')])", "verdict([] if os.path.exists(root+'/drop') else [finding('P1','Line one is wrong')])"))
 	b, _ := json.Marshal(map[string]any{"version": 2, "op": "attach", "host": fakeHost})
 	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, string(b)), target, "")
 	hostCall(t, bin, repo, home, v, "review", "review-1", map[string]any{"grant": "round-1"})

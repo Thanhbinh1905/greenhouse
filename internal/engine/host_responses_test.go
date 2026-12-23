@@ -11,6 +11,19 @@ import (
 	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
+func TestMissingHostResolutionDoesNotReopenResolvedFinding(t *testing.T) {
+	for _, state := range []string{"fixed", "not-a-problem", "deferred", "conflicted"} {
+		if got := stateForMissingHostResolution(state); got != state {
+			t.Errorf("stateForMissingHostResolution(%q) = %q", state, got)
+		}
+	}
+	for _, state := range []string{"open", "not-answered"} {
+		if got := stateForMissingHostResolution(state); got != "not-answered" {
+			t.Errorf("stateForMissingHostResolution(%q) = %q, want not-answered", state, got)
+		}
+	}
+}
+
 func TestFailedHostReviewAdmissionDoesNotChangeFindingHistory(t *testing.T) {
 	finding := Finding{ID: "finding-1", Priority: "P1", Origin: "correctness", File: "sample.txt", Start: 1, End: 1, Explanation: "unsafe", Action: "fix it", Head: "candidate"}
 	previousResponses := &Repair{ID: "previous"}
@@ -67,6 +80,20 @@ func TestHostReviewRefusalDoesNotRecordResponse(t *testing.T) {
 	}
 }
 
+func TestHostResultKeepsDifferentOverlappingFindings(t *testing.T) {
+	p2 := Finding{ID: "p2", Priority: "P2", File: "sample.txt", Start: 1, End: 1}
+	p0 := Finding{ID: "p0", Priority: "P0", File: "sample.txt", Start: 1, End: 1}
+	run := &Run{Host: &Host{Name: "test"}, HostFindings: []Finding{p2, p0}, HostHistory: []PriorFinding{{Finding: p2, State: "open"}, {Finding: p0, State: "open"}}, Review: &Execution{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Findings: []Finding{p2, p0}}}}
+	result := hostResult(run, true)
+	if len(result.Findings) != 2 || result.Findings[0].ID != p2.ID || result.Findings[1].ID != p0.ID {
+		t.Fatalf("host result collapsed distinct findings: %+v", result.Findings)
+	}
+	latest := latestHostFindings(&Run{HostFindings: []Finding{p2}, HostHistory: []PriorFinding{{Finding: p0, State: "open"}}})
+	if len(latest) != 2 || latest[1].ID != p0.ID {
+		t.Fatalf("higher-priority carried finding was hidden: %+v", latest)
+	}
+}
+
 func TestHostResponsesAcrossThreeRounds(t *testing.T) {
 	t.Parallel()
 	bin, repo, home := fixture(t)
@@ -88,7 +115,7 @@ if responses:
  assert all(r['prior']['id']==r['finding'] for r in responses)
  assert responses[1]['reason']=='The behavior is intentional'
  vcheck='rejected' if roundno==2 else 'confirmed'
- v['resolutions']=[{'finding':r['finding'],'check':vcheck,'reason':'Independently checked '+r['response']} for r in responses]
+ v['resolutions']=[{'finding':r['finding'],'check':vcheck,'kind':'fixed' if r['response']=='fixed' else 'not-a-problem','reason':'Independently checked '+r['response'],'file':r['prior']['file'],'start':r['prior']['start'],'end':r['prior']['end']} for r in responses]
  if roundno==2:
   v['findings']=[dict(r['prior'],head=b['Head']) for r in responses]
  else:

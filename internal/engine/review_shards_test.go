@@ -12,6 +12,41 @@ import (
 	"time"
 )
 
+func TestFollowUpWithoutResolutionKeepsPriorFindingOpen(t *testing.T) {
+	finding := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "sample.go", Start: 3, End: 3}}
+	merged := mergeFollowupResult(&Verdict{Findings: []Finding{}, Coverage: []string{"sample.go"}}, &Verdict{Findings: []Finding{}, Coverage: []string{"sample.go"}}, []string{"sample.go"}, []PriorFinding{finding})
+	if len(merged.Resolutions) != 1 || merged.Resolutions[0].Finding != finding.ID || merged.Resolutions[0].Check != "rejected" || merged.Resolutions[0].Reason != "not answered by the reviewer" {
+		t.Fatalf("omitted resolution disappeared after follow-up: %+v", merged.Resolutions)
+	}
+}
+
+func TestFollowUpThatReadsTheFileReplacesAnEarlierRejection(t *testing.T) {
+	finding := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "late.go", Start: 3, End: 3}}
+	first := &Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "rejected", Reason: "file not reviewed"}}}
+	follow := &Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "bound checked"}}}
+	if got := mergeFollowupResult(first, follow, []string{"late.go"}, []PriorFinding{finding}).Resolutions; len(got) != 1 || got[0].Check != "confirmed" {
+		t.Fatalf("follow-up that read the file did not close the finding: %+v", got)
+	}
+	if got := mergeFollowupResult(first, follow, []string{"other.go"}, []PriorFinding{finding}).Resolutions; len(got) != 1 || got[0].Check != "rejected" {
+		t.Fatalf("two answers on a file the first pass read must stay open: %+v", got)
+	}
+}
+
+func TestDeferredCheckWithoutAResponseIsNotFixed(t *testing.T) {
+	got := reviewedResolution(Finding{ID: "prior"}, &Execution{}, ResolutionCheck{Finding: "prior", Check: "confirmed", Kind: "deferred", Reason: "later"}, true, false, "")
+	if got.Kind != "rejected" {
+		t.Fatalf("unanswered deferral closed the finding: %+v", got)
+	}
+}
+
+func TestFollowUpSilenceKeepsAnEarlierConfirmation(t *testing.T) {
+	finding := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "early.go", Start: 3, End: 3}}
+	first := &Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "bound checked"}}}
+	if got := mergeFollowupResult(first, &Verdict{}, []string{"late.go"}, []PriorFinding{finding}).Resolutions; len(got) != 1 || got[0].Check != "confirmed" {
+		t.Fatalf("a follow-up that gave no answer reopened the finding: %+v", got)
+	}
+}
+
 const shardFakeReviewer = `#!/usr/bin/python3
 import sys,json,os,time
 if '--list-models' in sys.argv:

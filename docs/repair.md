@@ -85,7 +85,7 @@ When every response is a dispute or deferral and nothing changed, the repair end
 
 ### How the next review checks responses
 
-In the full pipeline, the next independent review receives the responses, each with the prior finding and any cited decision. It must return `resolutions` with one `confirmed` or `rejected` check per response.
+In the full pipeline, the next independent review receives the responses, each with the prior finding and any cited decision. It answers each in `resolutions` under the [carried findings](pipeline.md#carried-findings) rule.
 
 The responses change the review stage's inputs, so a `responded-no-change` repair also triggers that review.
 
@@ -96,10 +96,10 @@ A finding counts as resolved only when the review confirms the response and does
 | Confirmed `fixed` | Resolved as `fixed`. |
 | Confirmed `disputed` | Resolved as `dispute-upheld`. A dispute never counts as a fix: it creates no commit and no `REPAIRED PASS`. |
 | Confirmed `deferred` | Resolved as `deferred`. A ready run reports `ACCEPTED RISK`. |
-| Rejected | The finding stays outstanding. |
+| Rejected, or no valid answer | The finding stays outstanding. |
 
 AXI carries the same data in the repair's `responses`, the review's `result.resolutions` and `run.pipeline.resolutions` (with `kind`).
 
-The terminal lists each finding as `Outstanding`, `Resolved (fixed)`, `Resolved (dispute upheld)` or `Resolved (deferred)`. Below it come `Response <kind>: <reason>` and `Review check <check>: <reason>`.
+The terminal lists each finding as `Outstanding`, `Resolved (fixed)`, `Resolved (not a real problem)`, `Resolved (deferred)`, `Resolved (resolved by a clean review)` or `Resolved (dismissed)`. Below it come `Response <kind>: <reason>` and `Review check <check>: <reason>`.
 
 A one-pass repair shows its responses as `Not independently checked`, because one-pass never rereviews.

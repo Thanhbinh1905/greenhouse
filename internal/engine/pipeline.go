@@ -105,6 +105,7 @@ type Pipeline struct {
 	ReviewCoverage  []string          `json:"review_coverage,omitempty"`
 	ReviewFindings  []Finding         `json:"review_findings,omitempty"`
 	ReviewUncovered []UncoveredPath   `json:"review_uncovered,omitempty"`
+	ReviewAnswers   *Verdict          `json:"review_answers,omitempty"`
 	PreExisting     []string          `json:"pre_existing_findings,omitempty"`
 	LeaseEpoch      int               `json:"lease_epoch,omitempty"`
 	Grants          []Grant           `json:"grants,omitempty"`
@@ -381,12 +382,18 @@ func writePartialReview(body *strings.Builder, p *Pipeline, head string) {
 	}
 }
 
-func pullRequestBody(p *Pipeline, head string) string {
+func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "## Summary\n\n%s\n\n## Review evidence\n", p.Intent)
 	writePartialReview(&body, p, head)
 	findings := map[string]Finding{}
+	for _, finding := range allFindings {
+		findings[finding.ID] = finding
+	}
 	for _, review := range p.Reviews {
+		for _, prior := range review.PriorFindings {
+			findings[prior.ID] = prior.Finding
+		}
 		if review.Result != nil && review.Unverifiable == "" {
 			for _, finding := range review.Result.Findings {
 				findings[finding.ID] = finding
@@ -396,31 +403,60 @@ func pullRequestBody(p *Pipeline, head string) string {
 	if p.PullNotice != "" {
 		fmt.Fprintf(&body, "\n## Earlier pull request\n\nAn earlier pull request was left untouched: %s.\n", p.PullNotice)
 	}
-	if len(findings) == 0 {
-		body.WriteString("- No findings reported.\n")
-	} else {
-		ids := make([]string, 0, len(findings))
-		for id := range findings {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			finding := findings[id]
-			fmt.Fprintf(&body, "- %s %s: %s\n", finding.Priority, finding.ID, finding.Explanation)
-		}
-	}
+	resolutions := map[string]Resolution{}
 	for _, resolution := range p.Resolutions {
-		fmt.Fprintf(&body, "- Finding %s: %s\n", resolution.Finding, resolution.Kind)
+		if resolution.Reopened == "" {
+			resolutions[resolution.Finding] = resolution
+		} else {
+			delete(resolutions, resolution.Finding)
+		}
 	}
-	for _, repair := range p.Repairs {
-		if len(repair.Selected) == 0 {
-			continue
+	resolvedKinds := ResolvedKinds(&Run{Pipeline: p})
+	open, resolved := make([]string, 0, len(findings)), make([]string, 0, len(findings))
+	for id := range findings {
+		if _, ok := resolvedKinds[id]; ok {
+			resolved = append(resolved, id)
+		} else {
+			open = append(open, id)
 		}
-		ids := make([]string, 0, len(repair.Selected))
-		for _, finding := range repair.Selected {
-			ids = append(ids, finding.ID)
+	}
+	sort.Strings(open)
+	sort.Strings(resolved)
+	body.WriteString("\n## Open findings\n")
+	if len(open) == 0 {
+		body.WriteString("- No open findings.\n")
+	}
+	for _, id := range open {
+		finding := findings[id]
+		fmt.Fprintf(&body, "- %s %s: %s", finding.Priority, finding.ID, finding.Explanation)
+		if resolution, ok := resolutions[id]; ok {
+			body.WriteString(" (" + resolution.Kind)
+			if resolution.Candidate != "" {
+				fmt.Fprintf(&body, " at %s", resolution.Candidate)
+			}
+			if resolution.Reason != "" {
+				fmt.Fprintf(&body, ": %s", resolution.Reason)
+			}
+			body.WriteByte(')')
 		}
-		fmt.Fprintf(&body, "- Resolved by repair: %s\n", strings.Join(ids, ", "))
+		body.WriteByte('\n')
+	}
+	if len(resolved) > 0 {
+		body.WriteString("\n## Resolved findings\n")
+	}
+	for _, id := range resolved {
+		resolution := resolutions[id]
+		description := resolvedKinds[id]
+		if description == "dismissed" {
+			description += ": " + resolution.Reason
+		}
+		if resolution.Candidate != "" {
+			description += " at " + resolution.Candidate
+		}
+		if resolution.File != "" {
+			description += fmt.Sprintf(" (%s:%d-%d)", resolution.File, resolution.Start, resolution.End)
+		}
+		fmt.Fprintf(&body, "- %s: %s\n", id, description)
 	}
 	body.WriteString("\n## Checks\n")
 	for _, stage := range p.Stages {
@@ -1037,7 +1073,7 @@ func admitGateRepair(r *Run, st *StageResult, actor string, selected []Finding) 
 	if e != nil {
 		return e
 	}
-	x := Repair{ID: id, Stage: st.Name, Actor: actor, Selected: selected, Authorities: authorities, Config: cfg, ConfigDigest: Digest(cfg), ExecutableDigest: fixerDigest, Paths: allowed, Args: args, Rules: identity, Worktree: p.Worktree, Ref: p.Ref, LeaseEpoch: p.LeaseEpoch, Base: r.Candidate, Status: "admitted", Writer: "not-started", Handback: "pipeline-custody", Grants: stageGrants(p, st.Name), Run: r.ID}
+	x := Repair{ID: id, StartedAt: time.Now(), Stage: st.Name, Actor: actor, Selected: selected, Authorities: authorities, Config: cfg, ConfigDigest: Digest(cfg), ExecutableDigest: fixerDigest, Paths: allowed, Args: args, Rules: identity, Worktree: p.Worktree, Ref: p.Ref, LeaseEpoch: p.LeaseEpoch, Base: r.Candidate, Status: "admitted", Writer: "not-started", Handback: "pipeline-custody", Grants: stageGrants(p, st.Name), Run: r.ID}
 	x.Input, _ = json.Marshal(struct {
 		Intent, Head, Stage, Reason, Diff string
 		Paths                             []string
@@ -1212,6 +1248,7 @@ func completeStep(r *Run, o stepOutcome) error {
 		}
 		isFollowup := len(p.ReviewPending) > 0
 		if o.Result != nil {
+			carryRoundAnswers(p.ReviewAnswers, o.Result, p.ReviewPending, x.PriorFindings)
 			remaining := make([]string, 0, len(o.Result.Uncovered))
 			for _, path := range o.Result.Uncovered {
 				if path.Reason == "not covered by reviewer within budget" {
@@ -1220,7 +1257,7 @@ func completeStep(r *Run, o stepOutcome) error {
 			}
 			settings := r.Configs[len(r.Configs)-1].Settings
 			if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit {
-				p.ReviewPending = remaining
+				p.ReviewPending, p.ReviewAnswers = remaining, answersOf(o.Result)
 				p.ReviewCoverage = append(p.ReviewCoverage, o.Result.Coverage...)
 				p.ReviewFindings = append(p.ReviewFindings, o.Result.Findings...)
 				for _, path := range o.Result.Uncovered {
@@ -1247,7 +1284,8 @@ func completeStep(r *Run, o stepOutcome) error {
 			o.Result.Coverage = append(p.ReviewCoverage, o.Result.Coverage...)
 			o.Result.Findings = append(p.ReviewFindings, o.Result.Findings...)
 			o.Result.Uncovered = append(p.ReviewUncovered, o.Result.Uncovered...)
-			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered = nil, nil, nil, nil
+			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered, p.ReviewAnswers = nil, nil, nil, nil, nil
+			rejectReportedResolutions(o.Result, x.PriorFindings)
 			if len(o.Result.Uncovered) == 0 {
 				if len(o.Result.Findings) > 0 {
 					o.Result.Verdict = "findings"
@@ -1301,7 +1339,7 @@ func completeStep(r *Run, o stepOutcome) error {
 				st.Reason += fmt.Sprintf("; %d nonblocking findings remain visible", len(informational))
 			}
 			if len(blocking) > 0 {
-				st.Status, st.Reason = "needs-decision", fmt.Sprintf("outstanding blocking findings: %d; omission from a review resolves a finding only after a committed repair addressed it", len(blocking))
+				st.Status, st.Reason = "needs-decision", fmt.Sprintf("outstanding blocking findings: %d; each needs a confirmed resolution with code evidence", len(blocking))
 			}
 		default:
 			if o.Status == "partial-review" && o.Result != nil && len(o.Result.Findings) > 0 {
@@ -1415,7 +1453,7 @@ func pullRequestStillOurs(found []forge.OpenPullRequest, reuse *PullReuse, base,
 	return push != nil && found[0].Head == candidate && push.PushBranch == reuse.Branch && push.PushExpected == expected && push.Candidate == candidate
 }
 
-func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string) (StageResult, string, string) {
+func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string, allFindings []Finding) (StageResult, string, string) {
 	out := StageResult{Name: stage, Status: "failed", Head: candidate}
 	if p.Plan.Remote == "" {
 		out.Status, out.Reason = "unconfigured", "trusted GitHub delivery settings are required"
@@ -1476,7 +1514,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 		if p.PullReuse != nil && len(fields) < 2 {
 			p.PullNotice = fmt.Sprintf("PR %d (%s) branch is missing", p.PullReuse.Number, p.PullReuse.URL)
 			p.PullReuse = nil
-			return runDeliveryStage(ctx, p, stage, candidate)
+			return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 		}
 		if len(fields) >= 2 {
 			if fields[1] != pushRef {
@@ -1495,7 +1533,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 				if fields[0] != expected {
 					p.PullNotice = fmt.Sprintf("PR %d (%s) moved after Greenhouse's last push", p.PullReuse.Number, p.PullReuse.URL)
 					p.PullReuse = nil
-					return runDeliveryStage(ctx, p, stage, candidate)
+					return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 				}
 				args := gitArgv(p.Plan, "push", p.Plan.Remote, "--force-with-lease="+pushRef+":"+expected, candidate+":"+pushRef)
 				res, err := runGateCommand(ctx, p.Worktree, args, p.CommandDigests)
@@ -1515,7 +1553,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 					if len(fields) < 2 || fields[1] != pushRef || fields[0] != expected {
 						p.PullNotice = fmt.Sprintf("PR %d (%s) branch moved during push", p.PullReuse.Number, p.PullReuse.URL)
 						p.PullReuse = nil
-						return runDeliveryStage(ctx, p, stage, candidate)
+						return runDeliveryStage(ctx, p, stage, candidate, allFindings)
 					}
 					out.Status, out.Reason = res.Status, "push failed: remote remains at the expected head: "+res.Log
 					return out, candidate, ""
@@ -1585,7 +1623,7 @@ func runDeliveryStage(ctx context.Context, p *Pipeline, stage, candidate string)
 		if title == "" {
 			title = conventionalPullTitle(p.Intent)
 		}
-		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(p, candidate))
+		pr, err := client.EnsurePullRequest(ctx, p.Plan.GitHubOwner, p.Plan.GitHubRepo, branch, p.Plan.PullBase, candidate, title, pullRequestBody(p, candidate, allFindings))
 		if err != nil {
 			out.Status, out.Reason = "failed", "pull request reconciliation failed: "+err.Error()
 			if forge.IsAuthError(err) {

@@ -2,7 +2,7 @@
 
 Start the full pipeline with an optional `title` request field or `axi pipeline --title`. Supply a conventional-commit title, such as `feat(auth): reject expired tokens`. If you omit the title, Greenhouse derives and persists one from the run intent. The legacy `pull_title` field in trusted `pipeline.json` and `.greenhouse-pipeline.json` remains accepted for compatibility but is ignored; it does not set the PR title.
 
-A host such as Posse can use Greenhouse as its independent reviewer without running a second delivery pipeline. In host mode Greenhouse runs reviews and reports exact-head verdicts. The host keeps every other responsibility.
+A host such as Posse can use Greenhouse as its independent reviewer without running a second delivery pipeline. In host mode Greenhouse runs reviews and reports exact-head verdicts. The host keeps every other responsibility. Ordinary and host reviews use the same carried-finding resolution contract.
 
 Host mode needs protocol version 2. See [compatibility](compatibility.md).
 
@@ -26,7 +26,7 @@ P0 and P1 findings with valid actions are blocking and must be resolved or expli
 
 `run.pipeline.pre_existing_findings` lists IDs of P0 and P1 findings whose file is outside the candidate's changed paths. Those findings remain in `run.findings` as context but do not block the pipeline. Changed paths include added, modified, deleted, and the old and new paths of a rename.
 
-A completed clean review resolves an inherited finding only when the reviewed candidate contains the finding's head and changes the finding's file. A partial review with no findings does the same when its only gaps are [skipped files](#skipped-files) and it covered the finding's file. Other partial reviews and candidates that do not meet both conditions leave the finding open.
+Later reviews close a finding only through an explicit check with code evidence. See [carried findings](pipeline.md#carried-findings). Stored `clean-review` resolutions stay closed; new reviews do not create them.
 
 ## Blocking finding confirmation
 
@@ -68,7 +68,7 @@ With a valid plan of two or more shards:
 
 `run.review.input_digests` maps reviewer execution IDs to SHA-256 digests of their initial stdin. It includes planner, shard, boundary and confirmation executions; a finalization turn retains the initial digest for its execution ID. These digests let evaluators verify each saved input against the execution that received it.
 
-On rereview, Greenhouse compares the new head with the prior reviewed head. Shards whose paths did not change keep their prior results; changed shards and the boundary pass rerun. New paths are assigned by the planner, with a separate shard as fallback. Reused findings are carried forward with the new reviewed head.
+On rereview, Greenhouse compares the new head with the prior reviewed head. Shards whose paths did not change keep their prior results unless they hold a carried finding that needs an answer. Those shards, changed shards, and the boundary pass rerun. New paths are assigned by the planner, with a separate shard as fallback. Reused findings are carried forward with the new reviewed head.
 
 The planner's usage counts in `run.review.usage`. `host_result.shards` lists each shard and the boundary pass with `name`, `summary`, `paths`, `boundary`, `status` and `verdict`. The field is omitted for an unsplit review. A host keeps reading the overall `status`, `verdict` and `findings`.
 
@@ -166,7 +166,7 @@ Run inspection includes `run.started_at` and `run.stage_started_at` for new runs
 
 `usage_breakdown` is omitted when empty. Otherwise, it lists each stage that ran, with `backend`, `model`, its own `usage`, and optional `name`. A sharded review uses the shard name; a pass uses its index. A sharded pass combines both, such as `Alpha/1`; a boundary pass uses `boundary/1`. Stage names are `review`, `finalization`, `follow_up`, `confirmation`, `planner`, `shard`, `boundary` and `pass`. Both `host_result` and `run.review` include these fields for terminal reviews, including failed and inconclusive reviews.
 
-`verdict` is `clean`, `findings`, `inconclusive` or `partial`, and is empty until the review settles. Status and verdict agree: inconclusive has no verdict, clean uses `clean-review`, findings uses `outstanding-findings`, and partial uses `partial-review`. `partial` comes with `status: "partial-review"`; see [generated and uncovered paths](#generated-and-uncovered-paths). `current` is false once the worktree branch or head moved, or the review went stale; a host must not record a verdict whose `current` is false as evidence for any head. Every finding carries the head it was reviewed on. Translate findings by `id`.
+`verdict` is `clean`, `findings`, `inconclusive` or `partial`, and is empty until the review settles. `resolutions` records explicit carried-finding checks and their candidate code evidence. Status and verdict agree: inconclusive has no verdict, clean uses `clean-review`, findings uses `outstanding-findings`, and partial uses `partial-review`. `partial` comes with `status: "partial-review"`; see [generated and uncovered paths](#generated-and-uncovered-paths). `current` is false once the worktree branch or head moved, or the review went stale; a host must not record a verdict whose `current` is false as evidence for any head. Every finding carries the head it was reviewed on. Translate findings by `id`.
 
 For new reviews, the ID is the lowercase SHA-256 hex digest of the JSON array `[origin, file, rule, normalized_code]`. Greenhouse reads lines `start` through `end` (inclusive) from `file` at the reviewed `head`. For each line, it joins `strings.Fields(line)` with one ASCII space, which trims and collapses Unicode whitespace. It drops blank lines and joins the remaining lines with a newline (`\n`). JSON encoding uses Go's `encoding/json.Marshal`. Line numbers, head, explanation, priority, and action are excluded. Shifting lines or rewording explanations preserves the ID; changing normalized code changes it. Findings with the same ID keep the first finding in reviewer order, including its priority and explanation. Stored reviews retain their IDs; executions admitted before this rule retain the legacy identity calculation.
 
@@ -319,7 +319,7 @@ Each response has:
 - `response`: `fixed` or `disputed`.
 - `reason`: required for `disputed`; optional for `fixed`. A non-empty reason must contain non-whitespace text, valid UTF-8, at most 8,192 bytes, and no control characters except tabs and newlines.
 
-A host may respond to a subset of the findings. A successor created with `new` by the same host carries the latest settled findings forward. During `prepare`, Greenhouse compares each carried finding's file and line range with changed hunks in the current diff from `merge-base(target, candidate)` to the candidate. A finding remains outstanding only when that range is still in a changed hunk; otherwise it is dropped. A new review can raise it again. `inspect.run.host_carried_findings` and `host_result.carried_findings` report each carried finding as kept or dropped with a reason. A completed review replaces the carried set, including when its findings array is empty. A failed, cancelled, stale, or inconclusive review does not replace it.
+A host may respond to a subset of the findings. A successor created with `new` by the same host carries the latest settled findings forward. During `prepare`, Greenhouse compares each carried finding's file and line range with changed hunks in the current diff from `merge-base(target, candidate)` to the candidate. The finding is marked kept when that range is still in a changed hunk and dropped otherwise. The mark closes nothing: an open or unanswered finding stays in `PriorFindings` and outstanding until a later review settles it. `inspect.run.host_carried_findings` and `host_result.carried_findings` report each carried finding as kept or dropped with a reason. A completed review replaces the carried set, including when its findings array is empty. A failed, cancelled, stale, or inconclusive review does not replace it.
 
 Greenhouse refuses unknown finding IDs, duplicate IDs, other response values, invalid reasons, and any non-empty `authority` value. Deferral remains a standalone decision operation. Responses require protocol 2 and the owning host's `review` request. Standalone clients, other hosts, and other operations cannot submit responses. Validation failure consumes no grant and leaves the run token unchanged.
 
@@ -347,7 +347,7 @@ Complete request:
     {
       "finding": "<first finding id from the latest settled review>",
       "response": "fixed",
-      "reason": "The author corrected the bounds check"
+      "reason": "The candidate fixes the bounds check"
     },
     {
       "finding": "<second finding id from the latest settled review>",
@@ -358,20 +358,20 @@ Complete request:
 }
 ```
 
-The reviewer receives each response with its prior finding through the same `Responses` input and resolution contract used after standalone repairs. Every host rereview also receives earlier findings on overlapping code through `PriorFindings`, even without host responses. Each item reports whether it is open, fixed by a later commit, fixed, or disputed. A blocking finding that conflicts with an earlier finding appears under `conflicts` in the review and `host_result`. The finding does not remain outstanding. After the host accepts a review head with `accept-head`, rereviews compare finding lines with each accepted head. They dismiss findings on byte-identical lines unless the reviewer marks `target_introduced`. `host_result.dismissal_reasons` explains these dismissals as out of scope and unchanged since the accepted head. Greenhouse does not edit the worktree or require an uncommitted edit for a host's `fixed` claim. The reviewer checks the committed candidate independently.
+The reviewer receives each response with its prior finding through the same `Responses` input and resolution contract used after standalone repairs. Every host rereview receives the open findings through `PriorFindings`, including findings outside changed paths. Each item reports its prior state, such as open, fixed by a later commit, or disputed. Closed findings that overlap the diff are listed as `ClosedFindings` and take no answer. Those labels are context, not proof. The review checks them under the [carried findings](pipeline.md#carried-findings) rule. A blocking finding that conflicts with an earlier settled or changed finding appears under `conflicts` in the review and `host_result`. The finding does not remain outstanding. After the host accepts a review head with `accept-head`, rereviews compare finding lines with each accepted head. They dismiss findings on byte-identical lines unless the reviewer marks `target_introduced`. `host_result.dismissal_reasons` explains these dismissals as out of scope and unchanged since the accepted head. Greenhouse does not edit the worktree or require an uncommitted edit for a host's `fixed` claim. The reviewer checks the committed candidate independently.
 
-A settled `host_result` includes `resolutions` when the review checked responses:
+A settled `host_result` includes `resolutions` when the review checked responses or prior findings. A confirmed check may carry `kind`, `file`, `start` and `end`.
 
 ```json
 {
   "resolutions": [
-    {"finding": "<first finding id>", "check": "confirmed", "reason": "The candidate now checks the bound"},
+    {"finding": "<first finding id>", "check": "confirmed", "kind": "fixed", "reason": "The candidate now checks the bound", "file": "internal/input.go", "start": 42, "end": 43},
     {"finding": "<second finding id>", "check": "rejected", "reason": "The caller accepts empty input"}
   ]
 }
 ```
 
-Each response requires exactly one reviewer check. For `fixed`, `confirmed` means the candidate resolves the finding. For `disputed`, `confirmed` means the prior finding was not a defect. `rejected` rejects the author's claim. A defect that remains must also appear in `findings`. Missing, duplicate, or unknown checks make the review inconclusive. Hosts must still read `verdict` and `current`; responses do not change verdict semantics.
+For `disputed`, `confirmed` means the prior finding was not a defect. A defect that remains must also appear in `findings`. Hosts must still read `verdict` and `current`; responses do not change verdict semantics.
 
 ## Request examples
 

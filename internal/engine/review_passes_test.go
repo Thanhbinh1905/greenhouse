@@ -27,6 +27,18 @@ func TestMergeReviewPassesDeduplicatesOverlappingFindingsAndCoverage(t *testing.
 	}
 }
 
+func TestMergedReviewPassesRejectResolutionReportedByAnotherPass(t *testing.T) {
+	prior := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "sample.go", Start: 4, End: 4}}
+	passes := []reviewOutcome{
+		{Status: "clean-review", Result: &Verdict{Verdict: "clean", Coverage: []string{"sample.go"}, Findings: []Finding{}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "sample.go", Start: 4, End: 4}}}},
+		{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Coverage: []string{"sample.go"}, Findings: []Finding{{ID: "new-p0", Priority: "P0", File: "sample.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "sample.go", Start: 4, End: 4}}}},
+	}
+	merged := mergeReviewPassResults(passes, []string{"sample.go"}, []PriorFinding{prior})
+	if merged.Result.Resolutions[0].Check != "rejected" {
+		t.Fatalf("cross-pass finding did not reject the resolution: %+v", merged.Result.Resolutions)
+	}
+}
+
 func TestMergeReviewPassesPreservesSinglePassResult(t *testing.T) {
 	pass := reviewOutcome{Status: "clean-review", Result: &Verdict{Verdict: "clean", Head: "head", Coverage: []string{"a.go"}, Findings: []Finding{}}, Answer: agentAnswer{Usage: TokenUsage{Tokens: 7}}}
 	got := mergeReviewPasses([]reviewOutcome{pass}, []string{"a.go"})

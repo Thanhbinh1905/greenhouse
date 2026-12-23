@@ -75,6 +75,22 @@ A conflict aborts the merge, opens a gate and parks the run. The author has two 
 
 Actionable findings go to a repair or a decision, as the [mode](#modes-and-decisions) decides. A P3 finding, or one without an action, is informational: it stays visible and blocks nothing.
 
+#### Carried findings
+
+Every review receives each open finding from earlier reviews, including a finding outside the changed paths, and returns a `resolutions` item for it: the finding id or at least its first 8 characters, a `check` of `resolved` or `open`, and a `reason`. A resolved item also names a `kind` and its evidence. Stored records and `host_result` show `resolved` as `confirmed` and `open` as `rejected`.
+
+| `kind` | Meaning | Evidence |
+| --- | --- | --- |
+| `fixed` | The candidate resolves the finding | `file`, `start` and `end` on candidate lines changed since the head where the finding was first reported (`first_head`), or since the review base when that head cannot be read. A report that repeats an earlier finding keeps its first head. For removed lines, cite where they were removed; for a deleted file, the finding's file and range. |
+| `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
+| `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
+
+A finding stays open when the reviewer answers `open`, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. An ignored item that says `open` still counts as `open`. A conflict that names a finding it cannot cancel is ignored the same way, and the new finding stays. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. A report that severe on the lines cited as fix evidence also keeps it open. Intent text alone is not evidence.
+
+A review split by size or into feature shards gives each finding to one part or shard. Independent passes all receive it. A pass or round that gives no answer does not count, and one `open` answer outweighs any number of `resolved` answers. A finding closes only if no shard, pass or follow-up round of the review answered `open` or reported it again. A round that could not read the finding's file does not count. P2 and P3 findings are checked the same way and never block. Inspect and the PR text list open and resolved findings separately.
+
+An earlier finding that is already closed and overlaps the diff is listed as context. It takes no answer, and a new blocking finding may name it as a conflict.
+
 ### Command stages
 
 Each test, docs or lint result records the argv, the executable digest, the exit code and the last 16 KiB of output. A command that edits the candidate stops the stage for a decision (`needs-decision`); it is never repaired automatically.
@@ -241,9 +257,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-A finding is resolved only when the next independent review confirms the fixer's [resolution response](repair.md#resolution-responses) and does not report the finding again.
-
-A later review that reports the finding again reopens it. The finding takes the new report's head and data, and its resolution records the reopening review in `reopened`. `run.pipeline.resolutions` records the repair, review, candidate and kind of each resolution.
+The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records what each review decided about each carried finding, with its review, candidate, kind and evidence. An entry of kind `rejected` or `not-answered`, or one with `reopened` set, is still open. A finding dismissed with a reason has the kind `dismissed`.
 
 ### The review cap
 
@@ -256,7 +270,7 @@ A finding repair starts only when the cap leaves room for the repair and its rer
 | `accept-head` | Accepts the review risk for the exact candidate and review inputs. The review stage shows `[ACCEPTED RISK]`. All other configured stages, including delivery checks, still run and can fail. A new candidate or a rule change voids the acceptance. |
 | `final-fix` | Grants one repair and one independent final review outside the cap, recorded in `run.pipeline.final_fix`. Without a repairable finding, it runs the final review directly. It is offered once per run, survives restart, and is never an acceptance. |
 | `increase-cap` | Needs a `limit` above the current one and at most 1000. The `cap-increase` event records the old and new limits, the actor, the reason, and the review and repair usage at that moment. Usage never resets, and Apply refuses a limit below it. |
-| `rethink` | Marks the run `rethought` and creates a linked successor run (`predecessor` and `successor`) with the same settings and every finding. The old run keeps its reviews, repairs, decisions and candidate ref; `inspect` with its `run_id` shows them. The successor needs a new Prepare. |
+| `rethink` | Marks the run `rethought` and creates a linked successor run (`predecessor` and `successor`) with the same settings, every finding and its latest resolution. A later review that reports a closed finding reopens it. The old run keeps its reviews, repairs, decisions and candidate ref; `inspect` with its `run_id` shows them. The successor needs a new Prepare. |
 | `discard` | Marks the run `discarded` and keeps every record, the candidate branch and its worktree. It deletes nothing and releases the run's custody, so New run becomes possible. It works after the source head moved. |
 
 ### Authority decisions

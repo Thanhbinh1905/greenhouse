@@ -76,7 +76,7 @@ func TestCancellingCIWhileForgeCheckIsPendingSettlesAfterDeliveryReturns(t *test
 	defer cancel()
 	result := make(chan StageResult, 1)
 	go func() {
-		stage, _, _ := runDeliveryStage(ctx, p, "ci", candidate)
+		stage, _, _ := runDeliveryStage(ctx, p, "ci", candidate, nil)
 		result <- stage
 	}()
 	select {
@@ -164,20 +164,20 @@ func TestDeliveryPipelinePushesCreatesPRAndWaitsForExactChecks(t *testing.T) {
 		}
 	}()
 
-	push, head, _ := runDeliveryStage(context.Background(), &p, "push", id.Head)
+	push, head, _ := runDeliveryStage(context.Background(), &p, "push", id.Head, nil)
 	if push.Status != "passed" || head != id.Head || strings.Contains(strings.Join(commandNames(push.Commands), " "), "push") == false {
 		t.Fatalf("push did not pass: %+v", push)
 	}
-	push, _, _ = runDeliveryStage(context.Background(), &p, "push", id.Head)
+	push, _, _ = runDeliveryStage(context.Background(), &p, "push", id.Head, nil)
 	if push.Status != "passed" || !strings.Contains(push.Reason, "reconciled") {
 		t.Fatalf("repeat push was not reconciled: %+v", push)
 	}
-	pr, _, url := runDeliveryStage(context.Background(), &p, "pr", id.Head)
+	pr, _, url := runDeliveryStage(context.Background(), &p, "pr", id.Head, nil)
 	if pr.Status != "passed" || url != "https://example.invalid/acme/garden/pull/8" || prCreated != 1 {
 		t.Fatalf("PR stage failed: %+v creates=%d", pr, prCreated)
 	}
 	p.stage("pr").Number, p.stage("pr").Head = 8, id.Head
-	ci, _, _ := runDeliveryStage(context.Background(), &p, "ci", id.Head)
+	ci, _, _ := runDeliveryStage(context.Background(), &p, "ci", id.Head, nil)
 	if ci.Status != "passed" {
 		t.Fatalf("CI stage failed: %+v", ci)
 	}
@@ -293,7 +293,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 			ctx = context.WithValue(ctx, checkProgressKey{}, func(checks []forge.CheckState) {
 				observed = append(observed, checks)
 			})
-			ci, _, _ := runDeliveryStage(ctx, &p, "ci", id.Head)
+			ci, _, _ := runDeliveryStage(ctx, &p, "ci", id.Head, nil)
 			if ci.Status != tc.wantStatus || tc.wantReason != "" && ci.Reason != tc.wantReason {
 				t.Fatalf("CI stage = %q %q, want %q %q (calls=%d)", ci.Status, ci.Reason, tc.wantStatus, tc.wantReason, calls.Load())
 			}
@@ -312,7 +312,7 @@ func TestCIWaitsForCheckProgressAndBoundsIdleAndTotal(t *testing.T) {
 				}
 				rerunning.Store(true)
 				ctx = withCILimits(context.Background(), idle, total, time.Millisecond)
-				ci, _, _ = runDeliveryStage(ctx, &p, "ci", id.Head)
+				ci, _, _ = runDeliveryStage(ctx, &p, "ci", id.Head, nil)
 				if ci.Status != "passed" || calls.Load() < 2 {
 					t.Fatalf("rerun did not poll green check: stage=%+v calls=%d", ci, calls.Load())
 				}

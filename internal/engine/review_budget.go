@@ -403,7 +403,7 @@ func runBoundedReview(parent context.Context, x *Execution, dir, tree string) (r
 		return reviewOutcome{Status: "inconclusive", Log: "private review session unavailable: " + err.Error()}, runner.Confinement{}
 	}
 	if x.Config.Backend == BackendCodex {
-		if err = os.WriteFile(filepath.Join(dir, "schema.json"), []byte(verdictSchema(x.Full, len(x.Responses) > 0)), 0600); err != nil {
+		if err = os.WriteFile(filepath.Join(dir, "schema.json"), []byte(verdictSchema(x.Full, len(x.PriorFindings) > 0 || len(x.Responses) > 0)), 0600); err != nil {
 			return reviewOutcome{Status: "inconclusive", Log: "review schema unavailable"}, runner.Confinement{}
 		}
 	}
@@ -546,7 +546,7 @@ func reviewFinalizationInput(x *Execution, first reviewOutcome, nearLimit bool) 
 		return nil, fmt.Errorf("decode original review input: %w", err)
 	}
 	input := map[string]any{}
-	for _, key := range []string{"Head", "Paths", "Contract"} {
+	for _, key := range []string{"Head", "Paths", "PriorFindings", "ClosedFindings", "Responses", "Contract"} {
 		if value := metadata[key]; len(value) > 0 {
 			var decoded any
 			if err := json.Unmarshal(value, &decoded); err != nil {

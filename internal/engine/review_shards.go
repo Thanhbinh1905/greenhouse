@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,9 +57,10 @@ type shardContext struct {
 	OtherShards []string         `json:",omitempty"`
 	Boundary    bool             `json:",omitempty"`
 	Plan        []shardPlanEntry `json:",omitempty"`
+	FindingIDs  []string         `json:",omitempty"`
 }
 
-const shardContract = ` This review covers one feature shard of a larger change. Shard names the feature and summarizes its purpose, and OtherShards names the other features, which are reviewed separately. Review only this shard's Paths against Intent and the shard summary.`
+const shardContract = ` This review covers one feature shard of a larger change. Shard names the feature and summarizes its purpose, and OtherShards names the other features, which are reviewed separately. Review this shard's Paths against Intent and the shard summary. Also assess every PriorFindings item assigned to this shard, even when its file is outside Paths. Read that candidate file when needed to confirm or reject the finding.`
 const boundaryContract = ` This is the boundary pass over a change split into feature shards. Shard.Plan lists each shard with its paths, and each shard was reviewed separately. Report only defects in interactions between shards: calls, interfaces, data or contracts that cross a shard boundary. Do not report a defect that lies within one shard.`
 
 func (c *shardContext) contract() string {
@@ -480,7 +482,24 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 		}
 	}
 	record := &ShardReview{Planner: "planned", Head: x.Rules.Candidate, Shards: make([]ReviewShard, len(plan)), Boundary: &ShardResult{Status: "pending"}}
+	findingIDs := map[string][]string{}
+	if len(plan) > 0 {
+		for _, prior := range x.PriorFindings {
+			owner := plan[0].Name
+			for _, shard := range plan {
+				if slices.Contains(shard.Paths, prior.File) {
+					owner = shard.Name
+					break
+				}
+			}
+			findingIDs[owner] = append(findingIDs[owner], prior.ID)
+		}
+	}
 	for i, shard := range plan {
+		// A reused result answers nothing, so the shard holding a carried finding runs again.
+		if i < len(reused) && len(findingIDs[shard.Name]) > 0 {
+			reused[i] = nil
+		}
 		record.Shards[i] = ReviewShard{Name: shard.Name, Summary: shard.Summary, Paths: slices.Clone(shard.Paths), ShardResult: ShardResult{Status: "pending"}}
 	}
 	outcomes := make([]reviewOutcome, len(plan))
@@ -507,9 +526,9 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 				result.Coverage = slices.Clone(result.Coverage)
 				result.Uncovered = slices.Clone(result.Uncovered)
 				result.Findings = slices.Clone(result.Findings)
-				result.Dismissed = slices.Clone(result.Dismissed)
 				result.RejectedFindings = slices.Clone(result.RejectedFindings)
-				result.Conflicts = slices.Clone(result.Conflicts)
+				// What an earlier review settled or dismissed does not settle or dismiss anything in this one.
+				result.Resolutions, result.Answers, result.Dismissed, result.DismissalReasons, result.Conflicts = nil, nil, nil, nil, nil
 				result.Head = x.Rules.Candidate
 				for j := range result.Findings {
 					result.Findings[j].Head = x.Rules.Candidate
@@ -547,7 +566,7 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 			if !updated {
 				return
 			}
-		}(i, &shardContext{Name: shard.Name, Summary: shard.Summary, OtherShards: others}, shard.Paths)
+		}(i, &shardContext{Name: shard.Name, Summary: shard.Summary, OtherShards: others, FindingIDs: findingIDs[shard.Name]}, shard.Paths)
 	}
 	wg.Wait()
 	parts := outcomes
@@ -564,7 +583,7 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 		}
 		parts = append(slices.Clone(outcomes), boundary)
 	}
-	done := aggregateShardReview(parts)
+	done := settleShardReview(parts, x.PriorFindings)
 	done.Shards = record
 	return done
 }
@@ -626,7 +645,7 @@ func reviewShardPart(ctx context.Context, x *Execution, source *shardSource, pat
 			break
 		}
 		followed = true
-		done.Result = mergeFollowupResult(done.Result, follow.Result, remaining)
+		done.Result = mergeFollowupResult(done.Result, follow.Result, remaining, next.PriorFindings)
 		done.Log += "; follow-up: " + follow.Log
 	}
 	if settledReview(done) && (followed || len(budgetUncovered(done.Result)) > 0) {
@@ -681,14 +700,65 @@ func budgetUncovered(result *Verdict) []string {
 	return paths
 }
 
-func mergeFollowupResult(prior, follow *Verdict, followed []string) *Verdict {
+func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []PriorFinding) *Verdict {
 	merged := *prior
 	merged.Coverage = append(slices.Clone(prior.Coverage), follow.Coverage...)
 	merged.Findings = append(slices.Clone(prior.Findings), follow.Findings...)
 	merged.Uncovered = slices.DeleteFunc(slices.Clone(prior.Uncovered), func(u UncoveredPath) bool { return slices.Contains(followed, u.Path) })
 	merged.Uncovered = append(merged.Uncovered, follow.Uncovered...)
-	mergeVerdictRecords(&merged, follow)
+	merged.Answers = markUnread(answerList(prior), followed, carried)
+	merged.Resolutions = nil
+	later := *follow
+	later.Answers = markUnread(answerList(follow), budgetUncovered(follow), carried)
+	later.Resolutions = nil
+	mergeVerdictRecords(&merged, &later)
+	for _, finding := range carried {
+		if !slices.ContainsFunc(merged.Resolutions, func(check ResolutionCheck) bool { return check.Finding == finding.ID }) {
+			merged.Resolutions = append(merged.Resolutions, ResolutionCheck{Finding: finding.ID, Check: "rejected", Reason: notAnswered, Unanswered: true})
+		}
+	}
+	rejectReportedResolutions(&merged, carried)
 	return &merged
+}
+
+// markUnread marks the answers of a round about findings in files that round left unread.
+func markUnread(answers []ResolutionCheck, unread []string, carried []PriorFinding) []ResolutionCheck {
+	for i := range answers {
+		if !answers[i].Reported && slices.ContainsFunc(carried, func(f PriorFinding) bool { return f.ID == answers[i].Finding && slices.Contains(unread, f.File) }) {
+			answers[i].Unread = true
+		}
+	}
+	return answers
+}
+
+// carryRoundAnswers merges the answers of earlier follow-up rounds into the answers of this one.
+func carryRoundAnswers(earlier, round *Verdict, followed []string, carried []PriorFinding) {
+	if earlier == nil {
+		return
+	}
+	merged := mergeFollowupResult(answersOf(earlier), round, followed, carried)
+	round.Answers = merged.Answers
+	round.Resolutions = slices.DeleteFunc(merged.Resolutions, func(c ResolutionCheck) bool { return c.Unanswered })
+	listed := map[string]bool{}
+	round.Dismissed = slices.DeleteFunc(merged.Dismissed, func(f Finding) bool {
+		repeated := listed[f.ID]
+		listed[f.ID] = true
+		return repeated
+	})
+	round.DismissalReasons, round.Conflicts = merged.DismissalReasons, merged.Conflicts
+}
+
+func answersOf(v *Verdict) *Verdict {
+	return &Verdict{Answers: slices.Clone(v.Answers), Resolutions: slices.Clone(v.Resolutions), Dismissed: slices.Clone(v.Dismissed), DismissalReasons: maps.Clone(v.DismissalReasons), Conflicts: slices.Clone(v.Conflicts)}
+}
+
+// settleShardReview keeps a finding open when any shard reported it, even if another confirmed it.
+func settleShardReview(parts []reviewOutcome, prior []PriorFinding) reviewOutcome {
+	done := aggregateShardReview(parts)
+	if done.Result != nil {
+		rejectReportedResolutions(done.Result, prior)
+	}
+	return done
 }
 
 func aggregateShardReview(parts []reviewOutcome) reviewOutcome {

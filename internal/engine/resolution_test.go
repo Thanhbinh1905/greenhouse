@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Thanhbinh1905/greenhouse/internal/repository"
 )
 
 func resolutionPipeline(t *testing.T, mode string) (string, string, string, map[string]any) {
@@ -36,6 +39,73 @@ func capturedReviewInput(t *testing.T, root string) map[string]json.RawMessage {
 	return input
 }
 
+func TestResolutionEvidenceMustSupportThePriorFinding(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "finding.go"), []byte("broken behavior\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "finding.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "prior finding")
+	priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "fix.go"), []byte("return correctedValue\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "fix.go")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: priorHead}
+	prior := Finding{ID: "prior", File: "finding.go", Start: 1, End: 1, Head: priorHead}
+	if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "fix.go", Start: 1, End: 1}) {
+		t.Fatal("evidence from the changed fix file was rejected")
+	}
+	if resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "finding.go", Start: 1, End: 1}) {
+		t.Fatal("unchanged code was accepted as fix evidence")
+	}
+	if resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "missing.go", Start: 1, End: 1}) || resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "fix.go", Start: 2, End: 2}) {
+		t.Fatal("missing code evidence was accepted")
+	}
+}
+
+func TestStandaloneReviewRecordsAndReopensFindingResolution(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed behavior\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "candidate")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding := Finding{ID: "standalone-finding", Priority: "P1", File: "sample.txt", Action: "Fix the behavior", Head: submitted.Head}
+	r := &Run{Candidate: submitted.Head, Submitted: submitted, Findings: []Finding{finding}}
+	prior := PriorFinding{Finding: finding, State: "open"}
+	recordStandaloneReview(r, &Execution{ID: "missing", Rules: InputIdentity{Candidate: submitted.Head}, PriorFindings: []PriorFinding{prior}, Result: &Verdict{Verdict: "clean", Head: submitted.Head}})
+	if len(carriedFindings(r)) != 1 || r.Resolutions[0].Kind != "not-answered" {
+		t.Fatalf("missing standalone answer did not stay open: %+v", r.Resolutions)
+	}
+	recordStandaloneReview(r, &Execution{ID: "fixed", Rules: InputIdentity{Candidate: submitted.Head}, PriorFindings: []PriorFinding{prior}, Result: &Verdict{Verdict: "clean", Head: submitted.Head, Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "The candidate fixes the behavior", File: "sample.txt", Start: 1, End: 1}}}})
+	if len(carriedFindings(r)) != 0 || ResolvedKinds(r)[finding.ID] != "fixed" {
+		t.Fatalf("standalone fixed resolution was not visible: %+v", r.Resolutions)
+	}
+	recordStandaloneReview(r, &Execution{ID: "reopened", Rules: InputIdentity{Candidate: submitted.Head}, PriorFindings: []PriorFinding{prior}, Result: &Verdict{Verdict: "findings", Head: submitted.Head, Findings: []Finding{finding}}})
+	if len(carriedFindings(r)) != 1 || r.Resolutions[1].Reopened != "reopened" {
+		t.Fatalf("later report did not reopen the standalone finding: %+v", r.Resolutions)
+	}
+}
+
+func TestDismissedFindingReportedAgainIsOpen(t *testing.T) {
+	finding := Finding{ID: "dismissed-finding", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	r := &Run{Resolutions: []Resolution{{Finding: finding.ID, Kind: "dispute-upheld"}}}
+	recordStandaloneReview(r, &Execution{ID: "again", Result: &Verdict{Verdict: "findings", Findings: []Finding{finding}}})
+	if kind := ResolvedKinds(r)[finding.ID]; kind != "" {
+		t.Fatalf("reported finding still shows as %q", kind)
+	}
+}
+
 func TestPendingResponsesSurviveCandidateAdvanceUntilRereview(t *testing.T) {
 	t.Parallel()
 	repair := Repair{ID: "repair-1", Stage: "review", Head: "candidate-before-sync", Responses: []ResolutionResponse{{Finding: "finding-1", Response: "fixed"}}}
@@ -44,9 +114,49 @@ func TestPendingResponsesSurviveCandidateAdvanceUntilRereview(t *testing.T) {
 	if got == nil || got.ID != repair.ID || len(responses) != 1 {
 		t.Fatalf("responses were dropped after candidate advance: repair=%v responses=%v", got, responses)
 	}
-	run.Pipeline.Reviews = []Execution{{Responses: repair.Responses, Result: &Verdict{Resolutions: []ResolutionCheck{{Finding: "finding-1", Check: "confirmed", Reason: "verified"}}}}}
+	run.Pipeline.Reviews = []Execution{{Responses: repair.Responses, PriorFindings: []PriorFinding{{Finding: Finding{ID: "finding-1"}}}, Result: &Verdict{Resolutions: []ResolutionCheck{{Finding: "finding-1", Check: "confirmed", Reason: "verified"}}}}}
 	if got, _ := pendingResponses(run); got != nil {
 		t.Fatalf("already checked responses remained pending: %v", got)
+	}
+}
+
+func TestMissingRepairAnswerStaysOpenWithoutLooping(t *testing.T) {
+	finding := Finding{ID: "finding", Priority: "P1", Action: "fix"}
+	response := ResolutionResponse{Finding: finding.ID, Response: "fixed", Reason: "fixed it"}
+	repair := Repair{ID: "repair", Stage: "review", Responses: []ResolutionResponse{response}}
+	run := &Run{Findings: []Finding{finding}, Pipeline: &Pipeline{Repairs: []Repair{repair}, Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: finding}}, Responses: []ResolutionResponse{response}, Result: &Verdict{}}}}}
+	if pending, _ := pendingResponses(run); pending != nil {
+		t.Fatalf("reviewer input was retried after the review settled: %+v", pending)
+	}
+	review := &Execution{ID: "review", PriorFindings: []PriorFinding{{Finding: finding}}, Responses: []ResolutionResponse{response}, Result: &Verdict{}}
+	recordReview(run, review)
+	if pending, _ := pendingResponses(run); pending != nil {
+		t.Fatalf("missing answer caused a review loop: %+v", pending)
+	}
+	if actionable, _ := Outstanding(run); len(actionable) != 1 || actionable[0].ID != finding.ID || run.Pipeline.Resolutions[len(run.Pipeline.Resolutions)-1].Kind != "not-answered" {
+		t.Fatalf("missing answer passed or closed the finding: open=%+v resolutions=%+v", actionable, run.Pipeline.Resolutions)
+	}
+}
+
+func TestResponsesCheckedRequiresTheSameRepairAnswer(t *testing.T) {
+	repair := Repair{StartedAt: time.Unix(20, 0), Responses: []ResolutionResponse{{Finding: "finding", Response: "fixed", Reason: "fixed it"}}}
+	for _, reviewResponse := range []ResolutionResponse{
+		{Finding: "finding", Response: "disputed", Reason: "different answer"},
+		{Finding: "finding", Response: "fixed", Reason: "another repair answered this"},
+		{Finding: "other", Response: "fixed", Reason: "different finding"},
+	} {
+		p := &Pipeline{Repairs: []Repair{repair}, Reviews: []Execution{{PriorFindings: []PriorFinding{{Finding: Finding{ID: "finding"}}}, Responses: []ResolutionResponse{reviewResponse}, Result: &Verdict{}}}}
+		if responsesChecked(p, &p.Repairs[0]) {
+			t.Fatalf("unrelated review response consumed repair response: %+v", reviewResponse)
+		}
+	}
+	older := &Pipeline{Reviews: []Execution{{StartedAt: time.Unix(19, 0), Responses: repair.Responses, Result: &Verdict{}}}}
+	if responsesChecked(older, &repair) {
+		t.Fatal("review before the repair consumed its response")
+	}
+	p := &Pipeline{Reviews: []Execution{{StartedAt: time.Unix(19, 0), Responses: repair.Responses, Result: &Verdict{}}, {StartedAt: time.Unix(21, 0), Responses: repair.Responses, Result: &Verdict{}}}}
+	if !responsesChecked(p, &repair) {
+		t.Fatal("the exact repair response was not recognized")
 	}
 }
 
@@ -142,7 +252,7 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 					t.Fatalf("an upheld dispute must withdraw the finding: %v", p)
 				}
 				screen := terminalOutput(t, bin, repo, home, "q\n")
-				if !strings.Contains(screen, "Response disputed") || !strings.Contains(screen, "Resolved (dispute upheld)") {
+				if !strings.Contains(screen, "Response disputed") || !strings.Contains(screen, "Resolved (not a real problem)") {
 					t.Fatalf("terminal must show the dispute:\n%s", screen)
 				}
 				return
@@ -150,13 +260,7 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 			if run["candidate"] != strings.TrimSpace(git(t, repo, "rev-parse", "HEAD")) {
 				t.Fatalf("rejected dispute changed the candidate")
 			}
-			actionable := 0
-			for _, f := range run["findings"].([]any) {
-				if !strings.Contains(mustJSON(t, p["resolutions"]), f.(map[string]any)["id"].(string)) {
-					actionable++
-				}
-			}
-			if actionable == 0 || run["status"] == "locally-ready" {
+			if len(run["findings"].([]any)) == 0 || run["status"] == "locally-ready" {
 				t.Fatalf("a rejected dispute must leave the finding outstanding: %v", run)
 			}
 		})
@@ -267,6 +371,166 @@ func TestFixedResponseWithoutEditRefusesTheRepair(t *testing.T) {
 	repair := runOf(t, waitRepair(t, bin, repo, home))["repair"].(map[string]any)
 	if repair["status"] != "fixer-failed" || repair["head"] != "" || !strings.Contains(repair["log"].(string), "without editing sample.txt") {
 		t.Fatalf("a fixed response without an edit must refuse the repair: %v", repair)
+	}
+}
+
+func TestWeakerOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "finding")
+	priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "fix")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1, Head: priorHead}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base, PriorFindings: []PriorFinding{{Finding: prior}}}
+	for _, test := range []struct {
+		name, id, priority, want string
+	}{
+		{name: "weaker overlap", id: "new-p2", priority: "P2", want: "confirmed"},
+		{name: "stronger overlap", id: "new-p0", priority: "P0", want: "rejected"},
+		{name: "same finding", id: prior.ID, priority: "P3", want: "rejected"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			v := &Verdict{Findings: []Finding{{ID: test.id, Priority: test.priority, File: "sample.txt", Start: 1, End: 1}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed the behavior", File: "sample.txt", Start: 1, End: 1}}}
+			fields := map[string]json.RawMessage{"resolutions": json.RawMessage(`[{"finding":"prior","check":"confirmed","kind":"fixed","reason":"fixed the behavior","file":"sample.txt","start":1,"end":1}]`)}
+			if err := validateResolutions(fields, v, x); err != nil || len(v.Resolutions) != 1 || v.Resolutions[0].Check != test.want {
+				t.Fatalf("overlap resolution = %v %+v, want %s", err, v.Resolutions, test.want)
+			}
+		})
+	}
+}
+
+func TestFixedResolutionEvidenceIncludesRestoreDeletionAndDeletedFile(t *testing.T) {
+	for _, test := range []struct {
+		name, base, prior, candidate string
+		priorStart                   int
+		remove                       bool
+	}{
+		{name: "restore original", base: "original\n", prior: "broken\n", candidate: "original\n"},
+		{name: "delete line", base: "keep\nremove\nend\n", prior: "keep\nremove\nend\n", candidate: "keep\nend\n", priorStart: 2},
+		{name: "delete final line", base: "keep\nend\nremove\n", prior: "keep\nend\nremove\n", candidate: "keep\nend\n", priorStart: 3},
+		{name: "delete file", prior: "broken\n", remove: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, repo, _ := fixture(t)
+			initial := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			if test.base != "" {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.base), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "add", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+			}
+			base := initial
+			if test.base != "" {
+				base = strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			}
+			if test.prior != "" && test.prior != test.base {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.prior), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "add", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "finding")
+			}
+			priorHead := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			if test.remove {
+				git(t, repo, "rm", "sample.txt")
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "delete file")
+			} else if test.candidate != test.prior {
+				if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(test.candidate), 0600); err != nil {
+					t.Fatal(err)
+				}
+				git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-am", "fix")
+			}
+			submitted, err := repository.Resolve(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			priorStart := test.priorStart
+			if priorStart == 0 {
+				priorStart = 1
+			}
+			prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: priorStart, End: priorStart, Head: priorHead}
+			x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base}
+			if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "sample.txt", Start: priorStart, End: priorStart}) {
+				t.Fatal("a fix that restores or removes the prior code was rejected")
+			}
+		})
+	}
+}
+
+func TestDeletedFileEvidenceFallsBackToReviewBaseWhenFindingHeadIsUnavailable(t *testing.T) {
+	_, repo, _ := fixture(t)
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("broken behavior\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	git(t, repo, "rm", "sample.txt")
+	git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "delete file")
+	submitted, err := repository.Resolve(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1, Head: "unavailable-head"}
+	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base}
+	if !resolutionEvidenceExists(x, prior, ResolutionCheck{Finding: prior.ID, Kind: "fixed", File: "sample.txt", Start: 1, End: 1}) {
+		t.Fatal("deleted-file evidence did not fall back to the review base")
+	}
+}
+
+func TestInvalidResolutionItemsDoNotDiscardOtherAnswers(t *testing.T) {
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	x := &Execution{PriorFindings: []PriorFinding{{Finding: prior}}, Responses: []ResolutionResponse{{Finding: prior.ID, Response: "fixed"}}}
+	fields := map[string]json.RawMessage{"resolutions": json.RawMessage(`[{"finding":"prior","check":"rejected","reason":"still open"},{"finding":"unknown","check":"confirmed","kind":"fixed","reason":"x","file":"sample.txt","start":1,"end":1}]`)}
+	v := &Verdict{}
+	if err := validateResolutions(fields, v, x); err != nil || len(v.Resolutions) != 1 || v.Resolutions[0].Check != "rejected" || len(v.Diagnostics) != 1 {
+		t.Fatalf("bad item discarded a valid answer: err=%v resolutions=%+v diagnostics=%v", err, v.Resolutions, v.Diagnostics)
+	}
+	for _, raw := range []string{
+		`[{"finding":"prior","check":"confirmed","reason":"missing kind","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"confirmed","kind":"not-a-problem","reason":"mismatch","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"rejected","reason":"  "}]`,
+		`[{"finding":"prior","check":"rejected","reason":"first"},{"finding":"prior","check":"confirmed","kind":"fixed","reason":"second","file":"sample.txt","start":1,"end":1}]`,
+		`[{"finding":"prior","check":"rejected","reason":"first"},{"finding":"prior","check":"confirmed","reason":"missing kind","file":"sample.txt","start":1,"end":1}]`,
+	} {
+		v = &Verdict{}
+		if err := validateResolutions(map[string]json.RawMessage{"resolutions": json.RawMessage(raw)}, v, x); err != nil || len(v.Resolutions) != 0 || len(v.Diagnostics) == 0 {
+			t.Fatalf("invalid answer was not isolated: raw=%s err=%v resolutions=%+v diagnostics=%v", raw, err, v.Resolutions, v.Diagnostics)
+		}
+	}
+}
+
+func TestVerdictKeepsValidResolutionBesideMalformedItem(t *testing.T) {
+	prior := Finding{ID: "prior", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	x := &Execution{Rules: InputIdentity{Candidate: "candidate"}, Paths: []string{"sample.txt"}, PriorFindings: []PriorFinding{{Finding: prior}}, Config: ReviewerConfig{Model: "fixture/model"}}
+	answer := agentAnswer{Provider: "fixture", Model: "model", Text: `{"head":"candidate","verdict":"clean","coverage":["sample.txt"],"findings":[],"resolutions":[{"finding":"unknown","check":"rejected","reason":"still open","extra":true},{"finding":"prior","check":"rejected","reason":"still open"}]}`}
+	result, err := verdictFrom(answer, x)
+	if err != nil || result == nil || len(result.Resolutions) != 1 || result.Resolutions[0].Check != "rejected" || len(result.Diagnostics) != 1 {
+		t.Fatalf("malformed resolution invalidated the verdict: result=%+v err=%v", result, err)
+	}
+}
+
+func TestLegacyEmptyResolutionKindStillMeansFixed(t *testing.T) {
+	finding := Finding{ID: "old", Priority: "P1", Action: "Fix it"}
+	run := &Run{Findings: []Finding{finding}, Resolutions: []Resolution{{Finding: finding.ID}}}
+	if actionable, _ := Outstanding(run); len(actionable) != 0 || ResolvedKinds(run)[finding.ID] != "fixed" {
+		t.Fatalf("legacy resolution reopened: outstanding=%v kinds=%v", actionable, ResolvedKinds(run))
 	}
 }
 

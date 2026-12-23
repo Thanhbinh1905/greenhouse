@@ -705,15 +705,18 @@ printf '%s\n' 'diff --git a/sample.txt b/sample.txt' '--- a/sample.txt' '+++ b/s
 	v = hostSettle(t, bin, repo, home)
 	result := v["host_result"].(map[string]any)
 	findings, _ = result["findings"].([]any)
-	if result["status"] != "clean-review" || len(findings) != 0 {
-		t.Fatalf("a clean review must replace the carried findings: %v", result)
+	if result["status"] != "outstanding-findings" || len(findings) != 2 {
+		t.Fatalf("a clean review without resolution answers must keep carried findings open: %v", result)
+	}
+	if status := runOf(t, v)["status"]; status != "outstanding-findings" {
+		t.Fatalf("run status must agree with the host result: %v", status)
 	}
 	if carried, ok = result["carried_findings"].([]any); !ok || len(carried) != 2 {
 		t.Fatalf("host result must retain the prior disposition record: %v", result)
 	}
 	v = hostCall(t, bin, repo, home, v, "new", "after-clean-review", nil)
-	if findings, _ = runOf(t, v)["host_findings"].([]any); len(findings) != 0 {
-		t.Fatalf("the next successor must not resurrect replaced findings: %v", findings)
+	if findings, _ = runOf(t, v)["host_findings"].([]any); len(findings) != 2 {
+		t.Fatalf("the next successor must retain unresolved findings: %v", findings)
 	}
 }
 
