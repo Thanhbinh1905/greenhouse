@@ -1070,7 +1070,10 @@ func settingsTargets(v engine.Response) []settingsTarget {
 
 func (m *tuiModel) current() engine.Settings {
 	r := m.v.Run
-	return r.Configs[len(r.Configs)-1].Settings
+	s := r.Configs[len(r.Configs)-1].Settings
+	// A run stored without rules holds nil, which apply and save refuse.
+	s.Rules = append([]string{}, s.Rules...)
+	return s
 }
 
 func (m *tuiModel) openSettings(cursor int) tea.Cmd {

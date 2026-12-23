@@ -203,7 +203,7 @@ func runFixCase(o fixOptions, bin, shimBin string, checks [][]string, settings m
 		return fail(err)
 	}
 	applied := maps.Clone(settings)
-	applied["rules"] = k.Rules
+	applied["rules"] = append([]string{}, k.Rules...)
 	if v, err = a.mutate(v, "apply", map[string]any{"settings": applied, "reason": "fixer evaluation case " + k.ID}); err != nil {
 		return fail(err)
 	}

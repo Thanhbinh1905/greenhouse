@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -246,7 +247,7 @@ func parseOverride(b []byte, base Settings) (Settings, []string, error) {
 		}
 	}
 	settings := base
-	settings.Rules = append([]string(nil), base.Rules...)
+	settings.Rules = slices.Clone(base.Rules)
 	merged, _ := json.Marshal(fields)
 	if err := json.Unmarshal(merged, &settings); err != nil {
 		return base, nil, fmt.Errorf("%s: %v", overrideName, err)

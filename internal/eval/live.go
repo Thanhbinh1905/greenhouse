@@ -439,7 +439,7 @@ func runCase(o runOptions, bin, shimBin, work string, k Case, capture string) (r
 	if err != nil {
 		return fail(err)
 	}
-	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": k.Rules, "reviewer_backend": o.Backend, "reviewer_model": o.Model, "fixer_backend": "pi", "fixer_model": "openai/gpt-5.6-luna"}
+	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": append([]string{}, k.Rules...), "reviewer_backend": o.Backend, "reviewer_model": o.Model, "fixer_backend": "pi", "fixer_model": "openai/gpt-5.6-luna"}
 	if v, err = a.mutate(v, "apply", map[string]any{"settings": settings, "reason": "evaluation case " + k.ID}); err != nil {
 		return fail(err)
 	}
