@@ -545,6 +545,7 @@ func lineTerminal(h, path string) error {
 				draft.FixerBackend = input
 				draft.ReviewerModel = ""
 				draft.FixerModel = ""
+				draft.Rules = append([]string{}, draft.Rules...)
 				applied, err := call(h, engine.Request{Version: engine.MaxVersion, Op: "apply", Path: path, RunID: r.ID, Input: r.Input, Gate: v.Gate, Expected: r.Token, Action: engine.TerminalMutation(v, "apply").Action, Reason: "select installed agent", Settings: &draft})
 				if err != nil {
 					return err
