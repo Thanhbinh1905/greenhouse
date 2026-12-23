@@ -139,17 +139,19 @@ type Execution struct {
 	Snapshot      *repository.TreeSnapshot `json:"snapshot,omitempty"`
 	Responses     []ResolutionResponse     `json:"responses,omitempty"`
 	PriorFindings []PriorFinding           `json:"prior_findings,omitempty"`
-	AcceptedHeads []string                 `json:"accepted_heads,omitempty"`
-	Confinement   *runner.Confinement      `json:"confinement,omitempty"`
-	Thinking      string                   `json:"thinking,omitempty"`
-	Status        string                   `json:"status"`
-	Unverifiable  string                   `json:"unverifiable,omitempty"`
-	Log           string                   `json:"log"`
-	Result        *Verdict                 `json:"result,omitempty"`
-	Budget        string                   `json:"budget,omitempty"`
-	Run           string                   `json:"run,omitempty"`
-	Grant         string                   `json:"grant,omitempty"`
-	Failure       *HostFailure             `json:"failure,omitempty"`
+	// ClosedFindings take no answer; a new finding may still conflict with one.
+	ClosedFindings []PriorFinding      `json:"closed_findings,omitempty"`
+	AcceptedHeads  []string            `json:"accepted_heads,omitempty"`
+	Confinement    *runner.Confinement `json:"confinement,omitempty"`
+	Thinking       string              `json:"thinking,omitempty"`
+	Status         string              `json:"status"`
+	Unverifiable   string              `json:"unverifiable,omitempty"`
+	Log            string              `json:"log"`
+	Result         *Verdict            `json:"result,omitempty"`
+	Budget         string              `json:"budget,omitempty"`
+	Run            string              `json:"run,omitempty"`
+	Grant          string              `json:"grant,omitempty"`
+	Failure        *HostFailure        `json:"failure,omitempty"`
 
 	Reason           string           `json:"reason,omitempty"`
 	Diagnostic       string           `json:"diagnostic,omitempty"`
@@ -237,6 +239,7 @@ const priorFindingsContract = ` PriorFindings lists each carried finding and its
 
 // Pi receives no schema, so the contract has to name the fields.
 const resolutionShapeContract = ` Add the items as a top-level "resolutions" array in the JSON object: {"finding":"the finding id, or at least its first 8 characters","check":"resolved|open","kind":"fixed|not-a-problem|deferred","reason":"why","file":"cited path","start":1,"end":1}. The id field of an item is named finding. check is about the problem in the candidate, not about the finding text: if your reason says the candidate now handles the case, check is resolved. Use kind fixed whenever a change removed the problem, and not-a-problem only when the code the finding pointed at was never wrong. Add no other fields. An open item needs only finding, check and reason.`
+const closedFindingsContract = ` ClosedFindings lists earlier findings that are already settled. They take no resolutions item. Name one in conflicts only when a new blocking finding contradicts it.`
 const acceptedHeadContract = ` AcceptedHeads lists commits whose review risk the host accepted. Do not report a blocking finding on byte-identical code from an accepted head unless the target merge introduced it; mark such a finding with "target_introduced":true.`
 
 func pipelineAcceptedHeads(acceptances []Acceptance, candidate, inputs, config string) []string {
@@ -419,9 +422,10 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 	}
 	var responses []ResolutionResponse
 	var checked []reviewResponse
-	var priorFindings []PriorFinding
+	var priorFindings, closedFindings []PriorFinding
 	resolution := ""
 	if r.Host != nil {
+		priorRanges := changedRanges(diff)
 		for _, historical := range r.HostHistory {
 			state := historical.State
 			newlyFixed := state == "open" && historical.Head != r.Candidate && !findingBytesMatchAcceptedHead(r.Submitted.Worktree, r.Candidate, historical.Head, historical.File, historical.Start, historical.End)
@@ -429,6 +433,9 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 				state = "fixed-by-later-commit"
 			}
 			if state != "open" && state != "not-answered" && !newlyFixed {
+				if slices.ContainsFunc(priorRanges[historical.File], func(span [2]int) bool { return historical.Start <= span[1] && span[0] <= historical.End }) {
+					closedFindings = append(closedFindings, PriorFinding{Finding: historical.Finding, State: state})
+				}
 				continue
 			}
 			priorFindings = append(priorFindings, PriorFinding{Finding: historical.Finding, State: state})
@@ -486,6 +493,9 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 	if len(responses) > 0 {
 		resolution += resolutionContract
 	}
+	if len(closedFindings) > 0 {
+		resolution += closedFindingsContract
+	}
 	if resolution != "" {
 		resolution += resolutionShapeContract
 	}
@@ -540,12 +550,13 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 			Snapshot                   struct{ Commit, Tree, Digest string }
 			Responses                  []reviewResponse        `json:",omitempty"`
 			PriorFindings              []PriorFinding          `json:",omitempty"`
+			ClosedFindings             []PriorFinding          `json:",omitempty"`
 			AcceptedHeads              []string                `json:",omitempty"`
 			Shard                      *shardContext           `json:",omitempty"`
 			ChangeMap                  []compactChangeMapEntry `json:",omitempty"`
 			Criteria                   json.RawMessage
 			Contract                   string
-		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, acceptedHeads, shard, func() []compactChangeMapEntry {
+		}{r.Intent, r.Target, r.Candidate, reviewedDiff, budget, calls, changedHunks, covered, inputFiles, inputSubmodules, inputGenerated, uncovered, struct{ Commit, Tree, Digest string }{snap.Commit, snap.Tree, snap.Digest}, checked, priorFindings, closedFindings, acceptedHeads, shard, func() []compactChangeMapEntry {
 			if selected != nil {
 				return compactChangeMap(changeMap)
 			}
@@ -751,7 +762,7 @@ func reviewExecutionHunksForPrior(r *Run, snapshot *RuleSnapshot, full bool, sel
 		}
 		partRecords[i] = ReviewPart{Index: i + 1, Paths: slices.Clone(selection.Paths), ChangedHunks: hunks, Status: "pending"}
 	}
-	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, BudgetSource: budgetSource, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: diff, Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
+	x := &Execution{Parts: partRecords, ChangeMap: changeMap, Split: split, ReviewShards: passConfig.ReviewShards, ReviewBudget: budget, BudgetSource: budgetSource, ReviewPasses: passes, ToolCallBudget: calls, FindingIdentity: "code-v1", ReviewBase: base, ReviewBaseReason: baseReason, Source: r.Submitted, ID: opaque(), StartedAt: time.Now(), Full: full, Backend: executionBackends[settings.ReviewerBackend], Config: cfg, ConfigDigest: reviewerConfigDigest(cfg), Args: args, Input: input, InputDigest: runner.BytesDigest(input), Rules: identity, Diff: diff, Paths: names, AllPaths: allNames, Generated: generated, Uncovered: uncovered, Snapshot: snap, Responses: responses, PriorFindings: priorFindings, ClosedFindings: closedFindings, AcceptedHeads: acceptedHeads, Status: "running", Log: "admitted; redacted output is kept in the bounded transcript log", Run: r.ID}
 	if split {
 		x.PartExecutions = preparedParts
 	}
@@ -1630,7 +1641,7 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	}
 	ids := map[string]bool{}
 	priorFindings := map[string]PriorFinding{}
-	for _, prior := range x.PriorFindings {
+	for _, prior := range slices.Concat(x.PriorFindings, x.ClosedFindings) {
 		priorFindings[prior.ID] = prior
 	}
 	kept := make([]Finding, 0, len(v.Findings))

@@ -103,6 +103,7 @@ type Run struct {
 	FollowupCoverage  []string            `json:"followup_coverage,omitempty"`
 	FollowupFindings  []Finding           `json:"followup_findings,omitempty"`
 	FollowupUncovered []UncoveredPath     `json:"followup_uncovered,omitempty"`
+	FollowupAnswers   *Verdict            `json:"followup_answers,omitempty"`
 	RepairUsed        int                 `json:"repair_used"`
 	Repair            *Repair             `json:"repair,omitempty"`
 	Pipeline          *Pipeline           `json:"pipeline,omitempty"`
@@ -607,7 +608,7 @@ func view(s *Store, r *Run) Response {
 				pipeline := *r.Pipeline
 				pipeline.Status, pipeline.Outcome = "unverifiable", ""
 				pipeline.Reviews = nil
-				pipeline.ReviewPending, pipeline.ReviewCoverage, pipeline.ReviewFindings = nil, nil, nil
+				pipeline.ReviewPending, pipeline.ReviewCoverage, pipeline.ReviewFindings, pipeline.ReviewAnswers = nil, nil, nil, nil
 				snapshot.Pipeline = &pipeline
 			}
 			v.Run = &snapshot
@@ -2208,6 +2209,9 @@ func finishReview(r *Run, done reviewOutcome) {
 	if status == "inconclusive" || status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
+	if status == "cancelled" || status == "stale" {
+		r.FollowupAnswers = nil
+	}
 	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {
 		settings := r.Configs[len(r.Configs)-1].Settings
 		if r.ReviewUsed+r.RepairUsed < settings.Limit {
@@ -2220,6 +2224,10 @@ func finishReview(r *Run, done reviewOutcome) {
 			}
 		}
 		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial", Coverage: append([]string(nil), r.FollowupCoverage...), Findings: append([]Finding(nil), r.FollowupFindings...), Uncovered: append([]UncoveredPath(nil), r.FollowupUncovered...)}
+		if r.FollowupAnswers != nil {
+			done.Result.Resolutions, done.Result.Dismissed, done.Result.DismissalReasons, done.Result.Conflicts = r.FollowupAnswers.Resolutions, r.FollowupAnswers.Dismissed, r.FollowupAnswers.DismissalReasons, r.FollowupAnswers.Conflicts
+			r.FollowupAnswers = nil
+		}
 		for _, path := range r.FollowupPaths {
 			done.Result.Uncovered = append(done.Result.Uncovered, UncoveredPath{Path: path, Reason: "review_budget"})
 		}
@@ -2234,6 +2242,9 @@ func finishReview(r *Run, done reviewOutcome) {
 		}
 		settings := r.Configs[len(r.Configs)-1].Settings
 		settled := status == "clean-review" || status == "outstanding-findings" || status == "partial-review"
+		if settled {
+			carryRoundAnswers(r.FollowupAnswers, done.Result, r.FollowupPaths, r.Review.PriorFindings)
+		}
 		if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit && settled {
 			r.FollowupCoverage = append(r.FollowupCoverage, done.Result.Coverage...)
 			r.FollowupFindings = append(r.FollowupFindings, done.Result.Findings...)
@@ -2242,7 +2253,7 @@ func finishReview(r *Run, done reviewOutcome) {
 					r.FollowupUncovered = append(r.FollowupUncovered, path)
 				}
 			}
-			r.FollowupPaths = remaining
+			r.FollowupPaths, r.FollowupAnswers = remaining, answersOf(done.Result)
 			if next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, remaining); err == nil {
 				r.Review = next
 				r.ReviewUsed++
@@ -2268,7 +2279,8 @@ func finishReview(r *Run, done reviewOutcome) {
 			done.Result.Coverage = append(r.FollowupCoverage, done.Result.Coverage...)
 			done.Result.Findings = append(r.FollowupFindings, done.Result.Findings...)
 			done.Result.Uncovered = append(r.FollowupUncovered, done.Result.Uncovered...)
-			r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered = nil, nil, nil, nil
+			r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered, r.FollowupAnswers = nil, nil, nil, nil, nil
+			rejectReportedResolutions(done.Result, r.Review.PriorFindings)
 			if len(done.Result.Uncovered) == 0 {
 				done.Result.Verdict, status = "clean", "clean-review"
 				if len(done.Result.Findings) > 0 {

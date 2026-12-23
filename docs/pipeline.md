@@ -77,7 +77,7 @@ Actionable findings go to a repair or a decision, as the [mode](#modes-and-decis
 
 #### Carried findings
 
-Every review receives each open finding from earlier reviews, including a finding outside the changed paths, and returns a `resolutions` item for it: `check` is `confirmed` or `rejected`, with a `reason`. A confirmed item also names a `kind` and its evidence:
+Every review receives each open finding from earlier reviews, including a finding outside the changed paths, and returns a `resolutions` item for it: the finding id or at least its first 8 characters, a `check` of `resolved` or `open`, and a `reason`. A resolved item also names a `kind` and its evidence. Stored records and `host_result` show `resolved` as `confirmed` and `open` as `rejected`.
 
 | `kind` | Meaning | Evidence |
 | --- | --- | --- |
@@ -85,9 +85,11 @@ Every review receives each open finding from earlier reviews, including a findin
 | `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
 | `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
 
-A finding stays open when the reviewer rejects it, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. Intent text alone is not evidence.
+A finding stays open when the reviewer answers `open`, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. Intent text alone is not evidence.
 
-A review split by size or into feature shards gives each finding to one part or shard. Independent passes all receive it and must agree. P2 and P3 findings are checked the same way and never block. Inspect and the PR text list open and resolved findings separately.
+A review split by size or into feature shards gives each finding to one part or shard. Independent passes all receive it and must agree. A finding closes only if no shard, pass or follow-up round of the review answered `open` or reported it again. A round that could not read the finding's file does not count. P2 and P3 findings are checked the same way and never block. Inspect and the PR text list open and resolved findings separately.
+
+An earlier finding that is already closed and overlaps the diff is listed as context. It takes no answer, and a new blocking finding may name it as a conflict.
 
 ### Command stages
 
@@ -255,7 +257,7 @@ The mode decides who answers a question the pipeline cannot settle alone.
 
 A finding repair runs the fixer on the files of the selected findings and commits a new candidate. The new candidate reruns review and every gate.
 
-The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each check with its review, candidate, kind and evidence.
+The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records each closed finding with its review, candidate, kind and evidence. A dismissed finding has no entry there.
 
 ### The review cap
 

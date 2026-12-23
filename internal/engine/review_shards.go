@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -582,7 +583,7 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 		}
 		parts = append(slices.Clone(outcomes), boundary)
 	}
-	done := aggregateShardReview(parts)
+	done := settleShardReview(parts, x.PriorFindings)
 	done.Shards = record
 	return done
 }
@@ -718,6 +719,35 @@ func mergeFollowupResult(prior, follow *Verdict, followed []string, carried []Pr
 		}
 	}
 	return &merged
+}
+
+func carryRoundAnswers(earlier, round *Verdict, followed []string, carried []PriorFinding) {
+	if earlier == nil {
+		return
+	}
+	answers := answersOf(earlier)
+	merged := mergeFollowupResult(answers, round, followed, carried)
+	round.Resolutions = slices.DeleteFunc(merged.Resolutions, func(c ResolutionCheck) bool { return c.Check == "rejected" && c.Reason == notAnswered })
+	listed := map[string]bool{}
+	round.Dismissed = slices.DeleteFunc(merged.Dismissed, func(f Finding) bool {
+		repeated := listed[f.ID]
+		listed[f.ID] = true
+		return repeated
+	})
+	round.DismissalReasons, round.Conflicts = merged.DismissalReasons, merged.Conflicts
+}
+
+func answersOf(v *Verdict) *Verdict {
+	return &Verdict{Resolutions: slices.Clone(v.Resolutions), Dismissed: slices.Clone(v.Dismissed), DismissalReasons: maps.Clone(v.DismissalReasons), Conflicts: slices.Clone(v.Conflicts)}
+}
+
+// settleShardReview keeps a finding open when any shard reported it, even if another confirmed it.
+func settleShardReview(parts []reviewOutcome, prior []PriorFinding) reviewOutcome {
+	done := aggregateShardReview(parts)
+	if done.Result != nil {
+		rejectReportedResolutions(done.Result, prior)
+	}
+	return done
 }
 
 func aggregateShardReview(parts []reviewOutcome) reviewOutcome {

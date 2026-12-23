@@ -164,3 +164,159 @@ func TestAShardThatOwnsACarriedFindingIsReviewedAgain(t *testing.T) {
 		t.Fatal("Alpha's stored result was reused, so no reviewer received its carried finding")
 	}
 }
+
+func TestPipelineFollowUpKeepsAnEarlierOpenAnswer(t *testing.T) {
+	finding := Finding{ID: "carried", Priority: "P1", Action: "Fix it", File: "a.go", Start: 1, End: 1}
+	r := &Run{Status: "running", Findings: []Finding{finding}, Configs: []Snapshot{{Settings: Settings{Limit: 4}}},
+		Pipeline: &Pipeline{Status: "running", Stages: []StageResult{{Name: "review", Status: "running"}}}}
+	round := func(id string, result *Verdict) {
+		t.Helper()
+		r.Pipeline.Active = &Step{ID: id, Stage: "review", Kind: "review"}
+		r.Review = &Execution{ID: id, PriorFindings: []PriorFinding{{Finding: finding, State: "open"}}}
+		if err := completeStep(r, stepOutcome{Step: id, reviewOutcome: reviewOutcome{Status: "clean-review", Result: result}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round("first", &Verdict{Uncovered: []UncoveredPath{{Path: "b.go", Reason: "not covered by reviewer within budget"}}, Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "rejected", Reason: "still broken"}}})
+	round("second", &Verdict{Coverage: []string{"b.go"}, Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", Reason: "looks fixed"}}})
+	if blocking, _ := Outstanding(r); len(blocking) != 1 {
+		t.Fatalf("the follow-up closed a finding the first round left open: %+v", r.Pipeline.Resolutions)
+	}
+}
+
+func TestHostFollowUpKeepsAnEarlierOpenAnswer(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	write := func(message, sample string) {
+		t.Helper()
+		for name, content := range map[string]string{"sample.txt": sample, "other.txt": message + "\n"} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git(t, repo, "add", "sample.txt", "other.txt")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", message)
+	}
+	write("candidate", "broken\n")
+	installFake(t, home, "")
+	scriptPath := filepath.Join(filepath.Dir(home), "fake-pi")
+	script, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultAnswer := "v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'model-id','priority':'P2','origin':'policy','file':'sample.txt','start':1,'end':1,'explanation':'Changed prose is redundant','action':'Remove repetition','rule':'unslop/plain-prose','head':b['Head']}]}"
+	answer := `prior=b.get('PriorFindings',[])
+v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[]}
+if not prior:
+ v['findings']=[{'id':'ignored','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Broken value','action':'Fix it','rule':'','head':b['Head']}]
+elif len(b['Paths'])>1:
+ v['verdict']='clean'; v['coverage']=['sample.txt']
+ v['resolutions']=[{'finding':prior[0]['id'],'check':'open','reason':'still broken'}]
+else:
+ v['verdict']='clean'
+ v['resolutions']=[{'finding':prior[0]['id'],'check':'resolved','kind':'fixed','reason':'looks fixed','file':'sample.txt','start':1,'end':1}]`
+	if !strings.Contains(string(script), defaultAnswer) {
+		t.Fatal("fake reviewer answer template not found")
+	}
+	if err := os.WriteFile(scriptPath, []byte(strings.Replace(string(script), defaultAnswer, answer, 1)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
+	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	v = hostSettleWithFindings(t, bin, repo, home)
+	write("touch both", "changed\n")
+	v = hostCall(t, bin, repo, home, v, "new", "second-successor", nil)
+	v = hostPrepare(t, bin, repo, home, v, target, "-second")
+	v = hostCall(t, bin, repo, home, v, "apply", "two-rounds", map[string]any{"settings": map[string]any{"mode": "auto", "preset": "one-pass", "limit": 4, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}})
+	v = hostCall(t, bin, repo, home, v, "resolve-rules", "two-rounds-rules", nil)
+	v = hostCall(t, bin, repo, home, v, "prepare", "two-rounds-prepare", map[string]any{"intent": "Review sample change", "target": target})
+	v = hostCall(t, bin, repo, home, v, "review", "second-review", map[string]any{"grant": "second"})
+	if v["outcome"] != "ok" {
+		t.Fatalf("rereview: %v", v)
+	}
+	v = hostSettle(t, bin, repo, home)
+	result := v["host_result"].(map[string]any)
+	findings, _ := result["findings"].([]any)
+	if len(findings) != 1 || result["status"] != "outstanding-findings" {
+		t.Fatalf("the follow-up closed a finding the first round left open: %v", result)
+	}
+}
+
+func TestPartialHostReviewStillListsOpenFindings(t *testing.T) {
+	finding := Finding{ID: "open", Priority: "P1", File: "a.go", Start: 1, End: 1}
+	r := &Run{Host: &Host{Name: "host", ID: "1"}, HostHistory: []PriorFinding{{Finding: finding, State: "not-answered"}},
+		Review: &Execution{Status: "partial-review", Result: &Verdict{Verdict: "partial"}}}
+	got := hostResult(r, true)
+	if len(got.Findings) != 1 || got.Status != "partial-review" {
+		t.Fatalf("status=%q findings=%+v", got.Status, got.Findings)
+	}
+}
+
+func TestAFindingOneShardReportsStaysOpen(t *testing.T) {
+	finding := Finding{ID: "carried", Priority: "P1", File: "a.go", Start: 3, End: 3}
+	part := func(result *Verdict) reviewOutcome { return reviewOutcome{Status: "clean-review", Result: result} }
+	got := settleShardReview([]reviewOutcome{
+		part(&Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", File: "b.go", Start: 7, End: 7}}}),
+		part(&Verdict{Findings: []Finding{{ID: "again", Priority: "P1", File: "b.go", Start: 7, End: 7}}}),
+	}, []PriorFinding{{Finding: finding, State: "open"}})
+	if check := got.Result.Resolutions[0]; check.Check != "rejected" {
+		t.Fatalf("a finding reported at the cited lines was closed: %+v", check)
+	}
+}
+
+func TestAConflictMayNameAClosedFinding(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	commit := func(message, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, repo, "add", "sample.txt")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", message)
+	}
+	commit("candidate", "broken\n")
+	installFake(t, home, "")
+	scriptPath := filepath.Join(filepath.Dir(home), "fake-pi")
+	script, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultAnswer := "v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'model-id','priority':'P2','origin':'policy','file':'sample.txt','start':1,'end':1,'explanation':'Changed prose is redundant','action':'Remove repetition','rule':'unslop/plain-prose','head':b['Head']}]}"
+	answer := `prior=b.get('PriorFindings',[])
+closed=b.get('ClosedFindings',[])
+v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[]}
+finding={'id':'ignored','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Broken value','action':'Fix it','rule':'','head':b['Head']}
+if closed:
+ v['findings']=[dict(finding,explanation='Revert the fix',action='Undo it',conflicts=[closed[0]['id']])]
+elif prior:
+ v['verdict']='clean'
+ v['resolutions']=[{'finding':prior[0]['id'],'check':'resolved','kind':'fixed','reason':'fixed','file':'sample.txt','start':1,'end':1}]
+else:
+ v['findings']=[finding]`
+	if !strings.Contains(string(script), defaultAnswer) {
+		t.Fatal("fake reviewer answer template not found")
+	}
+	if err := os.WriteFile(scriptPath, []byte(strings.Replace(string(script), defaultAnswer, answer, 1)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
+	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	v = hostSettleWithFindings(t, bin, repo, home)
+	for _, round := range []struct{ name, content string }{{"second", "fixed\n"}, {"third", "fixed again\n"}} {
+		commit(round.name, round.content)
+		v = hostCall(t, bin, repo, home, v, "new", round.name+"-successor", nil)
+		settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+		v = hostCall(t, bin, repo, home, v, "apply", round.name+"-apply", map[string]any{"settings": settings})
+		v = hostCall(t, bin, repo, home, v, "resolve-rules", round.name+"-rules", nil)
+		v = hostCall(t, bin, repo, home, v, "prepare", round.name+"-prepare", map[string]any{"intent": "Review sample change", "target": target})
+		v = hostCall(t, bin, repo, home, v, "review", round.name+"-review", map[string]any{"grant": round.name})
+		v = hostSettle(t, bin, repo, home)
+	}
+	result := v["host_result"].(map[string]any)
+	conflicts, _ := result["conflicts"].([]any)
+	findings, _ := result["findings"].([]any)
+	if len(conflicts) != 1 || len(findings) != 0 {
+		t.Fatalf("a conflict with a closed finding became an outstanding finding: %v", result)
+	}
+}

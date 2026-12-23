@@ -105,6 +105,7 @@ type Pipeline struct {
 	ReviewCoverage  []string          `json:"review_coverage,omitempty"`
 	ReviewFindings  []Finding         `json:"review_findings,omitempty"`
 	ReviewUncovered []UncoveredPath   `json:"review_uncovered,omitempty"`
+	ReviewAnswers   *Verdict          `json:"review_answers,omitempty"`
 	PreExisting     []string          `json:"pre_existing_findings,omitempty"`
 	LeaseEpoch      int               `json:"lease_epoch,omitempty"`
 	Grants          []Grant           `json:"grants,omitempty"`
@@ -1252,6 +1253,7 @@ func completeStep(r *Run, o stepOutcome) error {
 		}
 		isFollowup := len(p.ReviewPending) > 0
 		if o.Result != nil {
+			carryRoundAnswers(p.ReviewAnswers, o.Result, p.ReviewPending, x.PriorFindings)
 			remaining := make([]string, 0, len(o.Result.Uncovered))
 			for _, path := range o.Result.Uncovered {
 				if path.Reason == "not covered by reviewer within budget" {
@@ -1260,7 +1262,7 @@ func completeStep(r *Run, o stepOutcome) error {
 			}
 			settings := r.Configs[len(r.Configs)-1].Settings
 			if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit {
-				p.ReviewPending = remaining
+				p.ReviewPending, p.ReviewAnswers = remaining, answersOf(o.Result)
 				p.ReviewCoverage = append(p.ReviewCoverage, o.Result.Coverage...)
 				p.ReviewFindings = append(p.ReviewFindings, o.Result.Findings...)
 				for _, path := range o.Result.Uncovered {
@@ -1287,7 +1289,8 @@ func completeStep(r *Run, o stepOutcome) error {
 			o.Result.Coverage = append(p.ReviewCoverage, o.Result.Coverage...)
 			o.Result.Findings = append(p.ReviewFindings, o.Result.Findings...)
 			o.Result.Uncovered = append(p.ReviewUncovered, o.Result.Uncovered...)
-			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered = nil, nil, nil, nil
+			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered, p.ReviewAnswers = nil, nil, nil, nil, nil
+			rejectReportedResolutions(o.Result, x.PriorFindings)
 			if len(o.Result.Uncovered) == 0 {
 				if len(o.Result.Findings) > 0 {
 					o.Result.Verdict = "findings"

@@ -386,6 +386,8 @@ func hostResult(r *Run, current bool) *HostResult {
 			unique = append(unique, finding)
 		}
 		v.Findings = unique
+	}
+	if x.Unverifiable == "" {
 		for _, prior := range r.HostHistory {
 			if prior.State != "open" && prior.State != "not-answered" || slices.ContainsFunc(v.Findings, func(f Finding) bool {
 				return findingSuppresses(prior.Finding, f)
@@ -396,6 +398,8 @@ func hostResult(r *Run, current bool) *HostResult {
 			finding.Head = r.Candidate
 			v.Findings = append(v.Findings, finding)
 		}
+	}
+	if settled {
 		if len(v.Findings) > 0 {
 			v.Verdict, v.Status = "findings", "outstanding-findings"
 		}
