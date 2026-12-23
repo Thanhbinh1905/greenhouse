@@ -1311,6 +1311,9 @@ func handleRequest(s *Store, q Request) Response {
 		if err := checkSettings(*q.Settings); err != nil {
 			return fail(err.Error(), r)
 		}
+		if q.Settings.Rules == nil {
+			return fail(`invalid settings: add "rules" to "settings" with the rule names, or "rules": [] to select none`, r)
+		}
 		if used := r.ReviewUsed + r.RepairUsed; q.Settings.Limit < used {
 			return fail(fmt.Sprintf("limit below consumed usage: limit is %d, want %d through 1000", q.Settings.Limit, used), r)
 		}

@@ -64,4 +64,9 @@ func TestApplyRejectsInvalidBackendAndModelIdentifiers(t *testing.T) {
 	if result["outcome"] != "refused" || result["error"] != `invalid settings: reviewer_model is "openai/*", want at most 128 letters, digits, '.', '-' or '_', not starting with '-' or '.', or "" for the native default` {
 		t.Fatalf("invalid backend/model was accepted: %v", result)
 	}
+	settings.ReviewerModel, settings.Rules = "", nil
+	result = mutate(t, bin, repo, home, v, "apply", "no-rules", settings)
+	if result["outcome"] != "refused" || result["error"] != `invalid settings: add "rules" to "settings" with the rule names, or "rules": [] to select none` {
+		t.Fatalf("apply without rules was accepted: %v", result)
+	}
 }
