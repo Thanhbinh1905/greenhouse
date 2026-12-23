@@ -562,6 +562,21 @@ func (p *Pipeline) addReview(review *Execution) {
 	p.Reviews = append(p.Reviews, *review)
 }
 
+func (p *Pipeline) clearReviewPasses() {
+	p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered, p.ReviewAnswers = nil, nil, nil, nil, nil
+}
+
+func dropReviewPasses(r *Run) {
+	p := r.Pipeline
+	p.addReview(r.Review)
+	for i := range p.Reviews {
+		if x := &p.Reviews[i]; x.Rules.Candidate == r.Candidate && x.Result != nil && len(budgetUncovered(x.Result)) > 0 {
+			x.Result = nil
+		}
+	}
+	p.clearReviewPasses()
+}
+
 func (p *Pipeline) stage(name string) *StageResult {
 	for i := range p.Stages {
 		if p.Stages[i].Name == name {
@@ -831,6 +846,9 @@ func advancePipeline(s *Store, r *Run) *Step {
 		st := &p.Stages[i]
 		if st.Name == "review" && effectiveRuleSnapshot(r) == nil {
 			r.RuleSnapshots = append(r.RuleSnapshots, resolveRules(r))
+		}
+		if st.Name == "review" && len(p.ReviewPending) > 0 && !sameReviewRules(r, effectiveRuleSnapshot(r)) {
+			dropReviewPasses(r)
 		}
 		in := stageInputs(r, st.Name)
 		retryCI := st.Name == "ci" && st.Status == "needs-decision" && ciRetryReason(st.Reason)
@@ -1282,7 +1300,7 @@ func completeStep(r *Run, o stepOutcome) error {
 		}
 		if isFollowup && o.Result != nil {
 			prependPasses(o.Result, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered)
-			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered, p.ReviewAnswers = nil, nil, nil, nil, nil
+			p.clearReviewPasses()
 			rejectReportedResolutions(o.Result, x.PriorFindings)
 			if len(o.Result.Uncovered) == 0 {
 				if len(o.Result.Findings) > 0 {

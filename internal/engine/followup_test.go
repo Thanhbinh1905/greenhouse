@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -109,6 +110,85 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 			calls := countLines(t, filepath.Join(root, "invocations"))["invoked"]
 			if review["status"] != c.status || reason != c.reason || !slices.Equal(stringsOf(result["coverage"]), coverage) || len(found) != findings || len(unread) != uncovered || calls != c.calls {
 				t.Fatalf("reviewer calls = %d, want %d; review = %v", calls, c.calls, review)
+			}
+		})
+	}
+}
+
+func TestPipelineFollowupAfterPauseUsesTheRulesOfTheReview(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name           string
+		rules          []string
+		read, findings int
+		kept           bool
+	}{
+		{name: "same-rules", rules: []string{"unslop"}, read: 1, findings: 1, kept: true},
+		{name: "new-rules", rules: []string{}, read: 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin, repo, home, v := pipelineFixture(t, localPlan)
+			root := filepath.Dir(home)
+			reviewer := filepath.Join(root, "fake-pi")
+			script, err := os.ReadFile(reviewer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const answer = "if mode=='docs-missing':"
+			if !strings.Contains(string(script), answer) {
+				t.Fatal("reviewer answer template not found")
+			}
+			writeExecutable(t, reviewer, strings.Replace(string(script), answer, `n=sum(1 for _ in open(root+'/review-invocations'))
+if n==1:
+    v.update(verdict='findings',coverage=['sample.txt'],findings=[{'id':'x','priority':'P2','origin':'policy','file':'sample.txt','start':1,'end':1,'explanation':'Changed prose is redundant','action':'Remove repetition','rule':'unslop/plain-prose','head':b['Head']}])
+if n==2:
+    print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'503: service unavailable'}}))
+    sys.exit(0)
+`+answer, 1))
+			settings := map[string]any{"mode": "ask", "preset": "full", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+			call := func(op, action string, settings any) {
+				t.Helper()
+				if v = mutate(t, bin, repo, home, v, op, action, settings); v["outcome"] != "ok" {
+					t.Fatalf("%s: %v", action, v)
+				}
+			}
+			call("apply", "ask", settings)
+			call("pipeline", "start", nil)
+			v = waitPipeline(t, bin, repo, home)
+			if status := runOf(t, v)["status"]; status != "paused" {
+				t.Fatalf("status = %v, want paused", status)
+			}
+			settings["rules"], settings["limit"] = c.rules, 5
+			call("apply", "settings-in-pause", settings)
+			call("resume", "resume", nil)
+			run := runOf(t, waitPipeline(t, bin, repo, home))
+			if run["status"] != "locally-ready" {
+				t.Fatalf("status = %v, want locally-ready", run["status"])
+			}
+			data, err := os.ReadFile(filepath.Join(root, "review-input.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var input struct{ Paths []string }
+			if err := json.Unmarshal(data, &input); err != nil {
+				t.Fatal(err)
+			}
+			result := run["review"].(map[string]any)["result"].(map[string]any)
+			found, _ := result["findings"].([]any)
+			coverage := stringsOf(result["coverage"])
+			slices.Sort(coverage)
+			calls := countLines(t, filepath.Join(root, "review-invocations"))["review"]
+			if len(input.Paths) != c.read || len(found) != c.findings || !slices.Equal(coverage, []string{"README.md", "sample.txt"}) || calls != 3 {
+				t.Errorf("last pass read %v, want %d paths; %d findings, want %d; coverage = %v; calls = %d, want 3", input.Paths, c.read, len(found), c.findings, coverage, calls)
+			}
+			store, err := load(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := store.Runs[run["id"].(string)]
+			if body := pullRequestBody(stored.Pipeline, stored.Candidate, stored.Findings); strings.Contains(body, "Changed prose is redundant") != c.kept {
+				t.Errorf("PR text names the first pass finding = %t, want %t:\n%s", !c.kept, c.kept, body)
 			}
 		})
 	}

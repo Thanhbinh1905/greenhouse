@@ -47,7 +47,7 @@ AXI uses `recover` with `gate_id` set to `run.recovery.id`, a `choice` and a `re
 | `inspect` | Probes again and records a `recovery-inspect` event. |
 | `adopt` | Accepts the observed result. A full pipeline continues from there. |
 | `discard` | Keeps an advanced head at `refs/greenhouse/recovered/<recovery id>` and uncommitted changes in `run.recoveries[].partial`. Resets the private candidate to the recorded head and reruns the stage. The rerun spends new budget; when the budget refuses it, the run stays stopped at that stage with the reason. Interrupted handbacks cannot be discarded. |
-| `new-run` | Marks the run `superseded`, keeps its records and candidate ref, and links a successor. The successor inherits the consumed review and repair usage, the gate repair usage and any final-fix grant; `run.inherited` records them. The successor can be prepared again until it dispatches its own review, and Prepare keeps the inherited usage and grant. |
+| `new-run` | Marks the run `superseded`, keeps its records and candidate ref, and links a successor. The successor inherits the consumed review and repair usage, the gate repair usage and any final-fix grant; `run.inherited` records them. Inherited rounds count against the limit; within it, the successor can run its own review and selected repair. The successor can be prepared again until it dispatches its own review, and Prepare keeps the inherited usage and grant. |
 
 `adopt` is offered only when no executor still holds a lease and the observed candidate matches what the durable record predicted:
 

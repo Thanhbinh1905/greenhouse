@@ -187,7 +187,7 @@ func admitReview(r *Run) error {
 	if settings := r.Configs[len(r.Configs)-1].Settings; r.ReviewUsed+r.RepairUsed >= settings.Limit {
 		return errors.New("review budget exhausted")
 	}
-	if r.ReviewUsed > 0 {
+	if ownReviews(r) > 0 {
 		return errors.New("one-pass review already consumed")
 	}
 	return admitReviewAgain(r, false)

@@ -185,7 +185,7 @@ func repairable(r *Run) bool {
 }
 
 func admitRepair(s *Store, r *Run, q Request) error {
-	if r.Repair != nil || r.RepairUsed != 0 {
+	if r.Repair != nil {
 		return errors.New("optional repair already consumed")
 	}
 	if r.Status != "outstanding-findings" || r.Review == nil || r.Review.Result == nil || r.Review.Status != "outstanding-findings" || r.Candidate != r.Submitted.Head {

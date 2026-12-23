@@ -202,7 +202,7 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 		return startCommand(r.Submitted.Worktree)
 	case r.Status == "clean-review":
 		return ""
-	case r.Status == "outstanding-findings" && r.RepairUsed == 0 && repairable(r) && r.ReviewUsed < r.Configs[len(r.Configs)-1].Settings.Limit:
+	case r.Status == "outstanding-findings" && repairable(r) && r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit:
 		var selected []string
 		for _, f := range r.Review.Result.Findings {
 			if f.Priority != "P3" && ValidText(f.Action) {

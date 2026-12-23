@@ -464,7 +464,7 @@ func stateNotes(v engine.Response, agents []string, fresh bool) []string {
 		notes = append(notes, fmt.Sprintf("Budget exhausted: %d of %d rounds used. Raise the limit in Settings to continue.", r.ReviewUsed+r.RepairUsed, limit))
 	}
 	actionable, _ := engine.Outstanding(r)
-	if r.Status == "outstanding-findings" && len(actionable) > 0 && r.Repair == nil && r.RepairUsed == 0 && !slices.Contains(v.Actions, "repair") && r.Host == nil {
+	if r.Status == "outstanding-findings" && len(actionable) > 0 && r.Repair == nil && !slices.Contains(v.Actions, "repair") && r.Host == nil {
 		notes = append(notes, "Repair: add fixer.json to enable (docs/repair.md).")
 	}
 	if x := r.Repair; x != nil && x.Status == "fixed-not-independently-rereviewed" {
