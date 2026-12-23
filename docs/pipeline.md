@@ -85,7 +85,7 @@ Every review receives each open finding from earlier reviews, including a findin
 | `not-a-problem` | The finding was not a real defect | A range in the finding's file that overlaps the finding |
 | `deferred` | Answers a fixer's `deferred` response | The answered decision; no code range |
 
-A finding stays open when the reviewer answers `open`, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. Intent text alone is not evidence.
+A finding stays open when the reviewer answers `open`, gives no answer (`not-answered`), or gives an invalid, repeated or unknown-id item. Greenhouse ignores such an item, records a diagnostic and does not fail the review. A new report keeps the finding open, and reopens a closed one, when it has the same id, or overlaps it and is at least as severe. A report that severe on the lines cited as fix evidence also keeps it open. Intent text alone is not evidence.
 
 A review split by size or into feature shards gives each finding to one part or shard. Independent passes all receive it and must agree. A finding closes only if no shard, pass or follow-up round of the review answered `open` or reported it again. A round that could not read the finding's file does not count. P2 and P3 findings are checked the same way and never block. Inspect and the PR text list open and resolved findings separately.
 

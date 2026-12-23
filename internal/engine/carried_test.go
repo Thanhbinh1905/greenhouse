@@ -287,6 +287,8 @@ func TestAConflictMayNameAClosedFinding(t *testing.T) {
 closed=b.get('ClosedFindings',[])
 v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[]}
 finding={'id':'ignored','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Broken value','action':'Fix it','rule':'','head':b['Head']}
+if closed and not prior:
+ assert '"resolutions":[' not in b['Contract']
 if closed:
  v['findings']=[dict(finding,explanation='Revert the fix',action='Undo it',conflicts=[closed[0]['id']])]
 elif prior:
@@ -318,5 +320,62 @@ else:
 	findings, _ := result["findings"].([]any)
 	if len(conflicts) != 1 || len(findings) != 0 {
 		t.Fatalf("a conflict with a closed finding became an outstanding finding: %v", result)
+	}
+}
+
+func TestAConflictCannotSettleAnUnansweredFinding(t *testing.T) {
+	bin, repo, home := fixture(t)
+	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+	commit := func(message string) {
+		t.Helper()
+		for name, content := range map[string]string{"sample.txt": "broken\n", "other.txt": message + "\n"} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git(t, repo, "add", "sample.txt", "other.txt")
+		git(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", message)
+	}
+	commit("candidate")
+	installFake(t, home, "")
+	scriptPath := filepath.Join(filepath.Dir(home), "fake-pi")
+	script, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultAnswer := "v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[{'id':'model-id','priority':'P2','origin':'policy','file':'sample.txt','start':1,'end':1,'explanation':'Changed prose is redundant','action':'Remove repetition','rule':'unslop/plain-prose','head':b['Head']}]}"
+	answer := `prior=b.get('PriorFindings',[])
+v={'head':b['Head'],'verdict':'findings','coverage':b['Paths'],'findings':[]}
+finding={'id':'ignored','priority':'P1','origin':'correctness','file':'sample.txt','start':1,'end':1,'explanation':'Broken value','action':'Fix it','rule':'','head':b['Head']}
+if not prior:
+ v['findings']=[finding]
+elif prior[0]['state']=='not-answered':
+ v['findings']=[dict(finding,explanation='Keep the value',action='Keep it',conflicts=[prior[0]['id']])]
+else:
+ v['verdict']='clean'`
+	if !strings.Contains(string(script), defaultAnswer) {
+		t.Fatal("fake reviewer answer template not found")
+	}
+	if err := os.WriteFile(scriptPath, []byte(strings.Replace(string(script), defaultAnswer, answer, 1)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	v := hostPrepare(t, bin, repo, home, axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`), target, "-first")
+	v = hostCall(t, bin, repo, home, v, "review", "first-review", map[string]any{"grant": "first"})
+	v = hostSettleWithFindings(t, bin, repo, home)
+	settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 6, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+	for _, name := range []string{"second", "third"} {
+		commit(name)
+		v = hostCall(t, bin, repo, home, v, "new", name+"-successor", nil)
+		v = hostCall(t, bin, repo, home, v, "apply", name+"-apply", map[string]any{"settings": settings})
+		v = hostCall(t, bin, repo, home, v, "resolve-rules", name+"-rules", nil)
+		v = hostCall(t, bin, repo, home, v, "prepare", name+"-prepare", map[string]any{"intent": "Review sample change", "target": target})
+		v = hostCall(t, bin, repo, home, v, "review", name+"-review", map[string]any{"grant": name})
+		v = hostSettle(t, bin, repo, home)
+	}
+	result := v["host_result"].(map[string]any)
+	conflicts, _ := result["conflicts"].([]any)
+	findings, _ := result["findings"].([]any)
+	if len(conflicts) != 0 || len(findings) == 0 {
+		t.Fatalf("a conflict settled a finding nobody answered: %v", result)
 	}
 }
