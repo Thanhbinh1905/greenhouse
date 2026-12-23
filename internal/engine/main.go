@@ -2230,6 +2230,20 @@ func stateForMissingHostResolution(state string) string {
 	return state
 }
 
+func admitFollowup(r *Run, paths []string) bool {
+	next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, paths)
+	if err != nil {
+		return false
+	}
+	r.Review, r.Status, r.Token = next, "running", opaque()
+	r.ReviewUsed++
+	return true
+}
+
+func clearFollowup(r *Run) {
+	r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered, r.FollowupAnswers = nil, nil, nil, nil, nil
+}
+
 func finishReview(r *Run, done reviewOutcome) {
 	hostQuota := r.Host != nil && done.Failure != nil && done.Failure.Reason == "quota" && r.Status != "cancelling"
 	if hostQuota {
@@ -2257,21 +2271,12 @@ func finishReview(r *Run, done reviewOutcome) {
 	if status == "inconclusive" || status == "cancelled" || status == "stale" {
 		done.Result = nil
 	}
-	if status == "cancelled" || status == "stale" {
-		r.FollowupAnswers = nil
-	}
-	if done.Result == nil && len(r.FollowupPaths) > 0 && status == "inconclusive" {
-		settings := r.Configs[len(r.Configs)-1].Settings
-		if r.ReviewUsed+r.RepairUsed < settings.Limit {
-			if next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, r.FollowupPaths); err == nil {
-				r.Review = next
-				r.ReviewUsed++
-				r.Status = "running"
-				r.Token = opaque()
-				return
-			}
+	settings := r.Configs[len(r.Configs)-1].Settings
+	if done.Result == nil && len(r.FollowupPaths) > 0 && (status == "inconclusive" || status == "unconfigured") {
+		if !hostQuota && r.ReviewUsed+r.RepairUsed < settings.Limit && admitFollowup(r, r.FollowupPaths) {
+			return
 		}
-		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial", Coverage: append([]string(nil), r.FollowupCoverage...), Findings: append([]Finding(nil), r.FollowupFindings...), Uncovered: append([]UncoveredPath(nil), r.FollowupUncovered...)}
+		done.Result = &Verdict{Head: r.Review.Rules.Candidate, Verdict: "partial"}
 		if r.FollowupAnswers != nil {
 			done.Result.Resolutions, done.Result.Dismissed, done.Result.DismissalReasons, done.Result.Conflicts = r.FollowupAnswers.Resolutions, r.FollowupAnswers.Dismissed, r.FollowupAnswers.DismissalReasons, r.FollowupAnswers.Conflicts
 			done.Result.Answers = r.FollowupAnswers.Answers
@@ -2289,12 +2294,11 @@ func finishReview(r *Run, done reviewOutcome) {
 				remaining = append(remaining, path.Path)
 			}
 		}
-		settings := r.Configs[len(r.Configs)-1].Settings
 		settled := status == "clean-review" || status == "outstanding-findings" || status == "partial-review"
 		if settled {
 			carryRoundAnswers(r.FollowupAnswers, done.Result, r.FollowupPaths, r.Review.PriorFindings)
 		}
-		if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit && settled {
+		if len(remaining) > 0 && r.ReviewUsed+r.RepairUsed < settings.Limit && settled && admitFollowup(r, remaining) {
 			r.FollowupCoverage = append(r.FollowupCoverage, done.Result.Coverage...)
 			r.FollowupFindings = append(r.FollowupFindings, done.Result.Findings...)
 			for _, path := range done.Result.Uncovered {
@@ -2303,13 +2307,7 @@ func finishReview(r *Run, done reviewOutcome) {
 				}
 			}
 			r.FollowupPaths, r.FollowupAnswers = remaining, answersOf(done.Result)
-			if next, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), false, remaining); err == nil {
-				r.Review = next
-				r.ReviewUsed++
-				r.Status = "running"
-				r.Token = opaque()
-				return
-			}
+			return
 		}
 		if len(remaining) > 0 {
 			if r.ReviewUsed+r.RepairUsed >= settings.Limit {
@@ -2325,10 +2323,7 @@ func finishReview(r *Run, done reviewOutcome) {
 			}
 		}
 		if len(r.FollowupPaths) > 0 && (status == "clean-review" || status == "outstanding-findings" || status == "partial-review") {
-			done.Result.Coverage = append(r.FollowupCoverage, done.Result.Coverage...)
-			done.Result.Findings = append(r.FollowupFindings, done.Result.Findings...)
-			done.Result.Uncovered = append(r.FollowupUncovered, done.Result.Uncovered...)
-			r.FollowupPaths, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered, r.FollowupAnswers = nil, nil, nil, nil, nil
+			prependPasses(done.Result, r.FollowupCoverage, r.FollowupFindings, r.FollowupUncovered)
 			rejectReportedResolutions(done.Result, r.Review.PriorFindings)
 			if len(done.Result.Uncovered) == 0 {
 				done.Result.Verdict, status = "clean", "clean-review"
@@ -2340,6 +2335,7 @@ func finishReview(r *Run, done reviewOutcome) {
 			}
 		}
 	}
+	clearFollowup(r)
 	r.Status, r.Review.Status, r.Review.Log = status, status, done.Log
 	r.Review.Result = done.Result
 	if done.Result != nil {

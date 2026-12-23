@@ -1281,9 +1281,7 @@ func completeStep(r *Run, o stepOutcome) error {
 			}
 		}
 		if isFollowup && o.Result != nil {
-			o.Result.Coverage = append(p.ReviewCoverage, o.Result.Coverage...)
-			o.Result.Findings = append(p.ReviewFindings, o.Result.Findings...)
-			o.Result.Uncovered = append(p.ReviewUncovered, o.Result.Uncovered...)
+			prependPasses(o.Result, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered)
 			p.ReviewPending, p.ReviewCoverage, p.ReviewFindings, p.ReviewUncovered, p.ReviewAnswers = nil, nil, nil, nil, nil
 			rejectReportedResolutions(o.Result, x.PriorFindings)
 			if len(o.Result.Uncovered) == 0 {
