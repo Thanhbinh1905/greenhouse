@@ -180,7 +180,7 @@ A backend pause, such as a lost login or an unavailable backend, keeps the revie
 
 ### Backend quota in host mode
 
-A host review that hits a backend quota settles `status: "inconclusive"` with `reason: "quota"` and no verdict. The host owns the retry. `host_result.failure` and `run.review.failure` describe the limit:
+A host review that hits a backend quota settles `status: "inconclusive"` with `reason: "quota"` and no verdict. When the quota ends a [follow-up pass](#generated-and-uncovered-paths), the review settles `status: "partial-review"` instead: it keeps `reason: "quota"`, reports the results of the earlier passes and lists the paths left in `uncovered`. No further pass starts. The host owns the retry. `host_result.failure` and `run.review.failure` describe the limit:
 
 ```json
 "failure": {"kind": "quota_exhausted", "reset_at": "2026-11-09T11:14:43Z"}
@@ -240,7 +240,7 @@ A changed file whose hunk windows exceed 64 KiB and that is not generated become
 - once the review has a result, `host_result.uncovered` matches `run.review.result.uncovered` and `host_result.uncovered_source` is `result`. Without a result, `host_result.uncovered` repeats the last pass's `run.review.uncovered` with `uncovered_source: "admission"`, and those paths are not final coverage. A `partial` verdict with `uncovered_source: "result"` and no `uncovered` paths supplied no path details. `run.review.uncovered` describes only the last pass and can be stale after a follow-up;
 - a well-formed reviewer answer that omits coverage for a path adds that path with reason `not covered by reviewer within budget`. Greenhouse retries those paths while review budget remains. If the budget runs out, remaining paths use reason `review_budget` and the verdict is partial.
 
-When a reviewer omits paths, Greenhouse uses another review-budget unit for a follow-up pass limited to those paths. It merges coverage and findings across passes. This applies to standalone reviews and the full pipeline. If the budget runs out before all paths are covered, Greenhouse settles `partial` and marks remaining skipped paths `review_budget`. Paths excluded for another reason, such as `diff_bound` or `prompt exceeds model context`, keep that reason. Greenhouse does not retry those paths.
+When a reviewer omits paths, Greenhouse uses another review-budget unit for a follow-up pass limited to those paths. It merges coverage and findings across passes and lists each entry once. This applies to standalone reviews and the full pipeline. If the budget runs out before all paths are covered, Greenhouse settles `partial` and marks remaining skipped paths `review_budget`. Paths excluded for another reason, such as `diff_bound` or `prompt exceeds model context`, keep that reason. Greenhouse does not retry those paths.
 
 ### Skipped files
 

@@ -103,6 +103,22 @@ func mergeReviewPasses(passes []reviewOutcome, paths []string) reviewOutcome {
 	return merged
 }
 
+// The first finding with an ID wins, as docs/embedding.md promises.
+func prependPasses(last *Verdict, coverage []string, findings []Finding, uncovered []UncoveredPath) {
+	last.Coverage = firstByKey(append(slices.Clone(coverage), last.Coverage...), func(path string) string { return path })
+	last.Findings = firstByKey(append(slices.Clone(findings), last.Findings...), func(f Finding) string { return f.ID })
+	last.Uncovered = firstByKey(append(slices.Clone(uncovered), last.Uncovered...), func(u UncoveredPath) string { return u.Path })
+}
+
+func firstByKey[T any](items []T, key func(T) string) []T {
+	seen := map[string]bool{}
+	return slices.DeleteFunc(items, func(item T) bool {
+		repeated := seen[key(item)]
+		seen[key(item)] = true
+		return repeated
+	})
+}
+
 const notAnswered = "not answered by the reviewer"
 
 func addMergedFinding(findings []Finding, finding Finding) []Finding {
