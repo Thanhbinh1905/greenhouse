@@ -97,6 +97,15 @@ func TestStandaloneReviewRecordsAndReopensFindingResolution(t *testing.T) {
 	}
 }
 
+func TestDismissedFindingReportedAgainIsOpen(t *testing.T) {
+	finding := Finding{ID: "dismissed-finding", Priority: "P1", File: "sample.txt", Start: 1, End: 1}
+	r := &Run{Resolutions: []Resolution{{Finding: finding.ID, Kind: "dispute-upheld"}}}
+	recordStandaloneReview(r, &Execution{ID: "again", Result: &Verdict{Verdict: "findings", Findings: []Finding{finding}}})
+	if kind := ResolvedKinds(r)[finding.ID]; kind != "" {
+		t.Fatalf("reported finding still shows as %q", kind)
+	}
+}
+
 func TestPendingResponsesSurviveCandidateAdvanceUntilRereview(t *testing.T) {
 	t.Parallel()
 	repair := Repair{ID: "repair-1", Stage: "review", Head: "candidate-before-sync", Responses: []ResolutionResponse{{Finding: "finding-1", Response: "fixed"}}}

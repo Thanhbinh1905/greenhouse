@@ -237,7 +237,7 @@ func recordStandaloneReview(r *Run, x *Execution) {
 		return
 	}
 	for i := range r.Resolutions {
-		if prior, ok := findingByID(r.Findings, r.Resolutions[i].Finding); r.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
+		if r.Resolutions[i].Reopened == "" && reopens(r.Findings, x.Result.Findings, r.Resolutions[i].Finding) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
@@ -290,12 +290,12 @@ func recordReview(r *Run, x *Execution) {
 	}
 	dismissFindings(r, x.Result.Dismissed)
 	for i := range r.Resolutions {
-		if prior, ok := findingByID(priorFindings, r.Resolutions[i].Finding); r.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
+		if r.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, r.Resolutions[i].Finding) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
 	for i := range p.Resolutions {
-		if prior, ok := findingByID(priorFindings, p.Resolutions[i].Finding); p.Resolutions[i].Reopened == "" && ok && findingReported(prior, x.Result.Findings) {
+		if p.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, p.Resolutions[i].Finding) {
 			p.Resolutions[i].Reopened = x.ID
 		}
 	}

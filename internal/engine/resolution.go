@@ -258,6 +258,22 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		v.Resolutions = nil
 		return nil
 	}
+	// A reviewer can miscopy a 64-character id, so its first 12 characters name the finding.
+	carried := func(id string) string {
+		if want[id] || len(id) < 12 {
+			return id
+		}
+		var matches []string
+		for known := range want {
+			if strings.HasPrefix(known, id[:12]) {
+				matches = append(matches, known)
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0]
+		}
+		return id
+	}
 	counts := map[string]int{}
 	for _, item := range items {
 		var fields map[string]json.RawMessage
@@ -266,7 +282,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		}
 		var finding string
 		if json.Unmarshal(fields["finding"], &finding) == nil && finding != "" {
-			counts[finding]++
+			counts[carried(finding)]++
 		}
 	}
 	valid := make([]ResolutionCheck, 0, len(items))
@@ -276,6 +292,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 			v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution item %d: malformed fields", index+1))
 			continue
 		}
+		c.Finding = carried(c.Finding)
 		if !want[c.Finding] {
 			v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution for unknown finding %s", c.Finding))
 			continue
@@ -473,6 +490,15 @@ func findingReported(prior Finding, reported []Finding) bool {
 	return slices.ContainsFunc(reported, func(finding Finding) bool {
 		return findingSuppresses(prior, finding)
 	})
+}
+
+// A dismissed finding has left the run's list, so only its id can reopen it.
+func reopens(findings, reported []Finding, id string) bool {
+	if prior, ok := findingByID(findings, id); ok {
+		return findingReported(prior, reported)
+	}
+	_, ok := findingByID(reported, id)
+	return ok
 }
 
 func findingByID(findings []Finding, id string) (Finding, bool) {
