@@ -1556,12 +1556,9 @@ func verdictFrom(answer agentAnswer, x *Execution) (*Verdict, error) {
 	if err := uniqueJSON(json.NewDecoder(strings.NewReader(text))); err != nil {
 		return nil, errors.New("ambiguous verdict JSON")
 	}
-	allowed := []string{"head", "verdict", "coverage", "findings"}
+	allowed := []string{"head", "verdict", "coverage", "findings", "resolutions"}
 	if x.Full {
 		allowed = append(allowed, "documentation")
-	}
-	if len(x.Responses) > 0 || len(x.PriorFindings) > 0 {
-		allowed = append(allowed, "resolutions")
 	}
 	fields, err := exactFields([]byte(text), allowed...)
 	if err != nil {
