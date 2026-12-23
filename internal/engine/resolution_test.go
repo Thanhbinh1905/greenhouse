@@ -204,14 +204,14 @@ func TestFixedResponseIsCheckedByTheNextIndependentReview(t *testing.T) {
 
 func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 	t.Parallel()
-	for _, check := range []string{"confirmed", "rejected"} {
+	for _, check := range []string{"confirmed", "rejected", "rejected-then-unreviewed"} {
 		t.Run(check, func(t *testing.T) {
 			bin, repo, home, v := resolutionPipeline(t, "auto")
 			root := filepath.Dir(home)
 			if err := os.WriteFile(filepath.Join(root, "fix-response"), []byte("disputed"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(root, "review-check"), []byte(check), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, "review-check"), []byte(strings.TrimSuffix(check, "-then-unreviewed")), 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(root, "fix-then-review"), []byte("clean"), 0600); err != nil {
@@ -223,6 +223,13 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 				}
 				if err := os.WriteFile(filepath.Join(root, "fix-then-response"), []byte("missing"), 0600); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if check == "rejected-then-unreviewed" {
+				for name, content := range map[string]string{"fix-then-review": "findings", "fix-then-response": "fixed", "fix-remove": filepath.Join(root, "native-bin", "pi")} {
+					if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			if started := mutate(t, bin, repo, home, v, "pipeline", "start", nil); started["outcome"] != "ok" {
@@ -267,6 +274,12 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 				t.Fatalf("a rejected dispute must leave the finding outstanding: %v", run)
 			}
 			screen := terminalOutput(t, bin, repo, home, "q\n")
+			if check == "rejected-then-unreviewed" {
+				if len(p["repairs"].([]any)) != 2 || !strings.Contains(screen, "Response fixed") || !strings.Contains(screen, "Review check pending") || strings.Contains(screen, "Review check rejected") {
+					t.Fatalf("terminal must not show the check of an earlier answer:\n%s", screen)
+				}
+				return
+			}
 			if len(p["repairs"].([]any)) < 2 || strings.Contains(screen, "Response disputed") {
 				t.Fatalf("terminal must not show the answer of an earlier repair:\n%s", screen)
 			}
