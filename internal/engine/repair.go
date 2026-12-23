@@ -589,7 +589,8 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 		return
 	}
 	if len(x.Selected) > 0 {
-		if x.Responses, e = parseResponses(run.answer.Text, x); e != nil {
+		var ignored []string
+		if x.Responses, ignored, e = parseResponseItems(run.answer.Text, x, false); e != nil {
 			fail("fixer-failed", e)
 			return
 		}
@@ -597,13 +598,15 @@ func executeRepair(ctx context.Context, x *Repair, source repository.Identity, c
 			fail("fixer-failed", e)
 			return
 		}
-		if diff == "" && !anyFixed(x.Responses) {
+		if diff == "" && len(x.Responses) > 0 && !anyFixed(x.Responses) {
 			x.Status = "responded-no-change"
-			x.Log = "the fixer disputed or deferred every selected finding without editing; the next independent review checks the responses"
+			x.Log = strings.Join(append([]string{"the fixer made no edit; the next independent review checks its disputes and deferrals"}, ignored...), "; ")
 			save()
 			return
 		}
-		if diff != "" && !anyFixed(x.Responses) {
+		x.Log = strings.Join(append([]string{x.Log}, ignored...), "; ")
+		// An edit may belong to a finding left without a valid answer.
+		if diff != "" && len(x.Responses) == len(x.Selected) && !anyFixed(x.Responses) {
 			fail("fixer-failed", errors.New("the fixer edited the candidate without a fixed resolution response"))
 			return
 		}

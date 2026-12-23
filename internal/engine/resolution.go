@@ -62,18 +62,33 @@ func deferralAuthorities(r *Run) []DeferralAuthority {
 	return out
 }
 
-func parseResponses(text string, x *Repair) ([]ResolutionResponse, error) {
-	return parseResponseItems(text, x, false)
+// A model can miscopy a 64-character id, so its first 8 characters name the finding.
+func namedFinding(known map[string]bool, id string) string {
+	if known[id] || len(id) < 8 {
+		return id
+	}
+	var matches []string
+	for candidate := range known {
+		if strings.HasPrefix(candidate, id[:8]) {
+			matches = append(matches, candidate)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return id
 }
 
-func parseResponseItems(text string, x *Repair, host bool) ([]ResolutionResponse, error) {
+// parseResponseItems refuses a host answer that names an unknown or repeated finding, because the host can send
+// it again. A fixer cannot, so its answer drops those items, leaves their findings open and returns a note on each.
+func parseResponseItems(text string, x *Repair, host bool) ([]ResolutionResponse, []string, error) {
 	fields, err := exactFields([]byte(text), "responses")
 	if err != nil {
-		return nil, errors.New("missing resolution response object")
+		return nil, nil, errors.New("missing resolution response object")
 	}
 	var raw []json.RawMessage
 	if json.Unmarshal(fields["responses"], &raw) != nil {
-		return nil, errors.New("resolution responses must be an array")
+		return nil, nil, errors.New("resolution responses must be an array")
 	}
 	selected := map[string]bool{}
 	for _, f := range x.Selected {
@@ -83,41 +98,54 @@ func parseResponseItems(text string, x *Repair, host bool) ([]ResolutionResponse
 	for _, a := range x.Authorities {
 		authorities[a.ID] = true
 	}
-	seen := map[string]bool{}
+	seen := map[string]ResolutionResponse{}
+	conflicting := map[string]bool{}
+	var ignored []string
 	var out []ResolutionResponse
 	for _, item := range raw {
 		if _, err := exactFields(item, "finding", "response", "reason", "authority"); err != nil {
-			return nil, errors.New("unknown resolution response fields")
+			return nil, nil, errors.New("unknown resolution response fields")
 		}
 		var r ResolutionResponse
 		if decodeStrict(item, &r) != nil {
-			return nil, errors.New("malformed resolution response")
+			return nil, nil, errors.New("malformed resolution response")
 		}
+		if !host {
+			r.Finding = namedFinding(selected, r.Finding)
+			if !selected[r.Finding] {
+				ignored = append(ignored, fmt.Sprintf("ignored resolution response for unknown finding %q", r.Finding))
+				continue
+			}
+		}
+		first, repeated := seen[r.Finding]
 		switch {
 		case !selected[r.Finding]:
-			return nil, fmt.Errorf("resolution response names unselected finding %q", r.Finding)
-		case seen[r.Finding]:
-			return nil, fmt.Errorf("duplicate resolution response for %s", r.Finding)
+			return nil, nil, fmt.Errorf("resolution response names unselected finding %q", r.Finding)
+		case repeated && host:
+			return nil, nil, fmt.Errorf("duplicate resolution response for %s", r.Finding)
 		case host && r.Response != "fixed" && r.Response != "disputed":
-			return nil, fmt.Errorf("host resolution response %q is not fixed or disputed", r.Response)
+			return nil, nil, fmt.Errorf("host resolution response %q is not fixed or disputed", r.Response)
 		case resolutionKinds[r.Response] == "":
-			return nil, fmt.Errorf("resolution response %q is not fixed, disputed or deferred", r.Response)
+			return nil, nil, fmt.Errorf("resolution response %q is not fixed, disputed or deferred", r.Response)
 		case !ValidText(r.Reason) && (!host || r.Response != "fixed" || r.Reason != ""):
-			return nil, fmt.Errorf("resolution response for %s needs a reason", r.Finding)
+			return nil, nil, fmt.Errorf("resolution response for %s needs a reason", r.Finding)
 		case r.Response == "deferred" && !authorities[r.Authority]:
-			return nil, fmt.Errorf("deferred resolution response for %s cites no answered decision", r.Finding)
+			return nil, nil, fmt.Errorf("deferred resolution response for %s cites no answered decision", r.Finding)
 		case r.Response != "deferred" && r.Authority != "":
-			return nil, fmt.Errorf("only a deferred resolution response cites an authority")
+			return nil, nil, fmt.Errorf("only a deferred resolution response cites an authority")
 		}
-		seen[r.Finding] = true
+		if repeated {
+			if first != r && !conflicting[r.Finding] {
+				conflicting[r.Finding] = true
+				ignored = append(ignored, fmt.Sprintf("ignored conflicting resolution responses for %s", r.Finding))
+			}
+			continue
+		}
+		seen[r.Finding] = r
 		out = append(out, r)
 	}
-	for id := range selected {
-		if !host && !seen[id] {
-			return nil, fmt.Errorf("missing resolution response for %s", id)
-		}
-	}
-	return out, nil
+	out = slices.DeleteFunc(out, func(r ResolutionResponse) bool { return conflicting[r.Finding] })
+	return out, ignored, nil
 }
 
 func fixedResponsesEdited(x *Repair) error {
@@ -264,22 +292,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		v.Resolutions = nil
 		return nil
 	}
-	// A reviewer can miscopy a 64-character id, so its first 8 characters name the finding.
-	carried := func(id string) string {
-		if want[id] || len(id) < 8 {
-			return id
-		}
-		var matches []string
-		for known := range want {
-			if strings.HasPrefix(known, id[:8]) {
-				matches = append(matches, known)
-			}
-		}
-		if len(matches) == 1 {
-			return matches[0]
-		}
-		return id
-	}
+	carried := func(id string) string { return namedFinding(want, id) }
 	var ignoredOpen []ResolutionCheck
 	counts := map[string]int{}
 	for _, item := range items {

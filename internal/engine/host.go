@@ -223,7 +223,7 @@ func admitHostReview(r *Run, grant string, responses []ResolutionResponse) error
 		if err != nil {
 			return err
 		}
-		response.Responses, err = parseResponseItems(string(data), response, true)
+		response.Responses, _, err = parseResponseItems(string(data), response, true)
 		if err != nil {
 			return err
 		}
