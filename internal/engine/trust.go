@@ -291,8 +291,8 @@ func narrows(s, base Settings) error {
 	if s.AutoResume == "on" && base.AutoResume == "off" {
 		return errors.New("auto_resume on would expand the per-user choice off")
 	}
-	if !valid(s) {
-		return errors.New(overrideName + ": invalid settings")
+	if err := checkSettings(s); err != nil {
+		return fmt.Errorf("%s: %w", overrideName, err)
 	}
 	return nil
 }
