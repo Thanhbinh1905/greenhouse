@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHostFailedReviewDiagnostics(t *testing.T) {
@@ -320,6 +322,78 @@ func TestHostPartialReviewReportsFinalUncoveredPaths(t *testing.T) {
 			}
 			if has(stringsOf(settled["actions"]), "accept-head") {
 				t.Fatalf("partial review offers accept-head: %v", settled["actions"])
+			}
+		})
+	}
+}
+
+func TestHostFollowupPassReportsEarlierPassesOnce(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, second, status, reason string
+		calls                        int
+	}{
+		{"cancelled", "time.sleep(30)", "clean-review", "", 3},
+		{"inconclusive", "sys.exit(1)", "partial-review", "crash", 3},
+		{"not-admitted", "", "partial-review", "", 1},
+		{"quota", "print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'error','errorMessage':'429: quota exhausted'}}));sys.exit(0)", "partial-review", "quota", 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			bin, repo, home := fixture(t)
+			root := filepath.Dir(home)
+			target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
+			writeFixtureFile(t, repo, "a.txt", "review me\n")
+			writeFixtureFile(t, repo, "b.txt", "review me\n")
+			commitReviewFixture(t, repo, "two paths")
+			installFake(t, home, `n=open(root+'/invocations').read().count('invoked')
+if n==1:
+ while not os.path.exists(root+'/release'): time.sleep(0.01)
+elif b['Paths']==['b.txt']:
+ `+cmp.Or(c.second, "pass")+`
+v={'head':b['Head'],'verdict':'findings','coverage':['a.txt'],'findings':[{'id':'x','priority':'P2','origin':'correctness','file':'a.txt','start':1,'end':1,'explanation':'Wrong line','action':'Fix it','rule':'','head':b['Head']}]} if n==1 else {'head':b['Head'],'verdict':'clean','coverage':b['Paths'],'findings':[]}
+print(json.dumps({'type':'message_end','message':{'role':'assistant','provider':'fixture','model':'model','stopReason':'stop','content':[{'type':'text','text':json.dumps(v)}]}}))
+print(json.dumps({'type':'agent_settled','aborted':False}))
+sys.exit(0)`)
+			v := axi(t, bin, repo, home, `{"version":2,"op":"attach","host":{"name":"fake-host","id":"task-7"}}`)
+			settings := map[string]any{"mode": "auto", "preset": "one-pass", "limit": 3, "rules": []string{"unslop"}, "reviewer_backend": "pi", "reviewer_model": "fixture/model", "fixer_backend": "pi", "fixer_model": "fixture/model"}
+			for _, step := range []struct {
+				op    string
+				extra map[string]any
+			}{{"apply", map[string]any{"settings": settings}}, {"resolve-rules", nil}, {"prepare", map[string]any{"intent": "Review sample change", "target": target}}, {"review", map[string]any{"grant": "round-1"}}} {
+				if v = hostCall(t, bin, repo, home, v, step.op, step.op, step.extra); v["outcome"] != "ok" {
+					t.Fatalf("host %s: %v", step.op, v)
+				}
+			}
+			calls := func() int { return countLines(t, filepath.Join(root, "invocations"))["invoked"] }
+			waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(map[string]any) bool { return calls() == 1 }, "first pass did not start")
+			if c.name == "not-admitted" {
+				pi := filepath.Join(root, "native-bin", "pi")
+				if err := os.Rename(pi, pi+".gone"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFixtureFile(t, root, "release", "")
+			if c.name == "cancelled" {
+				v = waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(map[string]any) bool { return calls() == 2 }, "follow-up pass did not start")
+				hostCall(t, bin, repo, home, v, "cancel", "cancel", nil)
+				v = hostSettle(t, bin, repo, home)
+				if v = hostCall(t, bin, repo, home, v, "review", "review-again", map[string]any{"grant": "round-2"}); v["outcome"] != "ok" {
+					t.Fatalf("second review: %v", v)
+				}
+			}
+			settled := hostSettle(t, bin, repo, home)
+			result := settled["host_result"].(map[string]any)
+			stored := runOf(t, settled)["review"].(map[string]any)["result"].(map[string]any)
+			coverage, findings, uncovered := []string{"a.txt"}, 1, 1
+			if c.name == "cancelled" {
+				coverage, findings, uncovered = []string{"a.txt", "b.txt"}, 0, 0
+			}
+			paths, _ := result["uncovered"].([]any)
+			reason, _ := result["reason"].(string)
+			_, failed := result["failure"]
+			if result["status"] != c.status || reason != c.reason || failed != (c.name == "quota") || !slices.Equal(stringsOf(stored["coverage"]), coverage) || len(result["findings"].([]any)) != findings || len(paths) != uncovered || calls() != c.calls {
+				t.Fatalf("reviewer calls = %d, want %d; host_result = %v; stored result = %v", calls(), c.calls, result, stored)
 			}
 		})
 	}

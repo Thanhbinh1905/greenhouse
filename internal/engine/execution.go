@@ -226,6 +226,7 @@ func admitReviewAgain(r *Run) error {
 		return e
 	}
 	x.Grant = grant
+	clearFollowup(r)
 	r.SettledAt = ""
 	r.Review = x
 	setRunStage(r, "independent-review")
