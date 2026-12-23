@@ -546,7 +546,7 @@ func reviewFinalizationInput(x *Execution, first reviewOutcome, nearLimit bool) 
 		return nil, fmt.Errorf("decode original review input: %w", err)
 	}
 	input := map[string]any{}
-	for _, key := range []string{"Head", "Paths", "Contract"} {
+	for _, key := range []string{"Head", "Paths", "PriorFindings", "Responses", "Contract"} {
 		if value := metadata[key]; len(value) > 0 {
 			var decoded any
 			if err := json.Unmarshal(value, &decoded); err != nil {

@@ -1179,3 +1179,16 @@ func TestToolCallWatchBoundsPartialLine(t *testing.T) {
 		t.Fatalf("bounded output retained %d bytes, want at most 32", output.Len())
 	}
 }
+
+func TestReviewFinalizationRestatesCarriedFindings(t *testing.T) {
+	x := &Execution{Input: []byte("{\"Head\":\"head\",\"PriorFindings\":[{\"id\":\"earlier\"}],\"Responses\":[{\"finding\":\"earlier\"}]}\n\nDiff:\nchange")}
+	input, err := reviewFinalizationInput(x, reviewOutcome{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"PriorFindings":[{"id":"earlier"}]`, `"Responses":[{"finding":"earlier"}]`} {
+		if !strings.Contains(string(input), field) {
+			t.Fatalf("finalization input lacks %s: %s", field, input)
+		}
+	}
+}
