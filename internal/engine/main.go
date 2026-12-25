@@ -2216,7 +2216,7 @@ func settleHostReviewFindings(r *Run, result *Verdict, status string) {
 	}
 	r.Findings = append([]Finding(nil), result.Findings...)
 	for _, prior := range r.HostHistory {
-		if (prior.State == "open" || prior.State == "not-answered") && !findingReported(prior.Finding, r.Findings) {
+		if (prior.State == "open" || prior.State == "not-answered") && !slices.ContainsFunc(r.Findings, func(f Finding) bool { return findingSuppresses(prior.Finding, f) }) {
 			r.Findings = append(r.Findings, prior.Finding)
 		}
 	}
@@ -2355,7 +2355,7 @@ func finishReview(r *Run, done reviewOutcome) {
 			for _, prior := range r.Review.PriorFindings {
 				if i := slices.IndexFunc(r.HostHistory, func(item PriorFinding) bool { return item.ID == prior.ID }); i >= 0 {
 					check, answered := checks[prior.ID]
-					if reported := findingReported(prior.Finding, done.Result.Findings); reported {
+					if reported := findingReported(prior.ID, done.Result.Findings); reported {
 						r.HostHistory[i].State = "open"
 					} else if !answered {
 						r.HostHistory[i].State = stateForMissingHostResolution(r.HostHistory[i].State)
@@ -2439,6 +2439,10 @@ func reviewArgsMatch(x *Execution) bool {
 	schemas := []string{verdictSchema(x.Full, len(x.PriorFindings) > 0 || len(x.Responses) > 0), verdictSchema(x.Full, len(x.Responses) > 0)}
 	if len(x.Responses) > 0 {
 		schemas = append(schemas, earlierVerdictSchema(x.Full))
+	}
+	// A review saved before findings had repeats still verifies.
+	for _, schema := range slices.Clone(schemas) {
+		schemas = append(schemas, strings.Replace(schema, `"repeats":{"items":{"type":"string"},"type":"array"},`, "", 1))
 	}
 	for _, schema := range schemas {
 		expected, err := buildArgs(schema)

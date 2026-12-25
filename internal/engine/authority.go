@@ -237,7 +237,7 @@ func recordStandaloneReview(r *Run, x *Execution) {
 		return
 	}
 	for i := range r.Resolutions {
-		if r.Resolutions[i].Reopened == "" && reopens(r.Findings, x.Result.Findings, r.Resolutions[i].Finding) {
+		if r.Resolutions[i].Reopened == "" && findingReported(r.Resolutions[i].Finding, x.Result.Findings) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
@@ -250,7 +250,7 @@ func recordStandaloneReview(r *Run, x *Execution) {
 		}
 		check, answered := checks[prior.ID]
 		repair := answeredBy(responder, x, prior.ID)
-		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.Finding, x.Result.Findings), repair))
+		r.Resolutions = append(r.Resolutions, reviewedResolution(prior.Finding, x, check, answered, findingReported(prior.ID, x.Result.Findings), repair))
 	}
 }
 
@@ -292,7 +292,6 @@ func recordReview(r *Run, x *Execution) {
 	carried, informational := Outstanding(r)
 	carried = append(carried, informational...)
 	index := map[string]int{}
-	priorFindings := slices.Clone(r.Findings)
 	for i, f := range r.Findings {
 		index[f.ID] = i
 	}
@@ -307,12 +306,12 @@ func recordReview(r *Run, x *Execution) {
 	}
 	dismissFindings(r, x.Result.Dismissed)
 	for i := range r.Resolutions {
-		if r.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, r.Resolutions[i].Finding) {
+		if r.Resolutions[i].Reopened == "" && findingReported(r.Resolutions[i].Finding, x.Result.Findings) {
 			r.Resolutions[i].Reopened = x.ID
 		}
 	}
 	for i := range p.Resolutions {
-		if p.Resolutions[i].Reopened == "" && reopens(priorFindings, x.Result.Findings, p.Resolutions[i].Finding) {
+		if p.Resolutions[i].Reopened == "" && findingReported(p.Resolutions[i].Finding, x.Result.Findings) {
 			p.Resolutions[i].Reopened = x.ID
 		}
 	}
@@ -328,7 +327,7 @@ func recordReview(r *Run, x *Execution) {
 		if repair == "" {
 			repair = repairForFinding(p, finding)
 		}
-		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, findingReported(finding, x.Result.Findings), repair))
+		p.Resolutions = append(p.Resolutions, reviewedResolution(finding, x, check, answered, findingReported(finding.ID, x.Result.Findings), repair))
 	}
 }
 

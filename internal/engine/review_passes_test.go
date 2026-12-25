@@ -31,7 +31,7 @@ func TestMergedReviewPassesRejectResolutionReportedByAnotherPass(t *testing.T) {
 	prior := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "sample.go", Start: 4, End: 4}}
 	passes := []reviewOutcome{
 		{Status: "clean-review", Result: &Verdict{Verdict: "clean", Coverage: []string{"sample.go"}, Findings: []Finding{}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "sample.go", Start: 4, End: 4}}}},
-		{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Coverage: []string{"sample.go"}, Findings: []Finding{{ID: "new-p0", Priority: "P0", File: "sample.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "sample.go", Start: 4, End: 4}}}},
+		{Status: "outstanding-findings", Result: &Verdict{Verdict: "findings", Coverage: []string{"sample.go"}, Findings: []Finding{{ID: "new-p0", Repeats: []string{prior.ID}, Priority: "P0", File: "sample.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "sample.go", Start: 4, End: 4}}}},
 	}
 	merged := mergeReviewPassResults(passes, []string{"sample.go"}, []PriorFinding{prior})
 	if merged.Result.Resolutions[0].Check != "rejected" {
