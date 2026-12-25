@@ -618,7 +618,7 @@ func TestRethinkCarriesFindingsAndResolutionState(t *testing.T) {
 		t.Fatalf("successor PR body lost carried resolution: %s", body)
 	}
 	reported := fixed
-	reported.ID, reported.Priority = "new-finding", "P0"
+	reported.ID, reported.Repeats = "new-finding", []string{fixed.ID}
 	recordReview(next, &Execution{ID: "later-review", Result: &Verdict{Findings: []Finding{reported}}})
 	if kinds := ResolvedKinds(next); len(kinds) != 0 {
 		t.Fatalf("a later report did not reopen the carried fixed finding: %v", kinds)

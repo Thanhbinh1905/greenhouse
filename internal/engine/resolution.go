@@ -44,7 +44,7 @@ type DeferralAuthority struct {
 
 const responseContract = `Finish with only a JSON object {"responses":[{"finding":"selected finding id","response":"fixed|disputed|deferred","reason":"what changed, or why not","authority":"Authorities id, deferred only"}]} holding exactly one response per Selected finding. Use fixed only after editing the candidate to resolve the finding, disputed when the finding is not a real defect, and deferred only when an Authorities entry covers postponing it. A dispute or deferral is not a fix; leave its lines unchanged. Edit only to resolve a finding you answer fixed, and change only the lines that resolution requires. Unselected findings are out of scope: leave every other line as it is, even one that seems to break a criterion or hold another defect. Criteria apply to the lines you change.`
 
-const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, check resolved means the current candidate resolves the finding; cite candidate lines touched by changes since the finding first_head (its head when it has none), or since the review base only when that head cannot be read, the candidate-side deletion position for deleted lines, or the prior file range when the file was deleted. For disputed, resolved means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, resolved means the cited Decision covers postponing it; no code citation is needed. Resolved checks need a kind and reason. Report a defect that remains as a finding again.`
+const resolutionContract = ` Responses holds the fixer's answer to each prior finding. Return a resolutions item for each response when possible. A missing item leaves the finding open and does not fail the review. For fixed, check resolved means the current candidate resolves the finding; cite candidate lines touched by changes since the finding first_head (its head when it has none), or since the review base only when that head cannot be read, the candidate-side deletion position for deleted lines, or the prior file range when the file was deleted. For disputed, resolved means the prior finding was not a real defect; cite its original file and overlapping lines. For deferred, resolved means the cited Decision covers postponing it; no code citation is needed. Resolved checks need a kind and reason. Report a defect that remains as a finding again, with the prior finding id in its repeats.`
 
 var resolutionKinds = map[string]string{"fixed": "fixed", "disputed": "dispute-upheld", "deferred": "deferred"}
 
@@ -279,13 +279,6 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		want[response.Finding] = true
 		responseKinds[response.Finding] = resolutionKinds[response.Response]
 	}
-	reported := map[string]bool{}
-	for _, finding := range v.Findings {
-		reported[finding.ID] = true
-	}
-	for id, prior := range priorByID {
-		reported[id] = findingReported(prior, v.Findings)
-	}
 	var items []json.RawMessage
 	if json.Unmarshal(raw, &items) != nil {
 		v.Diagnostics = append(v.Diagnostics, "ignored resolution answer: resolutions must be an array")
@@ -347,7 +340,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 				continue
 			}
 			prior, hasPrior := priorByID[c.Finding]
-			if hasPrior && (reported[c.Finding] || resolutionReported(prior, c, v.Findings)) {
+			if hasPrior && findingReported(c.Finding, v.Findings) {
 				c.Check, c.Reported = "rejected", true
 			} else if c.Kind != "deferred" && (!hasPrior || !resolutionEvidenceExists(x, prior, c)) {
 				v.Diagnostics = append(v.Diagnostics, fmt.Sprintf("ignored resolution for %s: code evidence %s:%d-%d is missing, unchanged or invalid", c.Finding, c.File, c.Start, c.End))
@@ -361,7 +354,7 @@ func validateResolutions(fields map[string]json.RawMessage, v *Verdict, x *Execu
 		v.Answers = append(slices.Clone(valid), ignoredOpen...)
 	}
 	for _, c := range valid {
-		if c.Check != "confirmed" || c.Kind != "not-a-problem" || responseKinds[c.Finding] != "" || reported[c.Finding] {
+		if c.Check != "confirmed" || c.Kind != "not-a-problem" || responseKinds[c.Finding] != "" || findingReported(c.Finding, v.Findings) {
 			continue
 		}
 		prior, ok := priorByID[c.Finding]
@@ -575,25 +568,8 @@ func diffRangeTouches(diff string, start, end int) bool {
 	return false
 }
 
-func resolutionReported(prior Finding, check ResolutionCheck, reported []Finding) bool {
-	return slices.ContainsFunc(reported, func(finding Finding) bool {
-		return finding.ID == prior.ID || finding.File == check.File && finding.Start <= check.End && check.Start <= finding.End && priorityRank(finding.Priority) <= priorityRank(prior.Priority)
-	})
-}
-
-func findingReported(prior Finding, reported []Finding) bool {
-	return slices.ContainsFunc(reported, func(finding Finding) bool {
-		return findingSuppresses(prior, finding)
-	})
-}
-
-// A dismissed finding has left the run's list, so only its id can reopen it.
-func reopens(findings, reported []Finding, id string) bool {
-	if prior, ok := findingByID(findings, id); ok {
-		return findingReported(prior, reported)
-	}
-	_, ok := findingByID(reported, id)
-	return ok
+func findingReported(id string, reported []Finding) bool {
+	return slices.ContainsFunc(reported, func(f Finding) bool { return f.ID == id || slices.Contains(f.Repeats, id) })
 }
 
 func firstHead(f Finding) string {
@@ -612,15 +588,16 @@ func inheritFirstHeads(reported []Finding, prior []PriorFinding, known []Finding
 	}
 	for i := range reported {
 		f := &reported[i]
-		original, ok := findingByID(earlier, f.ID)
-		if !ok {
-			j := slices.IndexFunc(earlier, func(e Finding) bool { return findingSuppresses(e, *f) })
-			if j < 0 {
-				continue
-			}
-			original = earlier[j]
+		j := slices.IndexFunc(earlier, func(e Finding) bool { return e.ID == f.ID })
+		if j < 0 {
+			j = slices.IndexFunc(earlier, func(e Finding) bool { return slices.Contains(f.Repeats, e.ID) })
 		}
-		f.FirstHead = firstHead(original)
+		if j < 0 {
+			j = slices.IndexFunc(earlier, func(e Finding) bool { return findingSuppresses(e, *f) })
+		}
+		if j >= 0 {
+			f.FirstHead = firstHead(earlier[j])
+		}
 	}
 }
 
@@ -634,7 +611,7 @@ func findingByID(findings []Finding, id string) (Finding, bool) {
 }
 
 func findingSuppresses(prior, reported Finding) bool {
-	return prior.ID == reported.ID || prior.File == reported.File && prior.Start <= reported.End && reported.Start <= prior.End && priorityRank(reported.Priority) <= priorityRank(prior.Priority)
+	return findingReported(prior.ID, []Finding{reported}) || prior.File == reported.File && prior.Start <= reported.End && reported.Start <= prior.End && priorityRank(reported.Priority) <= priorityRank(prior.Priority)
 }
 
 func ResolvedKinds(r *Run) map[string]string {

@@ -533,7 +533,7 @@ func reviewShards(ctx context.Context, x *Execution, source *shardSource, plan [
 				result.Resolutions, result.Answers, result.Dismissed, result.DismissalReasons, result.Conflicts = nil, nil, nil, nil, nil
 				result.Head = x.Rules.Candidate
 				for j := range result.Findings {
-					result.Findings[j].Head = x.Rules.Candidate
+					result.Findings[j].Head, result.Findings[j].Repeats = x.Rules.Candidate, nil
 				}
 				record.Shards[i].Result = &result
 			}

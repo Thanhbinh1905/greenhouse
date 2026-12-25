@@ -131,9 +131,14 @@ func addMergedFinding(findings []Finding, finding Finding) []Finding {
 		}
 		start, end := min(prior.Start, finding.Start), max(prior.End, finding.End)
 		if priorityRank(prior.Priority) <= priorityRank(finding.Priority) {
-			finding = prior
+			finding, prior = prior, finding
 		}
 		finding.Start, finding.End = start, end
+		// The dropped report may be the only one that names an earlier finding.
+		if prior.ID != finding.ID {
+			finding.Repeats = append(slices.Clone(finding.Repeats), prior.ID)
+		}
+		finding.Repeats = firstByKey(append(finding.Repeats, prior.Repeats...), func(id string) string { return id })
 	}
 	return append(kept, finding)
 }

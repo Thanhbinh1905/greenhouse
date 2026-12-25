@@ -257,7 +257,7 @@ func TestAFindingOneShardReportsStaysOpen(t *testing.T) {
 	part := func(result *Verdict) reviewOutcome { return reviewOutcome{Status: "clean-review", Result: result} }
 	got := settleShardReview([]reviewOutcome{
 		part(&Verdict{Resolutions: []ResolutionCheck{{Finding: finding.ID, Check: "confirmed", Kind: "fixed", File: "b.go", Start: 7, End: 7}}}),
-		part(&Verdict{Findings: []Finding{{ID: "again", Priority: "P1", File: "b.go", Start: 7, End: 7}}}),
+		part(&Verdict{Findings: []Finding{{ID: "again", Repeats: []string{finding.ID}, Priority: "P1", File: "b.go", Start: 7, End: 7}}}),
 	}, []PriorFinding{{Finding: finding, State: "open"}})
 	if check := got.Result.Resolutions[0]; check.Check != "rejected" {
 		t.Fatalf("a finding reported at the cited lines was closed: %+v", check)

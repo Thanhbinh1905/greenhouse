@@ -44,7 +44,7 @@ func TestPriorFindingsAreAssignedToOneReviewPart(t *testing.T) {
 
 func TestReportedSevereFindingRejectsResolutionFromAnotherPart(t *testing.T) {
 	prior := PriorFinding{Finding: Finding{ID: "prior", Priority: "P1", File: "shared.go", Start: 4, End: 4}}
-	verdict := &Verdict{Findings: []Finding{{ID: "new-p0", Priority: "P0", File: "shared.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "other.go", Start: 8, End: 8}}}
+	verdict := &Verdict{Findings: []Finding{{ID: "new-p0", Repeats: []string{prior.ID}, Priority: "P0", File: "shared.go", Start: 4, End: 4}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed", File: "other.go", Start: 8, End: 8}}}
 	rejectReportedResolutions(verdict, []PriorFinding{prior})
 	if verdict.Resolutions[0].Check != "rejected" {
 		t.Fatalf("a severe finding in another part did not reopen the prior: %+v", verdict.Resolutions)

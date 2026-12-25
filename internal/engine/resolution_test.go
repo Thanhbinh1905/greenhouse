@@ -416,7 +416,7 @@ print(json.dumps({'type':'agent_settled','aborted':False}))
 	}
 }
 
-func TestWeakerOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) {
+func TestOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) {
 	_, repo, _ := fixture(t)
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("original\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -441,13 +441,15 @@ func TestWeakerOverlappingFindingDoesNotRejectConfirmedResolution(t *testing.T) 
 	x := &Execution{Source: submitted, Rules: InputIdentity{Candidate: submitted.Head}, ReviewBase: base, PriorFindings: []PriorFinding{{Finding: prior}}}
 	for _, test := range []struct {
 		name, id, priority, want string
+		repeats                  []string
 	}{
 		{name: "weaker overlap", id: "new-p2", priority: "P2", want: "confirmed"},
-		{name: "stronger overlap", id: "new-p0", priority: "P0", want: "rejected"},
+		{name: "stronger overlap", id: "new-p0", priority: "P0", want: "confirmed"},
+		{name: "named repeat", id: "new-p3", priority: "P3", want: "rejected", repeats: []string{prior.ID}},
 		{name: "same finding", id: prior.ID, priority: "P3", want: "rejected"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			v := &Verdict{Findings: []Finding{{ID: test.id, Priority: test.priority, File: "sample.txt", Start: 1, End: 1}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed the behavior", File: "sample.txt", Start: 1, End: 1}}}
+			v := &Verdict{Findings: []Finding{{ID: test.id, Repeats: test.repeats, Priority: test.priority, File: "sample.txt", Start: 1, End: 1}}, Resolutions: []ResolutionCheck{{Finding: prior.ID, Check: "confirmed", Kind: "fixed", Reason: "fixed the behavior", File: "sample.txt", Start: 1, End: 1}}}
 			fields := map[string]json.RawMessage{"resolutions": json.RawMessage(`[{"finding":"prior","check":"confirmed","kind":"fixed","reason":"fixed the behavior","file":"sample.txt","start":1,"end":1}]`)}
 			if err := validateResolutions(fields, v, x); err != nil || len(v.Resolutions) != 1 || v.Resolutions[0].Check != test.want {
 				t.Fatalf("overlap resolution = %v %+v, want %s", err, v.Resolutions, test.want)
