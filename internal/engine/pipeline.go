@@ -721,6 +721,9 @@ func admitPipeline(s *Store, r *Run) error {
 	if p == nil || r.Configs[len(r.Configs)-1].Settings.Preset != "full" {
 		return errors.New("prepare under the full preset first")
 	}
+	if refused := s.ApplyRefused[Digest([]string{r.Submitted.Repository, r.Submitted.Worktree})]; refused != "" {
+		return errors.New(refused)
+	}
 	if p.Status == "ci-ready" || p.Handback == "handed-back" {
 		return errors.New("pipeline already reached CI readiness")
 	}

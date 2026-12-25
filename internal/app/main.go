@@ -38,9 +38,9 @@ Apply settings to the current run (JSON on stdin only):
   echo '{"version":2,"op":"attach"}' | greenhouse axi
   Copy run_id, input_id, gate_id and token (sent as expected) from the answer;
   run.configs[-1].settings holds the current settings. Send all of them back
-  with your changes, a reason and a new action_id:
+  with your changes, a reason and an action_id no other run has used:
   {"version":2,"op":"apply","run_id":"<run_id>","input_id":"<input_id>",
-   "gate_id":"<gate_id>","expected":"<token>","action_id":"apply-1",
+   "gate_id":"<gate_id>","expected":"<token>","action_id":"apply-<token>",
    "reason":"select the review model",
    "settings":{"mode":"auto","preset":"one-pass","limit":4,
     "rules":["unslop","no-comments"],

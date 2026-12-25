@@ -58,6 +58,7 @@ Every mutation except `trust` and `migrate` uses the same run, input, gate, toke
 
 - `resolve-rules`, `review` and `cancel` need no settings and no reason.
 - `apply` and `save` need a reason and a settings object with `mode`, `preset`, `limit` and `rules`. Omitted backend, model and `executor_timeout` fields keep their current values.
+- After a refused `apply`, the run refuses to review, repair or continue until an `apply` succeeds. The refusal repeats the reason. `new` starts a run without this block. A one-pass repair locks the settings, so a refused `apply` does not block that run. An `apply` without a run creates the run and is refused; send it again with the returned identities.
 - `save` takes `"target":"user"` (the default) or `"target":"repository"`.
 - `new` retains previous evidence and uses saved defaults.
 
@@ -79,7 +80,7 @@ An unknown executor or writer outcome blocks replacement until an explicit [reco
 
 Replay an identical mutation with the same action ID to get its recorded result, even after a reconnect or restart. This works while the receipt is retained; see [storage limits](state.md#assumptions-and-limits). After pruning, inspect the current run before retrying.
 
-- Reusing an action ID with different input is refused.
+- Action IDs are shared by every run in the state directory. Reusing one with different input is refused; the error names the run that used it.
 - A new action ID needs the current token.
 - A recorded result may describe an older snapshot, so inspect the active run after a replay.
 

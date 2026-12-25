@@ -252,6 +252,7 @@ type Store struct {
 	DefaultsSource string             `json:"defaults_source"`
 	Runs           map[string]*Run    `json:"runs"`
 	Slots          map[string]string  `json:"slots"`
+	ApplyRefused   map[string]string  `json:"apply_refused"`
 	RunIndex       map[string]bool    `json:"run_index,omitempty"`
 	Pushes         pushIndex          `json:"pushes"`
 	Retention      retentionIndex     `json:"diagnostic_retention,omitempty"`
@@ -425,7 +426,7 @@ func repairUnknown(repair *Repair) bool {
 }
 
 func load(h string) (*Store, error) {
-	s := &Store{home: h, Version: 1, Defaults: Settings{Mode: "auto", Preset: "one-pass", Limit: 4, Rules: []string{"unslop", "no-comments"}, ReviewerBackend: defaultAgent(), FixerBackend: defaultAgent(), ExecutorTimeout: "45m"}, DefaultsSource: "built-in default", Runs: map[string]*Run{}, Slots: map[string]string{}, Receipts: map[string]Receipt{}, Trust: map[string]Trust{}}
+	s := &Store{home: h, Version: 1, Defaults: Settings{Mode: "auto", Preset: "one-pass", Limit: 4, Rules: []string{"unslop", "no-comments"}, ReviewerBackend: defaultAgent(), FixerBackend: defaultAgent(), ExecutorTimeout: "45m"}, DefaultsSource: "built-in default", Runs: map[string]*Run{}, Slots: map[string]string{}, ApplyRefused: map[string]string{}, Receipts: map[string]Receipt{}, Trust: map[string]Trust{}}
 	b, e := os.ReadFile(filepath.Join(h, "state.json"))
 	if os.IsNotExist(e) {
 		return s, nil
@@ -919,6 +920,10 @@ func reasonRequired(op string) string {
 }
 func handle(s *Store, q Request) Response {
 	v := handleRequest(s, q)
+	if r := s.Runs[v.RunID]; r != nil && q.Op == "apply" && v.Outcome == "refused" && (r.Host == nil && q.Host == nil || sameHost(r.Host, q.Host)) {
+		s.ApplyRefused[Digest([]string{r.Submitted.Repository, r.Submitted.Worktree})] = "the last apply was refused, so the run still has its earlier models (" + v.Error + "); send apply again, or start a new run to use the defaults"
+		cancelAutoResume(r, "axi")
+	}
 	if v.Run != nil && v.Run.Host != nil && !sameHost(v.Run.Host, q.Host) {
 		v.Actions = []string{"attach", "inspect"}
 	}
@@ -1021,17 +1026,16 @@ func handleRequest(s *Store, q Request) Response {
 		v.Transcript = transcript
 		return v
 	}
+	if r == nil && (q.Op == "attach" || q.Op == "apply") && hostRefusal(r, q) == "" {
+		r = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "created", Actor: "client"}}, Host: q.Host}
+		setRunStage(r, "intent")
+		s.Runs[r.ID] = r
+		s.Slots[slot] = r.ID
+		delete(s.ApplyRefused, slot)
+	}
 	if q.Op == "attach" || q.Op == "inspect" {
-		if q.Op == "attach" && q.Host != nil {
-			if refusal := hostRefusal(r, q); refusal != "" {
-				return fail(refusal, r)
-			}
-		}
-		if r == nil && q.Op == "attach" {
-			r = &Run{StartedAt: time.Now().UTC().Format(time.RFC3339), ID: opaque(), Input: opaque(), Token: opaque(), Submitted: id, Candidate: id.Head, Status: "unconfigured", Configs: []Snapshot{initialSnapshot(s, id)}, Events: []Event{{Kind: "created", Actor: "client"}}, Host: q.Host}
-			setRunStage(r, "intent")
-			s.Runs[r.ID] = r
-			s.Slots[slot] = r.ID
+		if refusal := hostRefusal(r, q); q.Op == "attach" && q.Host != nil && refusal != "" {
+			return fail(refusal, r)
 		}
 		return view(s, r)
 	}
@@ -1050,7 +1054,7 @@ func handleRequest(s *Store, q Request) Response {
 		return fail("action receipt unavailable: "+err.Error(), r)
 	} else if ok {
 		if receipt.Digest != d {
-			return fail("action_id reused with different input", r)
+			return fail("action_id reused with different input: action ids are shared by every run, and run "+receipt.Result.RunID+" already used "+q.Action+"; send a new action_id", r)
 		}
 		replay := receipt.Result
 		replay.replayed = true
@@ -1106,6 +1110,9 @@ func handleRequest(s *Store, q Request) Response {
 		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
 	}
 	replaces := q.Op == "new" || q.Op == "rerun-from-start" || q.Op == "recover" && q.Choice == "new-run" || q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
+	if refused := s.ApplyRefused[slot]; refused != "" && !replaces && (r.Repair == nil || r.Pause != nil) && slices.Contains([]string{"review", "repair", "pipeline", "validate", "resolve-conflict", "decide", "resume", "rerun"}, q.Op) {
+		return fail(refused, r)
+	}
 	var work candidateWork
 	if replaces && !executionActive(r) {
 		work = ownedWork(r)
@@ -1357,13 +1364,8 @@ func handleRequest(s *Store, q Request) Response {
 			old := r.Configs[len(r.Configs)-1].Settings
 			if r.Reviewer != nil && (old.ReviewerModel != q.Settings.ReviewerModel || old.ReviewerEffort != q.Settings.ReviewerEffort || old.ReviewerBackend != q.Settings.ReviewerBackend) {
 				cfg, err := trustedAgent(q.Settings.ReviewerBackend, q.Settings.ReviewerModel, q.Settings.ReviewerEffort)
-				if err != nil && q.Settings.ReviewerBackend != BackendPi {
-					return fail(err.Error(), r)
-				}
 				if err != nil {
-					cfg = *r.Reviewer
-					cfg.Model = q.Settings.ReviewerModel
-					cfg.Effort = q.Settings.ReviewerEffort
+					return fail(err.Error(), r)
 				}
 				r.Reviewer = &cfg
 				if r.Review != nil && r.Review.Status != "paused" {
@@ -1371,6 +1373,7 @@ func handleRequest(s *Store, q Request) Response {
 				}
 			}
 			r.Configs = append(r.Configs, nextSnapshot(r.Configs[len(r.Configs)-1], *q.Settings, sourceRunLocal))
+			delete(s.ApplyRefused, slot)
 			for _, role := range []struct{ name, fromBackend, fromModel, toBackend, toModel string }{{"reviewer", old.ReviewerBackend, old.ReviewerModel, q.Settings.ReviewerBackend, q.Settings.ReviewerModel}, {"fixer", old.FixerBackend, old.FixerModel, q.Settings.FixerBackend, q.Settings.FixerModel}} {
 				if role.fromBackend != role.toBackend || role.fromModel != role.toModel {
 					r.Events = append(r.Events, Event{Kind: "backend-switch", Actor: actor, Reason: role.name + ": " + q.Reason, From: role.fromBackend + " " + role.fromModel, To: role.toBackend + " " + role.toModel})
@@ -1405,6 +1408,7 @@ func handleRequest(s *Store, q Request) Response {
 		r = next
 		s.Runs[r.ID] = r
 		s.Slots[slot] = r.ID
+		delete(s.ApplyRefused, slot)
 	}
 	if !crossHostNew {
 		cancelAutoResume(paused, actor)
