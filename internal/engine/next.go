@@ -180,7 +180,7 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 	if moved || w.Altered || p != nil && !passedEveryGate(p) && !released(p) && planChanged(s, r) {
 		return freshCommand(r, w.Owned, "")
 	}
-	if s.ApplyRefused[Digest([]string{r.Submitted.Repository, r.Submitted.Worktree})] != "" {
+	if s.ApplyRefused[Digest([]string{r.Submitted.Repository, r.Submitted.Worktree})] != "" && (r.Repair == nil || r.Pause != nil) {
 		return "greenhouse --help"
 	}
 	if r.Pause != nil {

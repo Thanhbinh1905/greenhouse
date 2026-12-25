@@ -1110,7 +1110,7 @@ func handleRequest(s *Store, q Request) Response {
 		return fail("run is unverifiable because the "+r.Review.Unverifiable+"; start a new run", r)
 	}
 	replaces := q.Op == "new" || q.Op == "rerun-from-start" || q.Op == "recover" && q.Choice == "new-run" || q.Op == "decide" && (q.Choice == "discard" || q.Choice == "rethink")
-	if refused := s.ApplyRefused[slot]; refused != "" && !replaces && slices.Contains([]string{"review", "repair", "pipeline", "validate", "resolve-conflict", "decide", "resume", "rerun"}, q.Op) {
+	if refused := s.ApplyRefused[slot]; refused != "" && !replaces && (r.Repair == nil || r.Pause != nil) && slices.Contains([]string{"review", "repair", "pipeline", "validate", "resolve-conflict", "decide", "resume", "rerun"}, q.Op) {
 		return fail(refused, r)
 	}
 	var work candidateWork
