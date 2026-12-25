@@ -287,6 +287,45 @@ func TestDisputeIsNeverCountedAsAFix(t *testing.T) {
 	}
 }
 
+func TestOnlyTheReviewerSettlesAnAuthorDispute(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ check, review, kind, status string }{
+		{"confirmed", "clean", "dispute-upheld", "locally-ready"},
+		{"rejected", "findings", "rejected", "needs-decision"},
+	} {
+		t.Run(tc.check, func(t *testing.T) {
+			bin, repo, home, v := resolutionPipeline(t, "ask")
+			root := filepath.Dir(home)
+			if started := mutate(t, bin, repo, home, v, "pipeline", "start", nil); started["outcome"] != "ok" {
+				t.Fatal(started)
+			}
+			parked := waitPipeline(t, bin, repo, home)
+			for name, content := range map[string]string{"review-check": tc.check, "review-mode": tc.review} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if unknown := decide(t, bin, repo, home, parked, "unknown", "dispute", map[string]any{"selected": []string{"unknown"}}); unknown["outcome"] != "refused" {
+				t.Fatalf("a dispute of an unknown finding was accepted: %v", unknown)
+			}
+			if disputed := decide(t, bin, repo, home, parked, "dispute", "dispute", map[string]any{"reason": "the guard already prevents this"}); disputed["outcome"] != "ok" {
+				t.Fatal(disputed)
+			}
+			run := runOf(t, waitPipeline(t, bin, repo, home))
+			resolutions := run["pipeline"].(map[string]any)["resolutions"].([]any)
+			if run["status"] != tc.status || resolutions[0].(map[string]any)["kind"] != tc.kind {
+				t.Fatalf("status %v, resolutions %v", run["status"], resolutions)
+			}
+			if !strings.Contains(string(capturedReviewInput(t, root)["Responses"]), "the guard already prevents this") {
+				t.Fatal("the reviewer did not receive the author's evidence")
+			}
+			if _, err := os.Stat(filepath.Join(root, "fix-invocations")); !os.IsNotExist(err) {
+				t.Fatal("a dispute dispatched the fixer")
+			}
+		})
+	}
+}
+
 func TestInvalidResolutionResponsesRefuseTheRepair(t *testing.T) {
 	t.Parallel()
 	for name, response := range map[string]string{"missing": "missing", "deferred-without-authority": "deferred"} {

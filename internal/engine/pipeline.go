@@ -921,7 +921,7 @@ func advancePipeline(s *Store, r *Run) *Step {
 			g := p.FinalFix
 			final := g != nil && g.Review == 0 && (g.Repair == 1 || !g.RepairAllowed)
 			if !final && r.ReviewUsed+r.RepairUsed >= settings.Limit {
-				return capDecision(s, r, st, "the candidate needs another independent review")
+				return capDecision(s, r, st, false, "the candidate needs another independent review")
 			}
 			x, err := reviewExecutionPaths(r, effectiveRuleSnapshot(r), true, p.ReviewPending)
 			if err != nil {
