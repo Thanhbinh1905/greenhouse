@@ -936,7 +936,7 @@ func (m *tuiModel) decisionKey(key string) tea.Cmd {
 			m.decision.choice = (m.decision.choice + len(d.Options) - 1) % len(d.Options)
 		case "enter":
 			switch {
-			case m.decisionChoice() == "repair" && d.Kind == "findings":
+			case d.SelectsFindings(m.decisionChoice()):
 				m.decision.step, m.cursor = 1, 0
 			case m.decisionChoice() == "increase-cap":
 				m.decision.step = 2
@@ -998,7 +998,7 @@ func (m *tuiModel) decisionText(accept bool, value string) tea.Cmd {
 	if !accept {
 		m.editing = false
 		m.input.Blur()
-		if m.decision.step == 3 && m.decisionChoice() == "repair" && d.Kind == "findings" {
+		if m.decision.step == 3 && d.SelectsFindings(m.decisionChoice()) {
 			m.decision.step = 1
 		} else {
 			m.decision.step = 0
@@ -1023,7 +1023,7 @@ func (m *tuiModel) decisionText(accept bool, value string) tea.Cmd {
 	m.input.Blur()
 	q := engine.TerminalMutation(m.v, "decide")
 	q.Choice, q.Reason = m.decisionChoice(), value
-	if q.Choice == "repair" && d.Kind == "findings" {
+	if d.SelectsFindings(q.Choice) {
 		q.Selected = m.groupSelection()
 	}
 	if q.Choice == "increase-cap" {

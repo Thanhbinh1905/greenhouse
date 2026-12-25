@@ -481,7 +481,7 @@ func lineTerminal(h, path string) error {
 				message = "unknown choice " + strconv.Quote(q.Choice) + "; enter an option exactly as listed; nothing submitted"
 				continue
 			}
-			if q.Choice == "repair" && v.Decision.Kind == "findings" {
+			if v.Decision.SelectsFindings(q.Choice) {
 				if !promptScan("Finding IDs as shown (separated by commas or spaces; an empty line selects the whole group):\n> ") {
 					return nil
 				}

@@ -135,6 +135,13 @@ For a findings gate offering `repair`:
 greenhouse axi decide repair --reason 'Repair the reported defect'
 ```
 
+When a finding is factually wrong and the gate offers `dispute`, send the
+evidence instead. The next independent review confirms or rejects it:
+
+```sh
+greenhouse axi decide dispute --reason 'The guard on line 12 already prevents this'
+```
+
 Optional `--selected ID` flags select findings from the offered group.
 Only choose an option in `decision.options`. Some decisions require User
 authority, shown by `user_only`; a host must obtain that authority before

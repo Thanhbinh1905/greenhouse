@@ -371,10 +371,22 @@ func supersede(r *Run) {
 	}
 }
 
-func capOptions(p *Pipeline) []string {
+func (d *Decision) SelectsFindings(choice string) bool {
+	return choice == "dispute" || choice == "repair" && d.Kind == "findings"
+}
+
+func roundLeft(r *Run) bool {
+	b := budgetOf(r)
+	return b.Total < b.Limit
+}
+
+func capOptions(r *Run, reviewed bool) []string {
 	options := []string{"accept-head"}
-	if p.FinalFix == nil {
+	if r.Pipeline.FinalFix == nil {
 		options = append(options, "final-fix")
+	}
+	if reviewed && (r.Pipeline.FinalFix == nil || roundLeft(r)) {
+		options = append(options, "dispute")
 	}
 	return append(options, "increase-cap", "rethink", "discard")
 }
@@ -386,7 +398,7 @@ func yoloActor(r *Run) (string, bool) {
 	return "yolo:" + r.Pipeline.Plan.Yolo.Actor, true
 }
 
-func capDecision(s *Store, r *Run, st *StageResult, reason string) *Step {
+func capDecision(s *Store, r *Run, st *StageResult, reviewed bool, reason string) *Step {
 	p := r.Pipeline
 	actionable, _ := Outstanding(r)
 	actionable, _, err := classifyGateFindings(r, actionable)
@@ -395,7 +407,7 @@ func capDecision(s *Store, r *Run, st *StageResult, reason string) *Step {
 	}
 	b := budgetOf(r)
 	reason = fmt.Sprintf("review cap reached (%d/%d: review %d + repair %d); %s", b.Total, b.Limit, b.Review, b.Repair, reason)
-	openDecision(r, st, "needs-decision", Decision{Kind: "cap", Findings: FindingIDs(actionable), Options: capOptions(p), Reason: reason})
+	openDecision(r, st, "needs-decision", Decision{Kind: "cap", Findings: FindingIDs(actionable), Options: capOptions(r, reviewed), Reason: reason})
 	if actor, ok := yoloActor(r); ok && p.Plan.Yolo.Cap != "" && has(p.Open().Options, p.Plan.Yolo.Cap) {
 		if _, err := applyChoice(s, r, p.Open(), r.Submitted, Answer{Choice: p.Plan.Yolo.Cap, Actor: actor, Reason: "trusted pipeline.json yolo cap policy"}); err == nil {
 			return advancePipeline(s, r)
@@ -423,9 +435,9 @@ func findingsNext(s *Store, r *Run, st *StageResult) *Step {
 		}
 	}
 	if b.Total+2 > b.Limit {
-		return capDecision(s, r, st, fmt.Sprintf("%d blocking findings remain and no room for a repair and its rereview", len(blocking)))
+		return capDecision(s, r, st, true, fmt.Sprintf("%d blocking findings remain and no room for a repair and its rereview", len(blocking)))
 	}
-	options := []string{"repair", "rethink", "discard"}
+	options := []string{"repair", "dispute", "rethink", "discard"}
 	reason := fmt.Sprintf("%d blocking findings await authorization", len(blocking))
 	if len(repairable) == 0 {
 		options = options[1:]
@@ -501,6 +513,24 @@ func applyChoice(s *Store, r *Run, d *Decision, source repository.Identity, a An
 				return nil, err
 			}
 		}
+	case "dispute":
+		var selected []Finding
+		var responses []ResolutionResponse
+		actionable, _ := Outstanding(r)
+		for _, f := range actionable {
+			if has(d.Findings, f.ID) && (len(a.Selected) == 0 || has(a.Selected, f.ID)) {
+				selected = append(selected, f)
+				responses = append(responses, ResolutionResponse{Finding: f.ID, Response: "disputed", Reason: a.Reason})
+			}
+		}
+		if len(selected) == 0 || len(a.Selected) > len(selected) {
+			return nil, errors.New("select outstanding finding IDs from the grouped request")
+		}
+		if !roundLeft(r) {
+			p.FinalFix = &FinalFix{Decision: d.ID, Actor: a.Actor, Reason: a.Reason, Candidate: r.Candidate, ReviewUsed: r.ReviewUsed, RepairUsed: r.RepairUsed}
+		}
+		p.Repairs = append(p.Repairs, Repair{ID: opaque(), StartedAt: time.Now(), Stage: d.Stage, Actor: a.Actor, Selected: selected, Responses: responses, Base: r.Candidate, Status: "responded-no-change", Writer: "not-started", Handback: "pipeline-custody", Run: r.ID})
+		st.Status, st.Inputs, st.Reason = "stale", "", "the author disputed a finding; awaiting independent review"
 	case "grant":
 		x := &p.Repairs[len(p.Repairs)-1]
 		if d.Kind != "authority" || x.Status != "needs-authority" || grantAuthority[x.Authority] == "" {

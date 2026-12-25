@@ -666,7 +666,7 @@ func (m *tuiModel) decisionView(w, room int) []string {
 		out = append(out, " Choose an answer:")
 		out = append(out, m.list(rows, m.decision.choice, room-len(out))...)
 	case 1:
-		out = append(out, " Findings to repair (all selected means the whole group):")
+		out = append(out, " Findings to "+m.decisionChoice()+" (all selected means the whole group):")
 		var rows []string
 		for i, id := range d.Findings {
 			box := "[ ] "

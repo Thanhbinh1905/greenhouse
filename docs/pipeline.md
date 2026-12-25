@@ -259,6 +259,22 @@ A finding repair runs the fixer on the files of the selected findings and commit
 
 The next independent review checks the fixer's [resolution responses](repair.md#resolution-responses) under the [carried findings](#carried-findings) rule. `run.pipeline.resolutions` records what each review decided about each carried finding, with its review, candidate, kind and evidence. An entry of kind `rejected` or `not-answered`, or one with `reopened` set, is still open. A finding dismissed with a reason has the kind `dismissed`.
 
+### Disputing a finding
+
+When a finding is factually wrong, answer the decision with `dispute` and put the evidence in `reason`:
+
+```sh
+greenhouse axi decide dispute --selected '<finding id>' --reason 'Finding is a string field (authority.go:66); go build ./... passes'
+```
+
+- Only the next independent review can close the finding. It receives the evidence as a `disputed` [resolution response](repair.md#resolution-responses).
+- If the review confirms the dispute, the finding closes as `dispute-upheld`. If not, the finding stays open and the pipeline continues as the mode decides.
+- The candidate does not change and no fixer runs.
+- The review uses one round of the cap. When no round is left, it uses the `final-fix` grant, so `dispute` is not offered after that grant is spent.
+- One answer covers the whole group or the selected findings, with one reason for all of them.
+
+`findings` decisions offer `dispute`. A `cap` decision offers it only when the current candidate has been reviewed.
+
 ### The review cap
 
 The combined cap counts review rounds and finding-repair rounds. `budget` in every response shows `review`, `repair`, their `total` and `limit`. Gate repairs count separately, as `gate_retries` against `gate_limit` (the plan's `repair_limit`). `budget` also carries `final_fix_repair` and `final_fix_review`.
@@ -269,6 +285,7 @@ A finding repair starts only when the cap leaves room for the repair and its rer
 | --- | --- |
 | `accept-head` | Accepts the review risk for the exact candidate and review inputs. The review stage shows `[ACCEPTED RISK]`. All other configured stages, including delivery checks, still run and can fail. A new candidate or a rule change voids the acceptance. |
 | `final-fix` | Grants one repair and one independent final review outside the cap, recorded in `run.pipeline.final_fix`. Without a repairable finding, it runs the final review directly. It is offered once per run, survives restart, and is never an acceptance. |
+| `dispute` | Sends evidence against a finding to one more independent review. See [Disputing a finding](#disputing-a-finding). |
 | `increase-cap` | Needs a `limit` above the current one and at most 1000. The `cap-increase` event records the old and new limits, the actor, the reason, and the review and repair usage at that moment. Usage never resets, and Apply refuses a limit below it. |
 | `rethink` | Marks the run `rethought` and creates a linked successor run (`predecessor` and `successor`) with the same settings, every finding and its latest resolution. A later review that reports a closed finding reopens it. The old run keeps its reviews, repairs, decisions and candidate ref; `inspect` with its `run_id` shows them. The successor needs a new Prepare. |
 | `discard` | Marks the run `discarded` and keeps every record, the candidate branch and its worktree. It deletes nothing and releases the run's custody, so New run becomes possible. It works after the source head moved. |

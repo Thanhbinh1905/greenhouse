@@ -96,6 +96,8 @@ When every response is a dispute or deferral and nothing changed, the repair end
 
 ### How the next review checks responses
 
+An author who [disputes a finding](pipeline.md#disputing-a-finding) adds a `disputed` response in the same form, as a repair record without a fixer.
+
 In the full pipeline, the next independent review receives the responses, each with the prior finding and any cited decision. It answers each in `resolutions` under the [carried findings](pipeline.md#carried-findings) rule.
 
 The responses change the review stage's inputs, so a `responded-no-change` repair also triggers that review.
