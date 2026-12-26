@@ -3,6 +3,7 @@ package terminal
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/Thanhbinh1905/greenhouse/internal/engine"
@@ -62,7 +63,7 @@ func renderPipeline(w io.Writer, r *engine.Run, details bool) {
 	}
 	if p.Worktree != "" {
 		_, _ = fmt.Fprintf(w, "Candidate ref: %s\n", strings.TrimPrefix(p.Ref, "refs/heads/"))
-		if details {
+		if _, err := os.Stat(p.Worktree); details && !os.IsNotExist(err) {
 			_, _ = fmt.Fprintf(w, "Candidate worktree: %s\n", p.Worktree)
 		}
 	}

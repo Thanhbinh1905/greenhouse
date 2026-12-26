@@ -1554,6 +1554,9 @@ func Daemon(h string) (retErr error) {
 			_ = (<-pending).Close()
 		}
 	}()
+	var sweeping []string
+	sweepDue, sweepReady := false, make(chan struct{})
+	close(sweepReady)
 	commit := func(next *Store) error {
 		var nextCommitted []byte
 		err := commitWhileServing(func() (*Store, error) {
@@ -1572,6 +1575,7 @@ func Daemon(h string) (retErr error) {
 			return err
 		}
 		committed = nextCommitted
+		sweepDue = true
 		return nil
 	}
 	stopped := make(chan struct{})
@@ -1670,7 +1674,7 @@ func Daemon(h string) (retErr error) {
 				advancePipeline(s, r)
 			}
 			step := p.Active
-			if step != nil && step.Kind == "sync" {
+			if step != nil && (step.Kind == "sync" || p.Worktree != "" && removed(p.Worktree)) {
 				if err := withWriterLock(r.Submitted, func() error { return ensureCandidate(r) }); err != nil {
 					p.Active = nil
 					if errors.Is(err, errCandidateUnknown) {
@@ -1863,8 +1867,19 @@ func Daemon(h string) (retErr error) {
 		if needsProbe(s) {
 			probe = orphanProbe.C
 		}
+		if sweepDue && len(sweeping) == 0 {
+			sweeping, sweepDue = candidateFolders(h), false
+		}
+		var sweep <-chan struct{}
+		if len(sweeping) > 0 {
+			sweep = sweepReady
+		}
 		var c net.Conn
 		select {
+		case <-sweep:
+			sweepCandidate(s, sweeping[0])
+			sweeping = sweeping[1:]
+			continue
 		case event := <-processEvents:
 			if len(event.Checks) > 0 {
 				if r := s.Runs[event.Run]; r != nil && r.Pipeline != nil {
