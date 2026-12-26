@@ -768,7 +768,7 @@ func handback(r *Run, trusted string) (retErr error) {
 	if sourceErr == nil && sourceNow.Repository == r.Submitted.Repository && sourceNow.Worktree == r.Submitted.Worktree && sourceNow.Branch == r.Submitted.Branch && sourceNow.Head == x.Head {
 		candidateNow, err := repository.Resolve(x.Worktree)
 		parent, parentErr := controllerGit(x.Worktree, "rev-parse", "HEAD^")
-		if err == nil && candidateNow.Head == x.Head && candidateNow.Branch == x.Ref && parentErr == nil && strings.TrimSpace(string(parent)) == x.Base {
+		if removed(x.Worktree) && candidateRefAt(r.Submitted, x.Ref, x.Head) || err == nil && candidateNow.Head == x.Head && candidateNow.Branch == x.Ref && parentErr == nil && strings.TrimSpace(string(parent)) == x.Base {
 			x.Handback = "handed-back"
 			r.Candidate = x.Head
 			r.Status = "fixed-not-independently-rereviewed"

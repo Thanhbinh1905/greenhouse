@@ -1842,7 +1842,7 @@ func runStageCommands(ctx context.Context, p Pipeline, stage, candidate string) 
 func ensureCandidate(r *Run) error {
 	p := r.Pipeline
 	if p.Worktree != "" {
-		return nil
+		return restoreSweptCandidate(r)
 	}
 	h, e := Home()
 	if e != nil {
@@ -1861,6 +1861,20 @@ func ensureCandidate(r *Run) error {
 		return e
 	}
 	if _, e = controllerGit(r.Submitted.Worktree, "worktree", "add", "-b", strings.TrimPrefix(p.Ref, "refs/heads/"), p.Worktree, r.Candidate); e != nil {
+		return errCandidateUnknown
+	}
+	return nil
+}
+
+func restoreSweptCandidate(r *Run) error {
+	p := r.Pipeline
+	if !removed(p.Worktree) || !candidateRefAt(r.Submitted, p.Ref, r.Candidate) {
+		return nil
+	}
+	if e := gitHazards(r.Submitted.Worktree); e != nil {
+		return e
+	}
+	if _, e := controllerGit(r.Submitted.Worktree, "worktree", "add", p.Worktree, strings.TrimPrefix(p.Ref, "refs/heads/")); e != nil {
 		return errCandidateUnknown
 	}
 	return nil

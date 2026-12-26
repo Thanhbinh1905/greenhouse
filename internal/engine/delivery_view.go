@@ -73,6 +73,10 @@ func deliveryView(r *Run, source repository.Identity, sourceErr error) *Delivery
 	if sourceStatusErr != nil || len(sourceStatus) != 0 {
 		return v
 	}
+	if removed(p.Worktree) {
+		v.Current = candidateRefAt(source, p.Ref, r.Candidate)
+		return v
+	}
 	candidate, candidateErr := repository.Resolve(p.Worktree)
 	v.Current = candidateErr == nil && candidate.Head == r.Candidate && candidate.Branch == p.Ref
 	return v
