@@ -115,7 +115,7 @@ class Fixture:
         while time.monotonic() < end:
             state = self.axi()
             handback = state["run"].get("repair", {}).get("handback")
-            if state["run"]["status"] not in statuses and handback != "handback-in-progress":
+            if state["run"]["status"] not in statuses and handback not in (*statuses, "handback-in-progress"):
                 return state
             time.sleep(0.1)
         raise AssertionError(f"run did not settle: {state['run']['status']}")
@@ -347,12 +347,12 @@ def findings_repair(width):
         s.keys("r")
         s.capture("repair asks for confirmation", r"Repair 1 finding", r"uses one round")
         s.keys("Enter")
-        state = f.settle()
+        state = f.settle(("running", "cancelling", "writing", "outstanding-findings"))
         assert state["run"]["status"] == "fixed-not-independently-rereviewed", state["run"]["status"]
         assert [x["explanation"] for x in state["run"]["repair"]["selected"]] == ["Sample text is wrong for the stated intent"], state["run"]["repair"]["selected"]
         s.capture("repaired; handback is next", r"Hand back the fix", r"not independently reviewed")
         s.keys("Enter")
-        state = f.settle()
+        state = f.settle(("running", "cancelling", "writing", "awaiting-handback"))
         assert state["run"]["repair"]["handback"] == "handed-back", state["run"]["repair"]
         assert (f.repo / "sample.txt").read_text() == "repaired\n"
         s.capture("handed back", r"Fix handed back to your branch", r"Start a new run to review it independently")
@@ -366,7 +366,7 @@ def findings_repair(width):
         s.close()
         for name, extra in [("color", {}), ("no-color", {"NO_COLOR": "1"})]:
             s = Session(f, width, name, extra)
-            time.sleep(1)
+            s.wait(r"Start a new run")
             raw = s.screen(escapes=True)
             (evidence / f"{name}-{width}.ansi").write_text(raw)
             s.capture(f"{name} screen", r"Greenhouse")
