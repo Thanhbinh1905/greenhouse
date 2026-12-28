@@ -254,7 +254,7 @@ func perUserPlan(worktree string) (string, []byte, error) {
 	}
 	remote, wanted := "none", "<plan.json>"
 	if len(candidate) > 0 {
-		remote, wanted = strings.Join(candidate, ", "), `<plan.json with "remote":"`+candidate[0]+`">`
+		remote, wanted = strings.Join(candidate, ", "), `<plan.json with "remote" set to the clone URL of `+candidate[0]+`>`
 	}
 	dir := filepath.Join(h, "pipelines")
 	addPlan := "mkdir -p " + shellQuote(dir) + " && install -m 600 " + shellQuote(wanted) + " " + shellQuote(filepath.Join(dir, "<name>.json"))

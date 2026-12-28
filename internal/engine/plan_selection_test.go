@@ -55,12 +55,12 @@ func TestMissingPlanRefusalNamesStepThatUnblocks(t *testing.T) {
 	next, _ := refused["next"].(string)
 	t.Logf("error: %v\nnext: %s", refused["error"], next)
 	open, end := strings.Index(next, "'<"), strings.Index(next, ">'")
-	if refused["outcome"] != "refused" || !strings.Contains(refused["error"].(string), "no pipeline for remote gitlab.example.com/acme/shed") || !strings.Contains(next, "/pipelines/") || open < 0 || end < open {
+	if refused["outcome"] != "refused" || !strings.Contains(refused["error"].(string), "no pipeline for remote gitlab.example.com/acme/shed") || !strings.Contains(next, "clone URL of gitlab.example.com/acme/shed") || open < 0 || end < open {
 		t.Fatalf("refusal does not name adding a plan as the next step: %q", next)
 	}
 
 	plan := filepath.Join(s.root, "shed.json")
-	writePrivateJSON(t, plan, localOnlyFixturePlan(s.root, "gitlab.example.com/acme/shed"))
+	writePrivateJSON(t, plan, localOnlyFixturePlan(s.root, "git@gitlab.example.com:acme/shed.git"))
 	command := strings.Replace(next[:open]+plan+next[end+2:], "<name>", "shed", 1)
 	if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
 		t.Fatalf("%s: %v: %s", command, err, out)
