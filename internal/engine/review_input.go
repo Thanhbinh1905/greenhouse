@@ -17,6 +17,14 @@ import (
 type reviewRefusal struct{ Code, Message string }
 
 func (e *reviewRefusal) Error() string { return e.Message }
+
+type missingPlan struct {
+	*reviewRefusal
+	next string
+}
+
+func (e *missingPlan) Unwrap() error { return e.reviewRefusal }
+
 func prepareRefusal(err error) error {
 	var refusal *reviewRefusal
 	if errors.As(err, &refusal) {
@@ -32,6 +40,10 @@ func refusalResponse(v Response, err error) Response {
 		v.ErrorCode = refusal.Code
 		retryable := false
 		v.Retryable = &retryable
+	}
+	var missing *missingPlan
+	if errors.As(err, &missing) {
+		v.Next = missing.next
 	}
 	return v
 }

@@ -179,8 +179,9 @@ func trustedPlanFor(s *Store, id repository.Identity) (CommandPlan, map[string]s
 			}
 		}
 	}
-	if plan.Remote != "" && (!safeRemote(plan.Remote) || plan.GitHubOwner == "" || plan.GitHubRepo == "" || plan.PullBase == "") {
-		return plan, nil, errors.New("delivery requires a safe remote, GitHub owner, repository and pull base")
+	local := localOnlyPlan(plan)
+	if plan.Remote != "" && (!safeRemote(plan.Remote) || !local && (plan.GitHubOwner == "" || plan.GitHubRepo == "" || plan.PullBase == "")) {
+		return plan, nil, errors.New("delivery requires a safe remote, GitHub owner, repository and pull base; a local-only plan requires a safe remote and push, pr and ci in not_applicable")
 	}
 	if plan.Remote != "" && plan.NotApplicable["ci"] == "" && len(plan.RequiredChecks) == 0 {
 		return plan, nil, errors.New("delivery requires trusted required_checks, or ci must be explicitly not applicable")
@@ -195,7 +196,7 @@ func trustedPlanFor(s *Store, id repository.Identity) (CommandPlan, map[string]s
 	if plan.Remote == "" && (plan.GitHubOwner != "" || plan.GitHubRepo != "" || plan.PullBase != "") {
 		return plan, nil, errors.New("delivery settings must be configured together")
 	}
-	if plan.Remote != "" && (plan.NotApplicable["push"] != "" || plan.NotApplicable["pr"] != "") {
+	if plan.Remote != "" && !local && (plan.NotApplicable["push"] != "" || plan.NotApplicable["pr"] != "") {
 		return plan, nil, errors.New("configured delivery cannot mark push or pr not applicable")
 	}
 	for stage, reason := range plan.NotApplicable {
@@ -251,8 +252,14 @@ func perUserPlan(worktree string) (string, []byte, error) {
 			matched = append(matched, plan)
 		}
 	}
+	remote, wanted := "none", "<plan.json>"
+	if len(candidate) > 0 {
+		remote, wanted = strings.Join(candidate, ", "), `<plan.json with "remote" set to the clone URL of `+candidate[0]+`>`
+	}
+	dir := filepath.Join(h, "pipelines")
+	addPlan := "mkdir -p " + shellQuote(dir) + " && install -m 600 " + shellQuote(wanted) + " " + shellQuote(filepath.Join(dir, "<name>.json"))
 	if len(plans) == 0 || len(plans) == 1 && plans[0].data == nil {
-		return "", nil, errors.New("full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan")
+		return "", nil, &missingPlan{&reviewRefusal{"prepare_failed", "full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan"}, addPlan}
 	}
 	if len(matched) == 1 {
 		return matched[0].path, matched[0].data, nil
@@ -274,14 +281,13 @@ func perUserPlan(worktree string) (string, []byte, error) {
 		}
 		configured[i] = fmt.Sprintf("%s (%s)", p.name, remote)
 	}
-	remote := "none"
-	if len(candidate) > 0 {
-		remote = strings.Join(candidate, ", ")
-	}
 	if len(matched) > 1 {
 		return "", nil, fmt.Errorf("ambiguous pipeline for remote %s: %d plans match; configured: %s", remote, len(matched), strings.Join(configured, ", "))
 	}
-	return "", nil, fmt.Errorf("no pipeline for remote %s; configured: %s", remote, strings.Join(configured, ", "))
+	if len(candidate) == 0 {
+		addPlan = "git -C " + shellQuote(worktree) + " remote add origin '<remote of a configured plan>'"
+	}
+	return "", nil, &missingPlan{&reviewRefusal{"prepare_failed", fmt.Sprintf("no pipeline for remote %s; configured: %s", remote, strings.Join(configured, ", "))}, addPlan}
 }
 
 func planName(path string) string {
@@ -668,7 +674,7 @@ func released(p *Pipeline) bool {
 }
 
 func localOnlyPlan(plan CommandPlan) bool {
-	if plan.Remote != "" {
+	if plan.GitHubOwner != "" || plan.GitHubRepo != "" || plan.PullBase != "" {
 		return false
 	}
 	for _, name := range []string{"push", "pr", "ci"} {
