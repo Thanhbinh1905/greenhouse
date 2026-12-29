@@ -214,6 +214,9 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 		}
 		return command(r, "repair", selected...)
 	case rerunnable(r):
+		if _, ready := effectiveRules(r); !ready {
+			return command(r, "resolve-rules")
+		}
 		return command(r, "rerun")
 	case ownReviews(r) == 0:
 		if _, ready := effectiveRules(r); !ready {
