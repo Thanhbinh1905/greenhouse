@@ -164,7 +164,10 @@ func (m *tuiModel) footer(w int) string {
 	case screenConfirm:
 		switch m.confirm.Confirm {
 		case "x":
-			keys = []string{"x confirm cancel", "esc keep running"}
+			keys = []string{"x confirm cancel", "esc back"}
+			if busy(m.v.Run) {
+				keys[1] = "esc keep running"
+			}
 		case "":
 			keys = []string{"⏎ confirm", "esc back"}
 		default:
@@ -177,6 +180,14 @@ func (m *tuiModel) footer(w int) string {
 		keys = append(keys, "q detach")
 	} else {
 		keys = append(keys, "q quit")
+	}
+	if m.screen == screenHome && slices.Contains(m.v.Actions, "cancel") && !busy(m.v.Run) {
+		for _, optional := range []string{"s settings", "? help", "e edit intent", "f findings"} {
+			if ansi.StringWidth(strings.Join(keys, "  ")) <= w-1 {
+				break
+			}
+			keys = slices.DeleteFunc(keys, func(key string) bool { return key == optional })
+		}
 	}
 	quit := keys[len(keys)-1]
 	line := ""
@@ -429,7 +440,7 @@ func formatElapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-var stageIcons = map[string]string{"passed": "✓", "failed": "✗", "running": "…", "pending": "○", "needs-decision": "!", "not-applicable": "-", "accepted-risk": "!", "repaired-unreviewed": "!", "unknown-outcome": "?", "paused": "!", "cancelled": "✗"}
+var stageIcons = map[string]string{"passed": "✓", "failed": "✗", "running": "…", "pending": "○", "needs-decision": "!", "not-applicable": "-", "accepted-risk": "!", "repaired-unreviewed": "!", "unknown-outcome": "?", "paused": "!", "cancelled": "✗", "stale": "○"}
 
 func stageStrip(p *engine.Pipeline) string {
 	var parts []string
@@ -860,7 +871,11 @@ func (m *tuiModel) confirmView(w int) []string {
 	out = append(out, "")
 	switch a.Confirm {
 	case "x":
-		out = append(out, wrapIndent("Press x again to cancel "+progressLabel(m.v.Run)+". Esc keeps it running. q only detaches.", w, " ")...)
+		text := "Press x again to cancel this run. Esc goes back."
+		if busy(m.v.Run) {
+			text = "Press x again to cancel " + progressLabel(m.v.Run) + ". Esc keeps it running. q only detaches."
+		}
+		out = append(out, wrapIndent(text, w, " ")...)
 	case "":
 		out = append(out, " Press Enter to confirm or Esc to go back.")
 	default:

@@ -171,6 +171,13 @@ func repairableFindings(r *Run, findings []Finding) []Finding {
 	return out
 }
 
+func blockingCount(n int, verb string) string {
+	if n == 1 {
+		return "1 blocking finding " + verb + "s"
+	}
+	return fmt.Sprintf("%d blocking findings %s", n, verb)
+}
+
 func classifyGateFindings(r *Run, findings []Finding) (blocking, repairable []Finding, err error) {
 	paths, err := changedPaths(r)
 	if err != nil {
@@ -435,15 +442,15 @@ func findingsNext(s *Store, r *Run, st *StageResult) *Step {
 		}
 	}
 	if b.Total+2 > b.Limit {
-		return capDecision(s, r, st, true, fmt.Sprintf("%d blocking findings remain and no room for a repair and its rereview", len(blocking)))
+		return capDecision(s, r, st, true, blockingCount(len(blocking), "remain")+" and no room for a repair and its rereview")
 	}
 	options := []string{"repair", "dispute", "rethink", "discard"}
-	reason := fmt.Sprintf("%d blocking findings await authorization", len(blocking))
+	reason := blockingCount(len(blocking), "await") + " authorization"
 	if len(repairable) == 0 {
 		options = options[1:]
-		reason = fmt.Sprintf("%d blocking findings need the author: no trusted fixer", len(blocking))
+		reason = blockingCount(len(blocking), "need") + " the author: no trusted fixer"
 		if classifyErr != nil {
-			reason = fmt.Sprintf("%d blocking findings need the author: candidate changed paths could not be determined: %v", len(blocking), classifyErr)
+			reason = fmt.Sprintf("%s the author: candidate changed paths could not be determined: %v", blockingCount(len(blocking), "need"), classifyErr)
 		}
 	} else if mode := r.Configs[len(r.Configs)-1].Settings.Mode; mode != "ask" {
 		actor := "auto"

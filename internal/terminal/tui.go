@@ -150,6 +150,7 @@ type tuiModel struct {
 	confirm  tuiAction
 	confirmQ engine.Request
 	back     string
+	pageBack string
 
 	pageTitle string
 	pageText  string
@@ -429,6 +430,9 @@ func doneMessage(op, label string, v engine.Response) string {
 	case "save":
 		return "Draft saved for new runs; this run did not change."
 	case "cancel":
+		if v.Run != nil && v.Run.Status == "cancelled" {
+			return "Run cancelled."
+		}
 		return "Cancellation requested."
 	case "new", "rerun-from-start":
 		return "New run ready."
@@ -1244,7 +1248,7 @@ func (m *tuiModel) openLogs() tea.Cmd {
 
 func (m *tuiModel) openPage(title, kind, text string) {
 	if m.screen != screenPage {
-		m.back = m.screen
+		m.pageBack = m.screen
 	}
 	m.screen, m.pageTitle, m.pageKind, m.pageText, m.scroll = screenPage, title, kind, text, 0
 }
@@ -1252,8 +1256,8 @@ func (m *tuiModel) openPage(title, kind, text string) {
 func (m *tuiModel) pageKey(key string) tea.Cmd {
 	switch key {
 	case "esc", "enter":
-		m.screen = m.back
-		if m.back == screenPage || m.back == "" {
+		m.screen = m.pageBack
+		if m.pageBack == screenPage || m.pageBack == "" {
 			m.screen = screenHome
 		}
 	case "down", "j":
@@ -1293,7 +1297,7 @@ func (m *tuiModel) confirmKey(key string) tea.Cmd {
 func helpText(m *tuiModel) string {
 	var b strings.Builder
 	b.WriteString("Keys\n")
-	b.WriteString("  Enter      run the highlighted action\n  ↑ ↓ Tab    move between choices\n  Esc        go back one step\n  a          all actions available now\n  s          settings draft (Apply or Save explicitly)\n  f          findings\n  d          answer the open decision\n  i          details: IDs, digests, sources, rules\n  o          transcript log\n  x          cancel running work (press x twice)\n  r          recheck agents and reconnect\n  ?          this help\n  q, Ctrl-C  detach; work keeps running in the daemon\n")
+	b.WriteString("  Enter      run the highlighted action\n  ↑ ↓ Tab    move between choices\n  Esc        go back one step\n  a          all actions available now\n  s          settings draft (Apply or Save explicitly)\n  f          findings\n  d          answer the open decision\n  i          details: IDs, digests, sources, rules\n  o          transcript log\n  x          cancel the run (press x twice)\n  r          recheck agents and reconnect\n  ?          this help\n  q, Ctrl-C  detach; work keeps running in the daemon\n")
 	b.WriteString("\nTyping inside a text field never detaches or cancels; Esc leaves the field.\n")
 	b.WriteString("\nActions\n")
 	available := map[string]bool{}

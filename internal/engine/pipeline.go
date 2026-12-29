@@ -776,6 +776,21 @@ func park(r *Run, st *StageResult, status, reason string) {
 	r.Token = opaque()
 }
 
+func parked(r *Run) bool {
+	return r.Status == "needs-decision" && r.Pipeline != nil && r.Pipeline.Open() == nil
+}
+
+func cancelParked(r *Run) {
+	p := r.Pipeline
+	if st := p.stage(p.Failed); st != nil && st.Status == "needs-decision" {
+		st.Status = "cancelled"
+	}
+	p.Gate = ""
+	p.Status, r.Status = "cancelled", "cancelled"
+	r.SettledAt = time.Now().UTC().Format(time.RFC3339Nano)
+	r.Token = opaque()
+}
+
 func repairBlocker(r *Run, stage string) string {
 	p := r.Pipeline
 	authorized := false

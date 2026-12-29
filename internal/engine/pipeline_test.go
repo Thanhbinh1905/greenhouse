@@ -1523,3 +1523,20 @@ func TestFullPipelineRereviewsRepairThatRestoresTargetTree(t *testing.T) {
 		t.Fatalf("want two independent reviews, got %d", n)
 	}
 }
+
+func TestRunParkedByGitHookRefusalCanBeCancelled(t *testing.T) {
+	t.Parallel()
+	bin, repo, home, v := pipelineFixture(t, func(string) map[string]any {
+		return map[string]any{"name": "Test", "email": "test@example.invalid"}
+	})
+	writeExecutable(t, filepath.Join(repo, ".git", "hooks", "pre-push"), "#!/bin/sh\n")
+	mutate(t, bin, repo, home, v, "pipeline", "start", nil)
+	v = waitPipeline(t, bin, repo, home)
+	if actions := fmt.Sprint(v["actions"]); !strings.Contains(actions, "cancel") {
+		t.Fatalf("parked run offers no cancel: %s", actions)
+	}
+	v = mutate(t, bin, repo, home, v, "cancel", "cancel", nil)
+	if v["outcome"] != "ok" || runOf(t, v)["status"] != "cancelled" || stageOf(t, v, "sync")["status"] != "cancelled" {
+		t.Fatal(v)
+	}
+}
