@@ -123,16 +123,16 @@ func (m *tuiModel) footer(w int) string {
 			keys = append(keys, "x cancel")
 		}
 		keys = append(keys, "a actions", "s settings")
+		if !m.fresh {
+			keys = append(keys, "r reconnect")
+		}
+		keys = append(keys, "? help", "i details")
 		if m.v.Run != nil && m.v.Run.Intent != "" && !busy(m.v.Run) {
 			keys = append(keys, "e edit intent")
 		}
 		if m.v.Run != nil && len(m.v.Run.Findings) > 0 {
 			keys = append(keys, "f findings")
 		}
-		if !m.fresh {
-			keys = append(keys, "r reconnect")
-		}
-		keys = append(keys, "? help", "i details")
 	case screenMenu:
 		keys = []string{"⏎ choose", "↑↓ move", "esc back"}
 	case screenSetup:
@@ -164,7 +164,10 @@ func (m *tuiModel) footer(w int) string {
 	case screenConfirm:
 		switch m.confirm.Confirm {
 		case "x":
-			keys = []string{"x confirm cancel", "esc keep running"}
+			keys = []string{"x confirm cancel", "esc back"}
+			if busy(m.v.Run) {
+				keys[1] = "esc keep running"
+			}
 		case "":
 			keys = []string{"⏎ confirm", "esc back"}
 		default:
@@ -429,7 +432,7 @@ func formatElapsed(d time.Duration) string {
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-var stageIcons = map[string]string{"passed": "✓", "failed": "✗", "running": "…", "pending": "○", "needs-decision": "!", "not-applicable": "-", "accepted-risk": "!", "repaired-unreviewed": "!", "unknown-outcome": "?", "paused": "!", "cancelled": "✗"}
+var stageIcons = map[string]string{"passed": "✓", "failed": "✗", "running": "…", "pending": "○", "needs-decision": "!", "not-applicable": "-", "accepted-risk": "!", "repaired-unreviewed": "!", "unknown-outcome": "?", "paused": "!", "cancelled": "✗", "stale": "○"}
 
 func stageStrip(p *engine.Pipeline) string {
 	var parts []string
@@ -860,7 +863,11 @@ func (m *tuiModel) confirmView(w int) []string {
 	out = append(out, "")
 	switch a.Confirm {
 	case "x":
-		out = append(out, wrapIndent("Press x again to cancel "+progressLabel(m.v.Run)+". Esc keeps it running. q only detaches.", w, " ")...)
+		text := "Press x again to cancel this run. Esc goes back."
+		if busy(m.v.Run) {
+			text = "Press x again to cancel " + progressLabel(m.v.Run) + ". Esc keeps it running. q only detaches."
+		}
+		out = append(out, wrapIndent(text, w, " ")...)
 	case "":
 		out = append(out, " Press Enter to confirm or Esc to go back.")
 	default:

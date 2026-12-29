@@ -34,7 +34,7 @@ var tuiActions = map[string]tuiAction{
 	"handback":           {ID: "handback", Op: "handback", Label: "Hand back the fix", Hint: "Fast-forward your unchanged branch to the repaired commit."},
 	"rerun":              {ID: "rerun", Op: "rerun", Label: "Rerun stage", Hint: "Run the stopped stage again with the current settings. Earlier evidence stays."},
 	"cancel-auto-resume": {ID: "cancel-auto-resume", Op: "cancel-auto-resume", Label: "Cancel automatic resume", Hint: "Keep the run paused until you resume it."},
-	"cancel":             {ID: "cancel", Op: "cancel", Label: "Cancel run", Hint: "Stop the running or parked review, fixer, check or pipeline step. The run stays rerunnable.", Confirm: "x"},
+	"cancel":             {ID: "cancel", Op: "cancel", Label: "Cancel run", Hint: "Stop the running review, fixer, check or pipeline step. The run stays rerunnable.", Confirm: "x"},
 	"rerun-from-start":   {ID: "rerun-from-start", Op: "rerun-from-start", Label: "Rerun from start", Hint: "Keep this run and start a linked run with the same settings, intent and target.", Confirm: "rerun"},
 	"new":                {ID: "new", Op: "new", Label: "Start a new run", Hint: "Retain this run's evidence and start a new run for the current head.", Confirm: "new"},
 	"migrate":            {ID: "migrate", Op: "migrate", Label: "Migrate configuration", Hint: "Upgrade older configuration files. Each keeps a backup.", Confirm: "migrate"},
@@ -79,6 +79,9 @@ func labelled(id string, r *engine.Run) tuiAction {
 	}
 	if id == "run" && r != nil && r.Intent != "" {
 		a.Hint = strings.Replace(a.Hint, "Collect the intent from your agent session, load", "Use the saved intent, load", 1)
+	}
+	if id == "cancel" && r != nil && !busy(r) {
+		a.Hint = "End this stopped run as cancelled. You can rerun it later."
 	}
 	if id == "pipeline" && r != nil && r.Pipeline != nil && pipelineStarted(r.Pipeline) {
 		a.Label = "Continue pipeline"
@@ -348,6 +351,8 @@ func reviewStep(v engine.Response) tuiStep {
 			state = stepWaiting
 		}
 		return tuiStep{name, state, strings.ToLower(engine.OutcomeLabel(r.Pipeline.Outcome)) + " · " + r.Pipeline.Status}
+	case r.Status == "cancelled" && r.Pipeline != nil && r.Pipeline.Failed != "":
+		return tuiStep{name, stepFailed, "cancelled at " + r.Pipeline.Failed + " · " + budget}
 	case r.Pipeline != nil && r.Pipeline.Failed != "":
 		return tuiStep{name, stepFailed, "stopped at " + r.Pipeline.Failed + " · " + budget}
 	case r.Status == "clean-review":
@@ -453,7 +458,11 @@ func stateNotes(v engine.Response, agents []string, fresh bool) []string {
 		notes = append(notes, "Decision required ("+d.Kind+"): "+d.Reason)
 	}
 	if p := r.Pipeline; p != nil && p.Failed != "" && p.Status != "running" && v.Decision == nil {
-		notes = append(notes, "Pipeline stopped at "+p.Failed+": "+p.Reason)
+		stopped := "Pipeline stopped at "
+		if r.Status == "cancelled" {
+			stopped = "Run cancelled. It had stopped at "
+		}
+		notes = append(notes, stopped+p.Failed+": "+p.Reason)
 	}
 	if p := r.Pipeline; p != nil && len(p.Conflict) > 0 {
 		notes = append(notes, "Target conflict in "+strings.Join(p.Conflict, ", ")+".")
