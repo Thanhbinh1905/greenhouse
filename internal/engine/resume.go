@@ -537,6 +537,10 @@ func restartRun(s *Store, r *Run, source repository.Identity, actor string, edit
 	return next
 }
 
+func rerunBudgetSpent(r *Run) bool {
+	return r.Pipeline == nil && r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit
+}
+
 func rerunnable(r *Run) bool {
 	if p := r.Pipeline; p != nil {
 		return p.Open() == nil && (p.Status == "cancelled" || p.Status == "needs-decision" && p.Failed != "")

@@ -192,6 +192,9 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 	if x := r.Repair; x != nil {
 		switch {
 		case stoppedRepair(x):
+			if rerunBudgetSpent(r) {
+				return freshCommand(r, w.Owned, "")
+			}
 			return command(r, "rerun")
 		case x.Handback == "awaiting-handback":
 			return command(r, "handback")
@@ -213,7 +216,7 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 			}
 		}
 		return command(r, "repair", selected...)
-	case rerunnable(r):
+	case rerunnable(r) && !rerunBudgetSpent(r):
 		if _, ready := effectiveRules(r); !ready {
 			return command(r, "resolve-rules")
 		}

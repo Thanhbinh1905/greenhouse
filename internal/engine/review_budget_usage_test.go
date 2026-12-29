@@ -53,14 +53,17 @@ func stalledReview(t *testing.T, backend string, budget, timeout string) map[str
 }
 
 func TestBudgetStoppedReviewNamesLimitAndKeepsObservedUsage(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"pi", "claude"} {
 		t.Run(backend, func(t *testing.T) {
-			review := stalledReview(t, backend, "2s", "")
+			t.Parallel()
+			// Each of the two attempts gets half, which must cover starting the reviewer on a loaded machine.
+			review := stalledReview(t, backend, "20s", "")
 			diagnostic, _ := review["diagnostic"].(string)
 			if review["status"] != "inconclusive" || review["reason"] != "review_budget" {
 				t.Fatalf("budget stop: status=%v reason=%v diagnostic=%q", review["status"], review["reason"], diagnostic)
 			}
-			for _, want := range []string{"2s", "backends.json review_budget", "2 attempts"} {
+			for _, want := range []string{"20s", "backends.json review_budget", "2 attempts"} {
 				if !strings.Contains(diagnostic, want) {
 					t.Errorf("diagnostic %q does not name %q", diagnostic, want)
 				}
