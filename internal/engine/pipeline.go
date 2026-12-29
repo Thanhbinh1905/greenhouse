@@ -759,6 +759,13 @@ func admitPipeline(s *Store, r *Run) error {
 	if Digest([]any{currentPlan, currentDigests}) != p.PlanDigest {
 		return errors.New("trusted pipeline plan or command changed since preparation; prepare again")
 	}
+	if p.Status == "cancelled" {
+		for i := range p.Stages {
+			if st := &p.Stages[i]; st.Status == "failed" {
+				st.Status, st.Inputs = "stale", ""
+			}
+		}
+	}
 	p.Status, p.Failed, p.Reason = "running", "", ""
 	r.SettledAt = ""
 	r.Status = "running"

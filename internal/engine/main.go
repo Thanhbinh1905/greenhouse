@@ -1343,7 +1343,7 @@ func handleRequest(s *Store, q Request) Response {
 		if r.Repair != nil {
 			return fail("repair inputs are immutable after authorization", r)
 		}
-		if r.Review != nil && r.Pause == nil {
+		if r.Review != nil && r.Pause == nil && !rerunnable(r) {
 			r.Status = "stale"
 		}
 		r.RuleSnapshots = append(r.RuleSnapshots, resolveRules(r))
