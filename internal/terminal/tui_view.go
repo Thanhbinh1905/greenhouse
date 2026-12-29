@@ -877,7 +877,11 @@ func (m *tuiModel) confirmView(w int) []string {
 		}
 		out = append(out, wrapIndent(text, w, " ")...)
 	case "":
-		out = append(out, " Press Enter to confirm or Esc to go back.")
+		text := " Press Enter again to run it. Esc goes back."
+		if a.ID == "repair" {
+			text = " Press Enter to confirm or Esc to go back."
+		}
+		out = append(out, text)
 	default:
 		out = append(out, fit(" Type "+a.Confirm+" and press Enter to confirm:", w), " "+m.input.View())
 	}

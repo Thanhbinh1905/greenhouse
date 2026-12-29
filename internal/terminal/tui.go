@@ -612,6 +612,13 @@ func liveView(v engine.Response, err error) *engine.Response {
 }
 
 func (m *tuiModel) start(a tuiAction) tea.Cmd {
+	if r := m.v.Run; r != nil && r.Status == "cancelled" {
+		switch a.ID {
+		case "run", "review", "pipeline", "rerun", "resolve-conflict":
+			m.ask(a, m.mutation(a.Op))
+			return nil
+		}
+	}
 	switch a.ID {
 	case "run":
 		return m.runReview()
@@ -656,7 +663,7 @@ func (m *tuiModel) ask(a tuiAction, q engine.Request) {
 	m.confirm, m.confirmQ, m.back = a, q, m.screen
 	m.screen = screenConfirm
 	m.input.SetValue("")
-	if a.Confirm != "x" {
+	if a.Confirm != "x" && a.Confirm != "" {
 		m.edit("", "type "+a.Confirm)
 	}
 }
@@ -1289,6 +1296,10 @@ func (m *tuiModel) confirmKey(key string) tea.Cmd {
 	case m.confirm.Confirm == "x" && key == "x":
 		return m.submit(m.confirm.Label, m.confirmQ)
 	case m.confirm.Confirm == "" && key == "enter":
+		if m.confirm.ID == "run" {
+			m.screen = m.back
+			return m.runReview()
+		}
 		return m.submit(m.confirm.Label, m.confirmQ)
 	}
 	return nil
