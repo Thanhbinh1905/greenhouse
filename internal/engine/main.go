@@ -712,7 +712,7 @@ func view(s *Store, r *Run) Response {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}
 			}
-		} else if stoppedHere && id == expectedSource && rerunnable(r) {
+		} else if stoppedHere && id == expectedSource && rerunnable(r) && (r.Pipeline != nil || r.Repair != nil || v.RulesReady) {
 			v.Actions = append(v.Actions, "rerun")
 		}
 		if stoppedHere && r.Successor == "" && (work.Owned || id == expectedSource && (r.Pause != nil || rerunnable(r))) {
@@ -1360,7 +1360,7 @@ func handleRequest(s *Store, q Request) Response {
 			if r.Repair != nil && r.Pause == nil {
 				return fail("repair inputs and authority are immutable after authorization", r)
 			}
-			if r.Review != nil && r.Pause == nil {
+			if r.Review != nil && r.Pause == nil && (!rerunnable(r) || q.Settings.Preset != "one-pass") {
 				r.Status = "stale"
 			}
 			old := r.Configs[len(r.Configs)-1].Settings
