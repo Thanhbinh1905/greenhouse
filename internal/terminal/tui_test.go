@@ -522,6 +522,29 @@ func TestStaleRefusalRefreshesWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestSecondXCancelsOnlyTheSameRun(t *testing.T) {
+	for _, run := range []string{"same", "other"} {
+		v := ready(tuiState("running", "cancel"))
+		client := &recordingClient{}
+		m := newTestTUI(v, client, "claude")
+		press(m, "x")
+		next := ready(tuiState("running", "cancel"))
+		next.Sequence, next.Token, next.Run.Token = 1, "advanced", "advanced"
+		if run == "other" {
+			next.RunID, next.Run.ID = "other", "other"
+		}
+		drive(m, liveUpdate{state: "live", view: &next})
+		press(m, "x")
+		want := v
+		if run == "same" {
+			want = next
+		}
+		if got := client.mutations(); len(got) != 1 || got[0].RunID != want.RunID || got[0].Expected != want.Token {
+			t.Fatalf("%s run: sent %+v", run, got)
+		}
+	}
+}
+
 func TestDetachIsNotCancel(t *testing.T) {
 	v := ready(tuiState("running", "cancel"))
 	v.Run.Review = &engine.Execution{ID: "x", Backend: "claude"}
