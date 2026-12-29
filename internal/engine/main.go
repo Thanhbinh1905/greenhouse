@@ -712,7 +712,7 @@ func view(s *Store, r *Run) Response {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}
 			}
-		} else if stoppedHere && id == expectedSource && rerunnable(r) && (r.Pipeline != nil || r.Repair != nil || v.RulesReady) {
+		} else if stoppedHere && id == expectedSource && rerunnable(r) && !rerunBudgetSpent(r) && (r.Pipeline != nil || r.Repair != nil || v.RulesReady) {
 			v.Actions = append(v.Actions, "rerun")
 		}
 		if stoppedHere && r.Successor == "" && (work.Owned || id == expectedSource && (r.Pause != nil || rerunnable(r))) {
