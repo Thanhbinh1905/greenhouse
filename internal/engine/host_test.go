@@ -376,8 +376,10 @@ sys.exit(0)`)
 			}
 			writeFixtureFile(t, root, "release", "")
 			if c.name == "cancelled" {
-				v = waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(map[string]any) bool { return calls() == 2 }, "follow-up pass did not start")
-				hostCall(t, bin, repo, home, v, "cancel", "cancel", nil)
+				v = waitInspect(t, bin, repo, home, testWaitDeadline(t), 10*time.Millisecond, func(run map[string]any) bool { return run["followup_paths"] != nil && calls() == 2 }, "follow-up pass did not start")
+				if v = hostCall(t, bin, repo, home, v, "cancel", "cancel", nil); v["outcome"] != "ok" {
+					t.Fatalf("cancel: %v", v)
+				}
 				v = hostSettle(t, bin, repo, home)
 				if v = hostCall(t, bin, repo, home, v, "review", "review-again", map[string]any{"grant": "round-2"}); v["outcome"] != "ok" {
 					t.Fatalf("second review: %v", v)
