@@ -71,4 +71,22 @@ func TestMissingPlanRefusalNamesStepThatUnblocks(t *testing.T) {
 	if status := runOf(t, s.settle().v)["status"]; status != "locally-ready" {
 		t.Fatalf("status = %v, want locally-ready", status)
 	}
+
+	extra := filepath.Join(home, "pipelines", "shed-copy.json")
+	writePrivateJSON(t, extra, localOnlyFixturePlan(s.root, "git@gitlab.example.com:acme/shed.git"))
+	start = "greenhouse axi new >/dev/null && " + start
+	refused = s.shell(start)
+	next, _ = refused["next"].(string)
+	t.Logf("error: %v\nnext: %s", refused["error"], next)
+	if refused["outcome"] != "refused" || !strings.Contains(next, shellQuote(extra)) || !strings.Contains(next, shellQuote(filepath.Join(home, "pipelines", "shed.json"))) {
+		t.Fatalf("refusal does not say how to remove the ambiguity: %q", next)
+	}
+	command = strings.ReplaceAll(next, "'<extra plan>", "'"+extra)
+	if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v: %s", command, err, out)
+	}
+	if v := s.shell(start); v["outcome"] != "ok" {
+		t.Fatalf("the named step did not remove the ambiguity: %v", v["error"])
+	}
+	s.settle()
 }
