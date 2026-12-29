@@ -38,7 +38,7 @@ Keys act at once, without Enter.
 | `f` | Findings: Enter shows the full finding, Space selects it for repair, `r` asks to repair the selection. |
 | `d` | Answer the open decision. |
 | `i` | Details: run ID, tokens, full commits, digests, sources, rules and criteria (`c`), and the transcript log (`o`). |
-| `x` | Cancel running work. Press `x` again to confirm. During Run, `x` stops Run at once. |
+| `x` | Cancel a running or parked run. Press `x` again to confirm. During Run, `x` stops Run at once. |
 | `r` | Recheck installed agents and reconnect. |
 | `o` | The transcript log. |
 | `?` | Help: keys, and every action with whether it is available now. |

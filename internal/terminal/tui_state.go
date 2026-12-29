@@ -34,7 +34,7 @@ var tuiActions = map[string]tuiAction{
 	"handback":           {ID: "handback", Op: "handback", Label: "Hand back the fix", Hint: "Fast-forward your unchanged branch to the repaired commit."},
 	"rerun":              {ID: "rerun", Op: "rerun", Label: "Rerun stage", Hint: "Run the stopped stage again with the current settings. Earlier evidence stays."},
 	"cancel-auto-resume": {ID: "cancel-auto-resume", Op: "cancel-auto-resume", Label: "Cancel automatic resume", Hint: "Keep the run paused until you resume it."},
-	"cancel":             {ID: "cancel", Op: "cancel", Label: "Cancel running work", Hint: "Stop the running review, fixer, check or pipeline step. The run stays rerunnable.", Confirm: "x"},
+	"cancel":             {ID: "cancel", Op: "cancel", Label: "Cancel run", Hint: "Stop the running or parked review, fixer, check or pipeline step. The run stays rerunnable.", Confirm: "x"},
 	"rerun-from-start":   {ID: "rerun-from-start", Op: "rerun-from-start", Label: "Rerun from start", Hint: "Keep this run and start a linked run with the same settings, intent and target.", Confirm: "rerun"},
 	"new":                {ID: "new", Op: "new", Label: "Start a new run", Hint: "Retain this run's evidence and start a new run for the current head.", Confirm: "new"},
 	"migrate":            {ID: "migrate", Op: "migrate", Label: "Migrate configuration", Hint: "Upgrade older configuration files. Each keeps a backup.", Confirm: "migrate"},

@@ -1293,7 +1293,7 @@ func (m *tuiModel) confirmKey(key string) tea.Cmd {
 func helpText(m *tuiModel) string {
 	var b strings.Builder
 	b.WriteString("Keys\n")
-	b.WriteString("  Enter      run the highlighted action\n  ↑ ↓ Tab    move between choices\n  Esc        go back one step\n  a          all actions available now\n  s          settings draft (Apply or Save explicitly)\n  f          findings\n  d          answer the open decision\n  i          details: IDs, digests, sources, rules\n  o          transcript log\n  x          cancel running work (press x twice)\n  r          recheck agents and reconnect\n  ?          this help\n  q, Ctrl-C  detach; work keeps running in the daemon\n")
+	b.WriteString("  Enter      run the highlighted action\n  ↑ ↓ Tab    move between choices\n  Esc        go back one step\n  a          all actions available now\n  s          settings draft (Apply or Save explicitly)\n  f          findings\n  d          answer the open decision\n  i          details: IDs, digests, sources, rules\n  o          transcript log\n  x          cancel the run (press x twice)\n  r          recheck agents and reconnect\n  ?          this help\n  q, Ctrl-C  detach; work keeps running in the daemon\n")
 	b.WriteString("\nTyping inside a text field never detaches or cancels; Esc leaves the field.\n")
 	b.WriteString("\nActions\n")
 	available := map[string]bool{}

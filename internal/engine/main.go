@@ -700,7 +700,7 @@ func view(s *Store, r *Run) Response {
 				v.Actions = append(v.Actions, "decide")
 			}
 		}
-		if r.Status == "running" || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running") {
+		if r.Status == "running" || parked(r) || r.Status == "writing" && r.Repair != nil && (r.Repair.Status == "fixing" || r.Repair.Status == "checking" || r.Repair.Status == "creating-candidate" || r.Repair.Status == "running") {
 			v.Actions = append(v.Actions, "cancel")
 		}
 		if r.Pause != nil {
@@ -1155,7 +1155,9 @@ func handleRequest(s *Store, q Request) Response {
 	paused, prior := r, r.ID
 	crossHostNew := q.Op == "new" && q.Host != nil && r.Host != nil && !sameHost(r.Host, q.Host)
 	if q.Op == "cancel" {
-		if r.Status != "cancelling" {
+		if parked(r) {
+			cancelParked(r)
+		} else if r.Status != "cancelling" {
 			return fail("no live execution", r)
 		}
 	} else if q.Op == "recover" {
