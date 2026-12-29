@@ -259,7 +259,7 @@ func perUserPlan(worktree string) (string, []byte, error) {
 	dir := filepath.Join(h, "pipelines")
 	addPlan := "mkdir -p " + shellQuote(dir) + " && install -m 600 " + shellQuote(wanted) + " " + shellQuote(filepath.Join(dir, "<name>.json"))
 	if len(plans) == 0 || len(plans) == 1 && plans[0].data == nil {
-		return "", nil, &missingPlan{&reviewRefusal{"prepare_failed", "full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan"}, addPlan}
+		return "", nil, &planRefusal{&reviewRefusal{"prepare_failed", "full preset requires a private per-user pipeline.json or pipelines/<name>.json command plan, or a trusted repository plan"}, addPlan}
 	}
 	if len(matched) == 1 {
 		return matched[0].path, matched[0].data, nil
@@ -282,12 +282,16 @@ func perUserPlan(worktree string) (string, []byte, error) {
 		configured[i] = fmt.Sprintf("%s (%s)", p.name, remote)
 	}
 	if len(matched) > 1 {
-		return "", nil, fmt.Errorf("ambiguous pipeline for remote %s: %d plans match; configured: %s", remote, len(matched), strings.Join(configured, ", "))
+		paths := make([]string, len(matched))
+		for i, p := range matched {
+			paths[i] = shellQuote(p.path)
+		}
+		return "", nil, &planRefusal{&reviewRefusal{"prepare_failed", fmt.Sprintf("ambiguous pipeline for remote %s: %d plans match; configured: %s", remote, len(matched), strings.Join(configured, ", "))}, "mv '<extra plan>' '<extra plan>.off'  # keep one of " + strings.Join(paths, " ") + "; run once for each other one"}
 	}
 	if len(candidate) == 0 {
 		addPlan = "git -C " + shellQuote(worktree) + " remote add origin '<remote of a configured plan>'"
 	}
-	return "", nil, &missingPlan{&reviewRefusal{"prepare_failed", fmt.Sprintf("no pipeline for remote %s; configured: %s", remote, strings.Join(configured, ", "))}, addPlan}
+	return "", nil, &planRefusal{&reviewRefusal{"prepare_failed", fmt.Sprintf("no pipeline for remote %s; configured: %s", remote, strings.Join(configured, ", "))}, addPlan}
 }
 
 func planName(path string) string {

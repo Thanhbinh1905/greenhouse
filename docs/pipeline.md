@@ -20,7 +20,7 @@ Prepare selects the per-user plan whose `remote` matches a fetch URL of one of t
 - Exactly one match: Prepare uses that plan, with its commands, remote, forge repository, pull base and required checks.
 - A plan without `remote`, or a candidate without remotes, selects the plan only when it is the only one configured.
 - No match: Prepare refuses before any stage runs, for example `no pipeline for remote github.com/acme/shed; configured: pipeline.json (github.com/acme/garden), pipelines/posse.json (github.com/acme/posse)`. `next` is the command that adds a plan for this remote.
-- Two plans with the same remote: Prepare refuses as ambiguous and lists the same plans.
+- More than one match: Prepare refuses as ambiguous and lists the same plans. `next` names the matching files and the command that takes an extra one out of use.
 
 To add a repository, copy its plan to `GREENHOUSE_HOME/pipelines/<name>.json` and run `chmod 600` on it. The next Prepare reads it; the daemon needs no restart. `pipeline.json` keeps working as one of the plans.
 
