@@ -1294,6 +1294,11 @@ func (m *tuiModel) confirmKey(key string) tea.Cmd {
 	case key == "esc":
 		m.screen = m.back
 	case m.confirm.Confirm == "x" && key == "x":
+		// The stage may have advanced since the first press; another run keeps
+		// the old request so the daemon refuses it.
+		if m.v.RunID == m.confirmQ.RunID {
+			m.confirmQ = m.mutation(m.confirm.Op)
+		}
 		return m.submit(m.confirm.Label, m.confirmQ)
 	case m.confirm.Confirm == "" && key == "enter":
 		if m.confirm.ID == "run" {
