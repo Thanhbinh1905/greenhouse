@@ -30,8 +30,11 @@ var stageMarkers = map[string]string{
 func renderPipeline(w io.Writer, r *engine.Run, details bool) {
 	p := r.Pipeline
 	_, _ = fmt.Fprintf(w, "Pipeline: %s", p.Status)
-	if p.Failed != "" && p.Status != "running" {
+	if p.Failed != "" && p.Status != "running" && r.Status != "cancelled" {
 		_, _ = fmt.Fprintf(w, " | stopped at %s", p.Failed)
+	}
+	if r.Status == "cancelled" {
+		_, _ = fmt.Fprintf(w, "\n%s", cancelledNote(p))
 	}
 	_, _ = fmt.Fprintf(w, "\nGate repairs: %d/%d (counted apart from the review cap)\n", p.RepairUsed, p.RepairLimit)
 	if outcome := engine.OutcomeLabel(p.Outcome); outcome != "" && (p.Status == "locally-ready" || p.Status == "ci-ready") {

@@ -351,8 +351,12 @@ func reviewStep(v engine.Response) tuiStep {
 			state = stepWaiting
 		}
 		return tuiStep{name, state, strings.ToLower(engine.OutcomeLabel(r.Pipeline.Outcome)) + " · " + r.Pipeline.Status}
-	case r.Status == "cancelled" && r.Pipeline != nil && r.Pipeline.Failed != "":
-		return tuiStep{name, stepFailed, "cancelled at " + r.Pipeline.Failed + " · " + budget}
+	case r.Status == "cancelled" && r.Pipeline != nil:
+		text := "cancelled"
+		if stage, _ := cancelledStage(r.Pipeline); stage != "" {
+			text += " at " + stage
+		}
+		return tuiStep{name, stepFailed, text + " · " + budget}
 	case r.Pipeline != nil && r.Pipeline.Failed != "":
 		return tuiStep{name, stepFailed, "stopped at " + r.Pipeline.Failed + " · " + budget}
 	case r.Status == "clean-review":
@@ -365,6 +369,30 @@ func reviewStep(v engine.Response) tuiStep {
 		return tuiStep{name, stepTodo, "not started · " + budget}
 	}
 	return tuiStep{name, stepWaiting, statusWords(r.Status) + " · " + budget}
+}
+
+func cancelledStage(p *engine.Pipeline) (name, reason string) {
+	if p.Failed != "" {
+		return p.Failed, p.Reason
+	}
+	for _, st := range p.Stages {
+		if st.Status == "cancelled" {
+			return st.Name, st.Reason
+		}
+	}
+	return "", ""
+}
+
+func cancelledNote(p *engine.Pipeline) string {
+	stage, reason := cancelledStage(p)
+	if stage == "" {
+		return "Run cancelled."
+	}
+	note := "Run cancelled. It had stopped at " + stage
+	if reason != "" && reason != "cancelled" {
+		note += ": " + reason
+	}
+	return note
 }
 
 func blocks(findings []engine.Finding) bool {
@@ -457,12 +485,10 @@ func stateNotes(v engine.Response, agents []string, fresh bool) []string {
 	if d := v.Decision; d != nil {
 		notes = append(notes, "Decision required ("+d.Kind+"): "+d.Reason)
 	}
-	if p := r.Pipeline; p != nil && p.Failed != "" && p.Status != "running" && v.Decision == nil {
-		stopped := "Pipeline stopped at "
-		if r.Status == "cancelled" {
-			stopped = "Run cancelled. It had stopped at "
-		}
-		notes = append(notes, stopped+p.Failed+": "+p.Reason)
+	if p := r.Pipeline; p != nil && r.Status == "cancelled" && v.Decision == nil {
+		notes = append(notes, cancelledNote(p))
+	} else if p != nil && p.Failed != "" && p.Status != "running" && v.Decision == nil {
+		notes = append(notes, "Pipeline stopped at "+p.Failed+": "+p.Reason)
 	}
 	if p := r.Pipeline; p != nil && len(p.Conflict) > 0 {
 		notes = append(notes, "Target conflict in "+strings.Join(p.Conflict, ", ")+".")

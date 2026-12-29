@@ -737,7 +737,7 @@ func view(s *Store, r *Run) Response {
 			v.Blocked = append(v.Blocked, "unknown "+rec.Kind+" outcome at "+rec.Stage+"; explicit recovery: "+strings.Join(rec.Options, ", "))
 			v.Actions = append(v.Actions, "recover")
 		}
-		if p := r.Pipeline; p != nil && p.Failed != "" && p.Status != "running" && p.Open() == nil {
+		if p := r.Pipeline; p != nil && p.Failed != "" && p.Status != "running" && p.Status != "cancelled" && p.Open() == nil {
 			v.Blocked = append(v.Blocked, "pipeline stopped at "+p.Failed+": "+p.Reason)
 		}
 		if p := r.Pipeline; p != nil && p.Open() != nil {

@@ -123,16 +123,16 @@ func (m *tuiModel) footer(w int) string {
 			keys = append(keys, "x cancel")
 		}
 		keys = append(keys, "a actions", "s settings")
-		if !m.fresh {
-			keys = append(keys, "r reconnect")
-		}
-		keys = append(keys, "? help", "i details")
 		if m.v.Run != nil && m.v.Run.Intent != "" && !busy(m.v.Run) {
 			keys = append(keys, "e edit intent")
 		}
 		if m.v.Run != nil && len(m.v.Run.Findings) > 0 {
 			keys = append(keys, "f findings")
 		}
+		if !m.fresh {
+			keys = append(keys, "r reconnect")
+		}
+		keys = append(keys, "? help", "i details")
 	case screenMenu:
 		keys = []string{"⏎ choose", "↑↓ move", "esc back"}
 	case screenSetup:
@@ -180,6 +180,14 @@ func (m *tuiModel) footer(w int) string {
 		keys = append(keys, "q detach")
 	} else {
 		keys = append(keys, "q quit")
+	}
+	if m.screen == screenHome && slices.Contains(m.v.Actions, "cancel") && !busy(m.v.Run) {
+		for _, optional := range []string{"s settings", "? help", "e edit intent", "f findings"} {
+			if ansi.StringWidth(strings.Join(keys, "  ")) <= w-1 {
+				break
+			}
+			keys = slices.DeleteFunc(keys, func(key string) bool { return key == optional })
+		}
 	}
 	quit := keys[len(keys)-1]
 	line := ""
