@@ -122,6 +122,8 @@ func primaryAction(v engine.Response, agents []string) tuiAction {
 		return labelled("migrate", r)
 	case r.Pause != nil && allowed("rerun"):
 		return labelled("rerun", r)
+	case r.Pause != nil && allowed("apply"):
+		return labelled("settings", r)
 	case !v.RulesReady && rulesFailed(v) && allowed("apply"):
 		return labelled("fix-rules", r)
 	case allowed("prepare"):
