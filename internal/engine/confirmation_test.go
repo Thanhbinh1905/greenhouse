@@ -207,6 +207,7 @@ func TestMarkUnconfirmedKeepsBlockingFindingsBlocking(t *testing.T) {
 }
 
 func TestRestartDuringConfirmationAdoptsTheVerdictAsUnconfirmed(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	finding := "verdict([finding('P1','Line one is wrong')])"
 	mode := strings.Replace(confirmationFake(finding, finding), "if 'Independently verify' in b['Intent']:\n", "if 'Independently verify' in b['Intent']:\n open(root+'/confirming','w').close()\n while not os.path.exists(root+'/release'): time.sleep(0.01)\n", 1)

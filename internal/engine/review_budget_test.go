@@ -162,6 +162,7 @@ func TestLargeReviewOutputLimitSettlesPartial(t *testing.T) {
 }
 
 func TestReviewToolOutputDoesNotExhaustVerdictCapture(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	for i := 0; i < 42; i++ {
@@ -202,6 +203,7 @@ if '--no-tools' not in sys.argv:
 }
 
 func TestReviewRetriesInvalidFinalizationOnceWithDefect(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `marker=root+'/finalization-count'
 if '--no-tools' not in sys.argv:
@@ -253,6 +255,7 @@ sys.exit(0)
 }
 
 func TestReviewBudgetAfterPartialCoverageSettlesPartial(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	writeFixtureFile(t, repo, "oversized.txt", strings.Repeat("changed content\n", 6000))
@@ -489,6 +492,7 @@ func TestSettleReviewBudgetOutcomeMatrix(t *testing.T) {
 }
 
 func TestReviewFinalizationGetsHalfOfReviewBudget(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `if '--no-tools' not in sys.argv:
  time.sleep(30)
@@ -521,6 +525,7 @@ func TestReviewFinalizationGetsHalfOfReviewBudget(t *testing.T) {
 }
 
 func TestReviewBudgetForcesFinalization(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `if '--no-tools' not in sys.argv: time.sleep(30)
 `)
@@ -543,6 +548,7 @@ func TestReviewBudgetForcesFinalization(t *testing.T) {
 }
 
 func TestReviewFinalizationDeadlineStopsHungAnswer(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `if '--no-tools' in sys.argv: time.sleep(30)
 print(json.dumps({'type':'agent_settled','aborted':False}))
@@ -567,6 +573,7 @@ sys.exit(0)
 }
 
 func TestReviewBudgetRestartKeepsCompleteVerdict(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `if '--no-tools' in sys.argv:
  v={'head':b['Head'],'verdict':'inconclusive','coverage':[],'findings':[]}
@@ -872,6 +879,7 @@ time.sleep(30)
 }
 
 func TestPrivateNativeConfigurationCannotWriteThroughWithoutLandlock(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ backend, model, dir, file, key string }{
 		{"claude", "claude-haiku-5-5", ".claude", ".credentials.json", "CLAUDE_CONFIG_DIR"},
 		{"codex", "gpt-5.6-luna", ".codex", "auth.json", "CODEX_HOME"},
@@ -1026,6 +1034,7 @@ def print(text):
 }
 
 func TestFinalizationKeepsExplorationModel(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"timeout", "no-model"} {
 		t.Run(mode, func(t *testing.T) {
 			bin, repo, home, v := prepareFixture(t)
@@ -1082,6 +1091,7 @@ func TestFinalReviewAnswerMetadata(t *testing.T) {
 }
 
 func TestReviewToolCallBudgetStopsExploration(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `if '--no-tools' not in sys.argv:
  with open(root+'/explored.json','w') as f: json.dump(b,f)

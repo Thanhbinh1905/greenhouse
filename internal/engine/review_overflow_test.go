@@ -23,6 +23,7 @@ func overflowedReview(t *testing.T, mode string) map[string]any {
 }
 
 func TestReviewAcceptsTerminalVerdictAfterCaptureOverflow(t *testing.T) {
+	t.Parallel()
 	result := overflowedReview(t, cleanFakeReview)
 	if result["status"] != "clean-review" || result["verdict"] != "clean" {
 		t.Fatalf("complete terminal verdict after more than 4 MiB of events must be accepted: %v", result)

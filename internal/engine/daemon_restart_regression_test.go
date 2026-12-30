@@ -106,6 +106,7 @@ func TestSendReturnsErrorWhenInspectRetryCannotRedial(t *testing.T) {
 }
 
 func TestStoppedDaemonCanRestartWithPendingRequest(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	axi(t, bin, repo, home, `{"version":1,"op":"attach"}`)
 	data, err := os.ReadFile(filepath.Join(home, "pid"))

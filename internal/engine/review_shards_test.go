@@ -162,6 +162,7 @@ func preparedShardFixtureWithBackends(t *testing.T, mode string, backends map[st
 }
 
 func TestShardProgressPersistsWhileSecondShardIsRunning(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := preparedShardFixture(t, "hold")
 	initial := watch(t, bin, repo, home, "", 0, 0)
 	stream, sequence := initial["stream"], initial["sequence"]
@@ -218,6 +219,7 @@ func TestShardProgressPersistsWhileSecondShardIsRunning(t *testing.T) {
 }
 
 func TestShardingIsDisabledByDefaultThroughDaemon(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := preparedShardFixtureWithBackends(t, "clean", map[string]any{})
 	if got := mutate(t, bin, repo, home, v, "review", "default-review", nil); got["outcome"] != "ok" {
 		t.Fatalf("review refused: %v", got)
@@ -238,6 +240,7 @@ func TestShardingIsDisabledByDefaultThroughDaemon(t *testing.T) {
 }
 
 func TestShardedReviewThroughDaemon(t *testing.T) {
+	t.Parallel()
 	shardCalls := []string{"plan", "shard:Alpha alpha/a1.txt,alpha/a2.txt", "shard:Beta beta/b1.txt,beta/b2.txt", "shard:Gamma gamma/g1.txt"}
 	wantCalls := append([]string{"boundary alpha/a1.txt,alpha/a2.txt,beta/b1.txt,beta/b2.txt,gamma/g1.txt"}, shardCalls...)
 
@@ -329,6 +332,7 @@ func TestShardedReviewThroughDaemon(t *testing.T) {
 }
 
 func TestShardedReviewPassNamesKeepStageAndShardIdentity(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, prepared := preparedShardFixture(t, "clean")
 	writePrivateJSON(t, filepath.Join(home, "backends.json"), map[string]any{"review_passes": 2, "review_shards": true})
 	if started := mutate(t, bin, repo, home, prepared, "review", "review-shard-passes", nil); started["outcome"] != "ok" {

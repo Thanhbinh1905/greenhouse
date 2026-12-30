@@ -185,6 +185,7 @@ func TestPipelineFollowUpKeepsAnEarlierOpenAnswer(t *testing.T) {
 }
 
 func TestHostFollowUpKeepsAnEarlierOpenAnswer(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	write := func(message, sample string) {
@@ -265,6 +266,7 @@ func TestAFindingOneShardReportsStaysOpen(t *testing.T) {
 }
 
 func TestAConflictMayNameAClosedFinding(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	commit := func(message, content string) {
@@ -324,6 +326,7 @@ else:
 }
 
 func TestAConflictCannotSettleAnUnansweredFinding(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	commit := func(message string) {
@@ -381,6 +384,7 @@ else:
 }
 
 func TestAReusedShardBringsNoAnswerOrDismissal(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, _ := preparedShardFixture(t, "clean")
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD~1"))
 	root := filepath.Dir(home)

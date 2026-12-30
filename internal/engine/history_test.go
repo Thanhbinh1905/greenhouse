@@ -16,6 +16,7 @@ import (
 )
 
 func TestLargeLegacyHistoryDoesNotEnterHotState(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	stopDaemon(t, home)
 	data, err := os.ReadFile(filepath.Join(home, "state.json"))
@@ -463,6 +464,7 @@ func TestFailedStateCommitPreservesCommittedHistory(t *testing.T) {
 }
 
 func TestFailedStateCommitDoesNotExposeRunArchive(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, initial := prepareFixture(t)
 	stopDaemon(t, home)
 	s, err := load(home)

@@ -721,6 +721,7 @@ printf '%s\n' 'diff --git a/sample.txt b/sample.txt' '--- a/sample.txt' '+++ b/s
 }
 
 func TestHostAcceptedHeadTargetMergeReview(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, targetLine string
 		introduced       bool
@@ -887,6 +888,7 @@ func TestHostReviewMovedTarget(t *testing.T) {
 }
 
 func TestHostReusesSettledWorktree(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("review me\n"), 0600); err != nil {

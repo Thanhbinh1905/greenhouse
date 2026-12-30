@@ -294,6 +294,7 @@ func waitReviewWithFindingsForID(t *testing.T, bin, repo, home, reviewID string)
 }
 
 func TestReviewMissingCoverageBecomesPartial(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, answer, wantVerdict, wantStatus, wantReason string
 	}{

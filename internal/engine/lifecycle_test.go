@@ -170,6 +170,7 @@ func TestRestartSettlesOrphanedCancellation(t *testing.T) {
 }
 
 func TestRestartSettlesCancelledCIAndPreservesUncertainForgeWrites(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"ci", "push", "pr"} {
 		t.Run(stage, func(t *testing.T) {
 			bin, repo, home := fixture(t)

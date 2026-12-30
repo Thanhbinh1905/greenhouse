@@ -9,6 +9,7 @@ import (
 )
 
 func TestPipelineReviewsBudgetPackedParts(t *testing.T) {
+	t.Parallel()
 	paths := make([]string, 6)
 	bin, repo, home, prepared := pipelineFixtureWithChanges(t, func(root string) map[string]any {
 		return map[string]any{"version": 2, "budget_unit": "rounds", "name": "Test", "email": "test@example.invalid", "test": [][]string{gateArgv(root, "test")}, "lint": [][]string{gateArgv(root, "lint")}, "not_applicable": map[string]string{"docs": "fixture has no docs"}}

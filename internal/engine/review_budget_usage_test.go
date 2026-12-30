@@ -77,6 +77,7 @@ func TestBudgetStoppedReviewNamesLimitAndKeepsObservedUsage(t *testing.T) {
 }
 
 func TestExecutorTimeoutStaysDistinctFromReviewBudget(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"pi", "claude"} {
 		t.Run(backend, func(t *testing.T) {
 			review := stalledReview(t, backend, "1h", "2s")
