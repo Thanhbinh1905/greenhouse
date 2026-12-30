@@ -470,7 +470,7 @@ func pullRequestBody(p *Pipeline, head string, allFindings []Finding) string {
 	}
 	body.WriteString("\n## Checks\n")
 	for _, stage := range p.Stages {
-		if stage.Name == "test" || stage.Name == "docs" || stage.Name == "lint" || stage.Name == "ci" {
+		if stage.Name == "test" || stage.Name == "docs" || stage.Name == "lint" {
 			fmt.Fprintf(&body, "- %s: %s", stage.Name, stage.Status)
 			if stage.Reason != "" {
 				fmt.Fprintf(&body, " (%s)", stage.Reason)
@@ -745,6 +745,13 @@ func admitPipeline(s *Store, r *Run) error {
 	}
 	if d := p.Open(); d != nil {
 		return errors.New("answer the open " + d.Kind + " decision first")
+	}
+	if pause := r.Pause; pause != nil {
+		way := "resume it"
+		if rerunBudgetSpent(r) {
+			way = "raise the limit"
+		}
+		return fmt.Errorf("run is paused: backend %s; %s, or start a new run", pause.Reason, way)
 	}
 	if custodyHeld(s, r) {
 		return custodyError(r)
