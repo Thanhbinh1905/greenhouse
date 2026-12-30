@@ -472,7 +472,7 @@ func stateNotes(v engine.Response, agents []string, fresh bool) []string {
 		notes = append(notes, "Your branch or head moved since this run started. Start a new run to review the current head.")
 	}
 	if r.Pause != nil && v.Explanation != "" {
-		explanation, _, _ := strings.Cut(v.Explanation, " Press ")
+		explanation := v.Explanation
 		if slices.Contains(v.Actions, "rerun") {
 			explanation += " Enter resumes now."
 		}

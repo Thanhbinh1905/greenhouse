@@ -362,8 +362,8 @@ func logStoppedPipelines(t *testing.T, home string) {
 	for _, r := range store.Runs {
 		if p := r.Pipeline; p != nil && p.Failed != "" {
 			t.Logf("pipeline %s stopped at stage %s (%s): %s", r.ID, p.Failed, p.Status, p.Reason)
-			for _, c := range p.stage(p.Failed).Commands {
-				if c.Status != "passed" {
+			for st, i := p.stage(p.Failed), 0; st != nil && i < len(st.Commands); i++ {
+				if c := st.Commands[i]; c.Status != "passed" {
 					t.Logf("%s %s: %s; output: %s", strings.Join(DisplayArgs(c.Args), " "), c.Status, c.Log, c.Output)
 				}
 			}

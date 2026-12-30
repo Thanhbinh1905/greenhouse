@@ -572,7 +572,7 @@ open("sample.txt","w").write("repaired\\n")
         assert paused["run"]["status"] == "paused" and paused["run"]["review_used"] == 0, paused["run"]
         sentence = paused["explanation"]
         assert sentence.startswith("Codex quota exhausted; it resets at ") and "Auto mode will resume at" in sentence, sentence
-        assert sentence.endswith("Press r to rerun now, a to cancel auto-resume, s to change agent."), sentence
+        assert sentence.endswith("with the same agent.") and "Press " not in sentence, sentence
         status = session(width, ["i", "q"], f"-paused-{width}-status")
         flat = " ".join(status.split())
         assert "PAUSED: " + sentence in flat and "backend quota" in flat and "Scheduled resume:" in flat, status
@@ -580,7 +580,7 @@ open("sample.txt","w").write("repaired\\n")
         session(width, ["a", "q"], f"-paused-{width}-cancel-auto")
         held = axi()
         assert held["run"]["pause"].get("auto_resume_at") is None and "cancelled by terminal" in held["run"]["pause"]["auto_note"], held["run"]["pause"]
-        assert "Automatic resume cancelled by terminal. Press r to rerun now, s to change agent." in held["explanation"], held["explanation"]
+        assert held["explanation"].endswith("Automatic resume cancelled by terminal."), held["explanation"]
         switched = session(width, ["s", "auto one-pass 4", "claude", "claude-haiku-5-5", "", "pi", "fixture/model", "", "unslop", "", "a", "l", "r", "q"], f"-paused-{width}-switch-rerun")
         done = settle()
         assert done["run"]["status"] == "clean-review", done["run"]
