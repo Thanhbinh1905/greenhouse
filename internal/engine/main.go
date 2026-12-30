@@ -662,7 +662,7 @@ func view(s *Store, r *Run) Response {
 					if plan, _, err := trustedPlanFor(s, r.Submitted); err == nil && localOnlyPlan(plan) {
 						v.Actions = append(v.Actions, "validate")
 					}
-				} else if !held && p != nil && r.Configs[len(r.Configs)-1].Settings.Preset == "full" && p.Status != "ci-ready" && p.Status != "locally-ready" && !released(p) && p.Open() == nil {
+				} else if !held && p != nil && r.Configs[len(r.Configs)-1].Settings.Preset == "full" && p.Status != "ci-ready" && p.Status != "locally-ready" && !released(p) && p.Open() == nil && r.Pause == nil {
 					if r.Host == nil {
 						v.Actions = append(v.Actions, "pipeline")
 					} else if localOnlyPipeline(p) {
