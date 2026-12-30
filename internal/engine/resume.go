@@ -205,14 +205,19 @@ func pauseSentence(r *Run) string {
 	case p.AutoNote != "":
 		next = " " + p.AutoNote + "."
 	}
-	keys := " Press r to rerun now, s to change agent."
-	if p.AutoResumeAt != "" {
-		keys = " Press r to rerun now, a to cancel auto-resume, s to change agent."
+	return what + next
+}
+
+func PauseKeys(r *Run) string {
+	switch {
+	case r.Review != nil && r.Review.Unverifiable != "":
+		return ""
+	case rerunBudgetSpent(r):
+		return " Press s to raise the limit."
+	case r.Pause.AutoResumeAt != "":
+		return " Press r to rerun now, a to cancel auto-resume, s to change agent."
 	}
-	if rerunBudgetSpent(r) {
-		keys = " Press s to raise the limit."
-	}
-	return what + next + keys
+	return " Press r to rerun now, s to change agent."
 }
 
 func resumeRun(s *Store, r *Run, actor string) error {

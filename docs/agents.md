@@ -161,7 +161,7 @@ The daemon stores the schedule in the run (`run.pause.auto_resume_at`) and resch
 
 Any manual action on the run, including Apply, cancels a pending automatic resume. `cancel-auto-resume` (line client `a`) cancels it alone.
 
-The paused screen and the AXI `explanation` field show the same sentence, for example: "Codex quota exhausted; it resets at 14:30. Auto mode will resume at 14:30 with the same agent. Press r to rerun now, a to cancel auto-resume, s to change agent." AXI `actions` lists `resume`, `rerun`, `rerun-from-start` and `cancel-auto-resume` when they apply.
+The paused screen and the AXI `explanation` field show the same sentence, for example: "Codex quota exhausted; it resets at 14:30. Auto mode will resume at 14:30 with the same agent." The paused screen then adds its key hints. AXI `actions` lists `resume`, `rerun`, `rerun-from-start` and `cancel-auto-resume` when they apply.
 
 ### Switching agents
 

@@ -187,7 +187,7 @@ func statePage(v engine.Response, live string, details bool) string {
 	fmt.Fprintf(&page, "Auto-resume: %s\n", engine.AutoResumeLabel(s.Settings))
 	if p := r.Pause; p != nil {
 		width := terminalWidth()
-		fmt.Fprintln(&page, wrapWords("PAUSED: "+v.Explanation, width))
+		fmt.Fprintln(&page, wrapWords("PAUSED: "+v.Explanation+engine.PauseKeys(r), width))
 		fmt.Fprintln(&page, wrapWords(fmt.Sprintf("Paused stage: %s | agent %s %s | backend %s", p.Stage, p.Backend, p.Model, p.Reason), width))
 		if p.ResetAt != "" {
 			fmt.Fprintf(&page, "Reset: %s\n", engine.Clock(p.ResetAt))
