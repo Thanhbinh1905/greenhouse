@@ -707,7 +707,9 @@ func view(s *Store, r *Run) Response {
 			v.Explanation = pauseSentence(r)
 			v.Blocked = append(v.Blocked, "paused: backend "+r.Pause.Reason)
 			if stoppedHere && id == expectedSource {
-				v.Actions = append(v.Actions, "resume", "rerun")
+				if !rerunBudgetSpent(r) {
+					v.Actions = append(v.Actions, "resume", "rerun")
+				}
 				if r.Pause.AutoResumeAt != "" {
 					v.Actions = append(v.Actions, "cancel-auto-resume")
 				}

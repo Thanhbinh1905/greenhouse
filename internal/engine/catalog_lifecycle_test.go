@@ -11,6 +11,7 @@ import (
 )
 
 func TestNativeCatalogHasBoundedLifetime(t *testing.T) {
+	t.Parallel()
 	bin, repo, state, v := prepareFixture(t)
 	root := filepath.Dir(state)
 	script := `#!/usr/bin/python3

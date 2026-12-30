@@ -15,6 +15,7 @@ import (
 // except an open from a round that could not read its file when a round that read it answered.
 // The inspect ledger, the PR text and the host result must all show that.
 func TestCarriedAnswersTruthTable(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	git(t, dir, "init", "-q")
 	if err := os.WriteFile(dir+"/a.go", []byte("1\n2\n3\n"), 0600); err != nil {

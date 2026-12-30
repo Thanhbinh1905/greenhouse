@@ -19,6 +19,7 @@ time.sleep(30)
 `
 
 func TestConfiguredReviewExecutorTimeout(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, partialQuotaThenSleep)
 	settings := runOf(t, v)["configs"].([]any)
@@ -81,6 +82,7 @@ func TestExecutorTimeoutSettings(t *testing.T) {
 }
 
 func TestConfiguredFixerExecutorTimeout(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	configs := runOf(t, v)["configs"].([]any)
 	settings := configs[len(configs)-1].(map[string]any)["settings"].(map[string]any)
@@ -130,6 +132,7 @@ func TestConfiguredFixerExecutorTimeout(t *testing.T) {
 }
 
 func TestExecutorTimeoutSavedAndInherited(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	configs := runOf(t, v)["configs"].([]any)
 	settings := configs[len(configs)-1].(map[string]any)["settings"].(map[string]any)
@@ -170,6 +173,7 @@ func TestExecutorTimeoutRepositoryOverride(t *testing.T) {
 }
 
 func TestReviewBudgetCapsLongExecutorDeadline(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `with open('/proc/'+str(os.getppid())+'/cmdline','rb') as f: args=f.read().split(b'\x00')
 with open(root+'/executor-deadline','w') as f: f.write(args[3].decode())`)
@@ -255,6 +259,7 @@ func TestExecutorTimeoutNullRejectedThroughCLI(t *testing.T) {
 }
 
 func TestRestartAdoptsTimedOutReview(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := prepareFixture(t)
 	installFake(t, home, `print('{"type":"message_end","message":{"role":"assistant","model":"model","usage":{"input":100,"output":20,"totalTokens":120}}}', flush=True)
 `+partialQuotaThenSleep)

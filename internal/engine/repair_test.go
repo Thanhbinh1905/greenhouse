@@ -225,6 +225,7 @@ func TestRepairRunnerCancellationReportsUnverifiedCleanup(t *testing.T) {
 }
 
 func TestKilledWriterRunnerParksRepairCustody(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, v := repairFixture(t)
 	configPath := filepath.Join(home, "fixer.json")
 	data, err := os.ReadFile(configPath)

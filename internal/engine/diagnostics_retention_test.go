@@ -10,6 +10,7 @@ import (
 )
 
 func TestDaemonStartupAutomaticallyCleansExpiredDiagnostics(t *testing.T) {
+	t.Parallel()
 	bin, repo, home, prepared := prepareFixture(t)
 	admitted := mutate(t, bin, repo, home, prepared, "review", "retention-review", nil)
 	if admitted["outcome"] != "ok" {

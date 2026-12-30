@@ -164,6 +164,7 @@ func TestChangedPathsIncludesDeletedAndRenamedFiles(t *testing.T) {
 }
 
 func TestReviewResolutionRequiresExplicitCodeEvidence(t *testing.T) {
+	t.Parallel()
 	_, repo, _ := fixture(t)
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("fixed code\n"), 0600); err != nil {
 		t.Fatal(err)

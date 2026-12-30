@@ -46,6 +46,7 @@ func TestFailedHostReviewAdmissionDoesNotChangeFindingHistory(t *testing.T) {
 }
 
 func TestHostReviewRefusalDoesNotRecordResponse(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("trust = os.Getenv(\"APP_MODE\")\n"), 0600); err != nil {
@@ -223,6 +224,7 @@ sys.exit(0)
 }
 
 func TestHostRereviewReceivesPriorFindingWithoutResponse(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("trust = os.Getenv(\"APP_MODE\")\n"), 0600); err != nil {

@@ -202,6 +202,7 @@ func TestCLIHelp(t *testing.T) {
 }
 
 func TestCLIAXIWithoutHelp(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	request := `{"version":2,"op":"attach","host":{"name":"example","id":"task-1"}}`
 	first := axi(t, bin, repo, home, request)

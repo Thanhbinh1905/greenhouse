@@ -73,6 +73,7 @@ func TestInconclusivePartDoesNotExposeAggregateVerdict(t *testing.T) {
 }
 
 func TestBudgetedPartsCoverLargeReviewThroughHost(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	for i := 0; i < 6; i++ {
@@ -238,6 +239,7 @@ func TestPartVerdictKeepsOtherPartsApart(t *testing.T) {
 }
 
 func TestFilesAggregateAbove768KiBSplitsAndReviewsEveryPath(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	paths := make([]string, 16)
@@ -325,6 +327,7 @@ func TestFilesAggregateAbove768KiBSplitsAndReviewsEveryPath(t *testing.T) {
 }
 
 func TestBudgetedPartsStopAtTwelveAndMarkRemainderUncovered(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	for i := 0; i < 13; i++ {
@@ -390,6 +393,7 @@ func assertPartHunksCoverReviewed(t *testing.T, review map[string]any, expected 
 }
 
 func TestLargeDeletionDiffWithEmptyFilesDoesNotRefuse(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	var paths []string
 	for i := 0; i < 24; i++ {
@@ -532,6 +536,7 @@ func TestSelectDiffHunksSplitsOversizedHunkByLineRange(t *testing.T) {
 }
 
 func TestOversizedSingleHunkSplitsAcrossReviewParts(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	var content strings.Builder
@@ -598,6 +603,7 @@ func TestOversizedSingleHunkSplitsAcrossReviewParts(t *testing.T) {
 }
 
 func TestOversizedHunkBesideSmallPathKeepsBothCovered(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	var content strings.Builder
 	for i := 1; i <= 8000; i++ {
@@ -682,6 +688,7 @@ func TestOversizedHunkBesideSmallPathKeepsBothCovered(t *testing.T) {
 }
 
 func TestSeventeenMiBBlobDoesNotRefuseOtherReviewPaths(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	writeFixtureFile(t, repo, "small.txt", "base\n")

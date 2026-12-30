@@ -184,6 +184,9 @@ func nextCommand(s *Store, r *Run, moved bool, w candidateWork) string {
 		return "greenhouse --help"
 	}
 	if r.Pause != nil {
+		if rerunBudgetSpent(r) {
+			return freshCommand(r, w.Owned, "")
+		}
 		return command(r, "resume")
 	}
 	if p != nil {

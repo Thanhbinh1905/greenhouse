@@ -201,6 +201,7 @@ func TestVerdictFromKeepsFindingsOverlappingChangedHunks(t *testing.T) {
 }
 
 func TestReviewAdmissionOverDiffLimitLeavesLargePathUncovered(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	large := filepath.Join(repo, "docs", "evidence", "large.txt")
@@ -243,6 +244,7 @@ func TestReviewAdmissionOverDiffLimitLeavesLargePathUncovered(t *testing.T) {
 }
 
 func TestGeneratedEvidenceOverDiffLimitUsesShortForm(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	if err := os.MkdirAll(filepath.Join(repo, "docs", "evidence"), 0700); err != nil {
 		t.Fatal(err)
@@ -527,6 +529,7 @@ func TestExcludeUncoveredReviewInput(t *testing.T) {
 }
 
 func TestReviewAdmissionOmitsUncoveredFilesFromReviewerInput(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	var names []string
 	for i := 0; i < 20; i++ {

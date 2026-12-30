@@ -123,6 +123,7 @@ func TestReviewMovementAndUnknownRestart(t *testing.T) {
 	}
 }
 func TestLargeReviewBecomesStaleAfterSourceMovement(t *testing.T) {
+	t.Parallel()
 	bin, repo, home := fixture(t)
 	target := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	for i := 0; i < 42; i++ {
