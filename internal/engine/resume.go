@@ -209,6 +209,9 @@ func pauseSentence(r *Run) string {
 	if p.AutoResumeAt != "" {
 		keys = " Press r to rerun now, a to cancel auto-resume, s to change agent."
 	}
+	if rerunBudgetSpent(r) {
+		keys = " Press s to raise the limit."
+	}
 	return what + next + keys
 }
 
@@ -538,7 +541,17 @@ func restartRun(s *Store, r *Run, source repository.Identity, actor string, edit
 }
 
 func rerunBudgetSpent(r *Run) bool {
-	return r.Pipeline == nil && r.Host == nil && r.ReviewUsed+r.RepairUsed >= r.Configs[len(r.Configs)-1].Settings.Limit
+	if r.ReviewUsed+r.RepairUsed < r.Configs[len(r.Configs)-1].Settings.Limit {
+		return false
+	}
+	if p := r.Pause; p != nil && p.Kind != "review" {
+		x := r.Repair
+		if r.Pipeline != nil {
+			x = &r.Pipeline.Repairs[len(r.Pipeline.Repairs)-1]
+		}
+		return x.Budget != "gate" && x.Budget != "final-fix"
+	}
+	return r.Pipeline == nil && r.Host == nil
 }
 
 func rerunnable(r *Run) bool {
